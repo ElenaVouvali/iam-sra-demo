@@ -166,18 +166,15 @@ onMounted(start)
   <section v-if="chat?.initial_suggestion" aria-label="Initial provisional result"><h2>Initial result · review pending</h2><p>{{ chat.initial_suggestion.level ? `Initial provisional level ${chat.initial_suggestion.level}` : 'The initial result was an abstention.' }}</p><p>{{ chat.initial_suggestion.explanation }}</p><p>Additional information has been recorded separately. This has not been reassessed.</p></section>
   <section v-if="chat?.participant_review" aria-label="Your review"><h2>Your review</h2><p>{{ chat.participant_review.text }}</p><p>{{ chat.participant_review.status === 'agreed' ? 'You explicitly agreed with the provisional result.' : chat.participant_review.status === 'completed_without_numeric_result' ? 'Completed without a numeric result.' : 'Review pending. Your view and additional evidence are recorded separately; the initial result is unchanged.' }}</p></section>
   <div v-if="session?.preview" class="alert" data-testid="chat-cleaned-preview"><h2>Check the cleaned message</h2><p>Some private details were removed. Use this only if it still says what you meant.</p><p>{{ session.preview.fields.text }}</p><div class="row"><button class="btn secondary" :disabled="working" @click="confirmCleaned">Use cleaned message</button><button class="btn secondary" :disabled="working" @click="flow.act('discard_preview')">Return to editing</button></div></div>
-  <details v-if="chat && !ended && !session.preview && responseOptions.length" class="answer-suggestions">
-   <summary>Optional answer suggestions</summary>
-   <fieldset class="answer-options" :disabled="working" data-testid="chat-answer-options">
-    <legend>Choose a suggestion or write your own answer</legend>
+  <fieldset v-if="chat && !ended && !session.preview && responseOptions.length" class="answer-options" :disabled="working" data-testid="chat-answer-options">
+    <legend>Choose one answer</legend>
     <label v-for="option in responseOptions" :key="option.value" class="answer-option" :class="{ selected: selectedChoice === option.value }">
      <input type="radio" name="chat-answer" :value="option.value" :checked="selectedChoice === option.value" @change="selectedChoice = option.value" />
      <span><b>{{ option.value }}.</b> {{ option.label }}<small v-if="option.description" class="option-description">{{ option.description }}</small></span>
     </label>
-    <div class="row"><button class="btn secondary" type="button" :disabled="working || !selectedChoice" @click="sendChoice">Use suggestion</button></div>
-   </fieldset>
-  </details>
-  <form v-if="chat && !ended && !session.preview" class="composer" @submit.prevent="send">
+    <div class="row"><button class="btn accent" type="button" :disabled="working || !selectedChoice" @click="sendChoice">Send answer</button></div>
+  </fieldset>
+  <form v-if="chat && !ended && !session.preview && !responseOptions.length" class="composer" @submit.prevent="send">
    <label for="chat-message">Your message</label><textarea id="chat-message" v-model="draft" class="input" rows="4" maxlength="1800" aria-describedby="chat-hint" />
    <p id="chat-hint" class="t-small">Write in your own words or ask a question. Enter adds a new line; use Send when ready.</p>
    <button class="btn accent" :disabled="working || !draft.trim()">Send</button>

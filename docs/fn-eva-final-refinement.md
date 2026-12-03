@@ -8,7 +8,7 @@
 - Priority selection can be recovered conservatively from respondent-supported topics, including a single priority, without asking the same selection question again.
 - The live smoke gate can validate the requested profile subset. The synthetic respondent accepts the first optional FN educational explanation choice deterministically, avoiding a test-actor A/B parsing failure.
 - Scoring retains the complete evidence and nine registered anchors while using a 720-token output limit and a bounded 512-token reasoning reserve for the final profile comparison.
-- The free-text composer stays available beside optional suggestions.
+- Multiple-choice prompts present only their selectable answers and submission control; the free-text composer is shown for open-response prompts.
 
 ## Verification
 
