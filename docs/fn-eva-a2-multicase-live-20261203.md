@@ -11,7 +11,7 @@ Four sequential complete live interviews were run through the existing in-proces
 - Thinking: enabled; reasoning parser: `deepseek_r1`; CPU offload: zero.
 - Synthetic respondent simulation used the existing model-backed respondent mechanism with thinking soft-disabled.
 - Runs were sequential. No Vue/browser interview was performed. Eva’s V100S deployment was not touched.
-- Exact runtime exports, full private diagnostics and traces remain in ignored `.runtime/fn-eva-a2-multicase-20261203/` on the test host; they are deliberately not committed. This document contains the synthetic participant-visible transcript and selected scoring evidence only; it contains no hidden chain-of-thought.
+- Exact runtime exports, full private diagnostics and traces remain in ignored `.runtime/fn-eva-a2-multicase-20261203/` on the test host; they are deliberately not committed. This document contains the synthetic participant-visible transcript and selected scoring evidence only; it contains no hidden chain-of-thought. All 301 participant-visible transcript messages were batch-screened again before inclusion.
 
 ## Outcomes at a glance
 
