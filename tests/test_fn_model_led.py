@@ -38,7 +38,6 @@ class PlanningClient:
 def _onboard_citizen(s,client):
     s.send('A. Citizen',client)
     s.send('Madrid',client)
-    s.send('20 minutes',client)
     assert s.objective=='drone_recognition'
 
 
@@ -512,7 +511,7 @@ def test_boundary_with_conflicting_explicit_registered_level_is_rejected():
     adjacent=next(a for a in anchors if a['level']==6)
     wrong=next(a for a in anchors if a['level']==7)
     payload={'anchors':anchors,'originals':[{'id':'m1','text':'I proposed safeguards.'}]}
-    value={'selected_anchor_id':selected['id'],'boundary_direction':'higher',
+    value={'selected_anchor_id':selected['id'],'boundary_direction':'lower',
         'citations':[{'evidence_id':'m1'}],'explanation':'The respondent proposed safeguards.',
         'boundary':f"Compared with {adjacent['label']} ({wrong['id']}), the respondent has not shown this.",
         'material_conflict':False,'evidence_incomplete':False}
@@ -546,15 +545,15 @@ def test_boundary_with_conflicting_explicit_registered_level_is_rejected():
 
 def test_crl_active_participation_cannot_be_inferred_from_prospective_evidence_needs():
     anchors=rubric(bank(),'citizen','short')['anchors']
-    selected=next(a for a in anchors if a['level']==6)
-    adjacent=next(a for a in anchors if a['level']==7)
+    selected=next(a for a in anchors if a['level']==7)
+    adjacent=next(a for a in anchors if a['level']==6)
     payload={'profile':'citizen','anchors':anchors,'originals':[{
         'id':'m36','objective':'evaluation_evidence','evidence_mode':'open_or_other',
         'text':'Compare reliability, cost and impacts with road transport using independent evidence.'}]}
-    value={'selected_anchor_id':selected['id'],'boundary_direction':'higher',
+    value={'selected_anchor_id':selected['id'],'boundary_direction':'lower',
         'citations':[{'evidence_id':'m36'}],
-        'explanation':'The respondent wants independent evidence to compare options.',
-        'boundary':'Influence requires actual contribution to decisions, which is not shown.',
+        'explanation':'The respondent wants independent evidence to compare options and has shown that it informed a real change.',
+        'boundary':'Informed evaluation compares options; actual contribution to a decision is not shown.',
         'material_conflict':False,'evidence_incomplete':False}
     with pytest.raises(AssessmentError,match='actual participation'):
         validate_profile_match(value,payload)
@@ -562,6 +561,12 @@ def test_crl_active_participation_cannot_be_inferred_from_prospective_evidence_n
     payload['originals'].append({'id':'m42','objective':'demonstration_view',
         'evidence_mode':'open_or_other','text':'A real demonstration changed how I weigh the trade-offs.'})
     value['citations'].append({'evidence_id':'m42'})
+    with pytest.raises(AssessmentError,match='actual participation'):
+        validate_profile_match(value,payload)
+    payload['originals'][-1]={'id':'m42','objective':'feedback_outcome',
+        'evidence_mode':'reported_experience_or_prior_knowledge',
+        'text':'I sent the city an evidence-based concern, and the published route was changed after the review.'}
+    value['explanation']='The respondent reports that an evidence-based concern contributed to a real route change.'
     assert validate_profile_match(value,payload)['selected_anchor_id']==selected['id']
 
 

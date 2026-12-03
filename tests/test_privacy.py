@@ -491,6 +491,22 @@ def test_model_led_source_wording_metadata_exemption_is_structural_only(monkeypa
     with pytest.raises(PrivacyError):require_safe_data({'conversation':{'messages':[{'source':{'wording':label+' Alice Example'}}]}})
 
 
+def test_unvalidated_model_estimate_anchor_reference_exemption_is_structural_only(monkeypatch):
+    from iam_sra import privacy
+    original=privacy.detector()
+    identifier='organisational-4'
+    class AnchorFalsePositive:
+        def analyze(self,*,text,**kwargs):
+            findings=list(original.analyze(text=text,**kwargs))
+            if text==identifier:findings.append(privacy.Finding('PERSON',0,len(text)))
+            return findings
+    monkeypatch.setattr(privacy,'detector',lambda:AnchorFalsePositive())
+    require_safe_data({'chat':{'suggestion':{'model_estimate':{'anchor_id':identifier}}}})
+    with pytest.raises(PrivacyError):require_safe_data({'answer':identifier})
+    with pytest.raises(PrivacyError):require_safe_data({'chat':{'messages':[{'text':identifier}]}})
+    with pytest.raises(PrivacyError):require_safe_data({'chat':{'suggestion':{'model_estimate':{'anchor_id':identifier+' Alice Example'}}}})
+
+
 def test_model_led_request_evidence_reference_exemption_is_structural_only(monkeypatch):
     from iam_sra import privacy
     class MessageReferenceDetector:

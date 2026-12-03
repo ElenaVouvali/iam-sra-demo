@@ -371,7 +371,7 @@ def test_city_acknowledgement_keeps_context_without_a_name_echo():
     from indicator_fixtures import bank
     s=ChatSession(bank(),synthetic=True);c=SyntheticInterpreter()
     s.send('A',c);s.send('Coimbra',c)
-    assert s.context['city']=='Coimbra' and s.objective=='citizen_duration'
+    assert s.context['city']=='Coimbra' and s.objective=='drone_recognition'
     acknowledgement=next(m['text'] for m in s.messages if m.get('act')=='city_acknowledgement')
     assert 'Coimbra' not in acknowledgement
 

@@ -50,7 +50,6 @@ def replay(key):
         assert s.view()['scale'] is None and s.suggestion is None
         questions.append(row['id'])
         s.send(row['answer'],client,score_client=scorer)
-        if s.objective=='citizen_duration':s.send('35 minutes' if key=='citizen_extended' else '20 minutes',client)
     return s,client,scorer,questions
 
 
@@ -104,7 +103,6 @@ def test_explicit_choices_and_ambiguous_profession(text,expected):assert explici
 def start(profile='citizen',depth='short'):
     s=ChatSession(bank(),depth,synthetic=True);c=SyntheticInterpreter()
     s.send(profile,c);s.send('Madrid',c)
-    if s.profile=='citizen':s.send('35 minutes' if depth=='extended' else '20 minutes',c)
     return s,c
 
 
@@ -332,8 +330,6 @@ def test_all_fn_flows_through_owned_api_jobs_and_both_exports(key):
         for row in GOLDEN[key]:
             assert row['question'] in b.view['chat']['messages'][-1]['text']
             b.act('chat_message',{'text':row['answer']})
-            if b.view['chat']['messages'][-1]['text']=='Which interview style would you prefer?':
-                b.act('chat_message',{'text':'extended' if key=='citizen_extended' else 'short'})
         assert b.view['chat']['stage']=='review'
         b.act('chat_message',{'text':'A'})
         assert b.view['chat']['stage']=='ended' and b.view['chat']['participant_review']['validation']=='agrees'
@@ -481,7 +477,6 @@ def test_real_detector_fn_profile_city_opening_and_export(key):
     c=SyntheticInterpreter()
     s.send('A. Citizen' if key.startswith('citizen') else 'B. Organisation or institution' if key=='organisational' else 'C. Technology expert or researcher',c)
     s.send('Madrid',c)
-    if key.startswith('citizen'):s.send('35 minutes' if key=='citizen_extended' else '20 minutes',c)
     s.send('yes' if key.startswith('citizen') else 'A planning unit.' if key=='organisational' else 'A technical research unit.',c)
     assert s.profile==('citizen' if key.startswith('citizen') else key)
     assert s.context['city']=='Madrid' and s.stage=='conversation'
@@ -510,7 +505,11 @@ def test_score_compaction_preserves_all_originals_and_all_nine_exact_scale_texts
              'objective':'open_concerns','evidence_mode':'open_or_other','information_exposure_ids':['x1']},
             {'id':'m17','text':'A second synthetic response with an exact evidence statement.',
              'objective':'evaluation','evidence_mode':'hypothetical_or_normative','information_exposure_ids':['x1','x2']}],
-        'supplied_information':[{'id':'x1','kind':'model_explanation'}, {'id':'x2','kind':'suggested_topics'}],
+        'supplied_information':[{'id':'x1','kind':'model_explanation','categories':['drone_definition'],
+             'text':'A synthetic registered explanation.','source':{'status':'registered_source_wording'}},
+            {'id':'x2','kind':'suggested_topics','topics':['noise']},
+            {'id':'x3','kind':'model_explanation','categories':['drone_definition'],
+             'text':'A synthetic registered explanation.','source':{'status':'registered_source_wording'}}],
         'exploration_gaps':[],'partial_interview':False}
     before=deepcopy(original)
     wire=compact_score_request(original)
@@ -528,9 +527,14 @@ def test_score_compaction_preserves_all_originals_and_all_nine_exact_scale_texts
     assert all(row[wire['original_columns'].index('id')] not in aliases.values() for row in wire['originals'])
     assert len(wire['anchors'])==9
     assert [(a['id'],a['level'],a['label'],a['description']) for a in wire['anchors']]==[(a['id'],a['level'],a['label'],a['description']) for a in original['anchors']]
-    restored_exposures=deepcopy(wire['supplied_information'])
-    for row in restored_exposures:row['id']=exposure_ids[row['id']]
-    assert restored_exposures==original['supplied_information']
+    assert wire['supplied_information']==[
+        {'id':'exposure-1','content_id':'information-1'},
+        {'id':'exposure-2','content_id':'information-2'},
+        {'id':'exposure-3','content_id':'information-1'}]
+    assert wire['information_catalog']==[
+        {'content_id':'information-1','kind':'model_explanation','categories':['drone_definition'],
+         'source_status':'registered_source_wording'},
+        {'content_id':'information-2','kind':'suggested_topics','topics':['noise']}]
 
 
 @pytest.mark.parametrize('key',list(GOLDEN))
@@ -555,7 +559,6 @@ def test_last_asked_but_unanswered_goal_does_not_authorize_completion(key):
     s.send('A' if key.startswith('citizen') else 'B' if key=='organisational' else 'C',c)
     for row in GOLDEN[key][:-1]:
         s.send(row['answer'],c,score_client=scorer)
-        if s.objective=='citizen_duration':s.send('35 minutes' if key=='citizen_extended' else '20 minutes',c)
     assert not s._discussion_progress()['may_propose_conclusion']
     assert s.view()['completion']['methodological_progression']=='incomplete'
     assert s.suggestion is None

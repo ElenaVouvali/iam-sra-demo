@@ -429,6 +429,37 @@ def test_chat_feedback_action_is_screened_separate_and_only_available_after_revi
     assert 'chat_feedback' not in browser.view['allowed_actions']
 
 
+def test_per_question_reviewer_feedback_is_private_to_assessment_and_exported(make_api):
+    app,manager=make_api();browser=Browser(app);browser.new({'mode':'chat'})
+    record=manager.records[browser.view['id']]
+    chat=record.engine.chat
+    question=next(m for m in chat.messages if m['role']=='assistant' and '?' in m['text'])
+    question_number=int(question['id'][1:])
+    before=chat.active_evidence()
+    assert 'chat_question_feedback' in browser.view['allowed_actions']
+    browser.act('chat_question_feedback',{'question_number':question_number,
+        'text':'The perspective prompt is clear.'})
+    saved=browser.view['chat']['question_feedback'][question['id']]
+    assert saved['text']=='The perspective prompt is clear.'
+    assert saved['evidence'] is False and saved['readiness_evidence'] is False
+    assert chat.active_evidence()==before
+    assert not any(m['text']=='The perspective prompt is clear.' for m in chat.messages)
+    response=browser.client.get('/v1/sessions/'+browser.view['id']+'/export?format=json')
+    assert response.status_code==200
+    exported=json.loads(response.data)['conversation']
+    assert exported['question_feedback'][question['id']]['text']=='The perspective prompt is clear.'
+    assert exported['question_feedback'][question['id']]['training_eligible'] is False
+    assert 'chat_question_feedback' in browser.read()['allowed_actions']
+
+
+def test_per_question_feedback_rejects_non_question_message_and_unknown_number(make_api):
+    app,manager=make_api();browser=Browser(app);browser.new({'mode':'chat'})
+    response=browser.submit('chat_question_feedback',{'question_number':1,'text':'A useful note.'})
+    assert response.status_code==409
+    response=browser.submit('chat_question_feedback',{'question_number':999,'text':'A useful note.'})
+    assert response.status_code==409
+
+
 def test_production_adapter_checks_corpus_and_creates_private_clients():
     """Exercise the non-fixture apply path without a live model or private sources."""
     collection = synthetic_collection()

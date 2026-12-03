@@ -67,6 +67,15 @@ def test_final_private_content_is_still_blocked_with_thinking_enabled(monkeypatc
     assert 'alice@example.com' not in json.dumps([c.last_trace,c.last_diagnostics])
 
 
+def test_scoring_keeps_thinking_enabled_with_a_bounded_context_reserve(monkeypatch):
+    from iam_sra.llm_client import _reasoning_reserve
+    monkeypatch.setenv('IAM_MODEL_THINKING','1')
+    monkeypatch.setenv('IAM_MODEL_REASONING_TOKENS','1536')
+    assert _reasoning_reserve('chat_profile_match',True)==1024
+    assert _reasoning_reserve('chat_turn',True)==1536
+    assert _reasoning_reserve('chat_profile_match',False)==0
+
+
 def test_model_output_screening_keeps_only_bounded_source_span_metadata(monkeypatch):
     from iam_sra import llm_client, privacy
     screened=[]

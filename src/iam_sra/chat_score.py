@@ -1,5 +1,6 @@
 """Generic PDF-anchor semantic match, independent of indicator and legacy scoring."""
 import httpx
+import json
 import re
 from copy import deepcopy
 from pydantic import Field
@@ -11,7 +12,7 @@ from .assessment import AssessmentError
 from .privacy import require_safe_data
 from .chat_policy import POLICY
 
-STAGE_LIMITS['chat_profile_match'] = 1250
+STAGE_LIMITS['chat_profile_match'] = 700
 
 
 
@@ -73,10 +74,13 @@ def profile_match_schema(payload=None):
 
 
 def compact_score_request(payload):
-    """Lossless original-answer layout; remove only repeated scale provenance.
+    """Compact scorer wire payload without dropping respondent evidence.
 
-    Never summarize, select, shorten or remove original evidence. Validation
-    still uses the original dictionary records and registered full anchors.
+    Original answers and all registered anchor meanings remain exact. The
+    information-exposure ledger is sent as a chronological index plus a
+    deduplicated catalog: source-register metadata and repeated copies of the
+    same assistant explanation are not scoring evidence. Validation still
+    uses the original dictionary records and registered full anchors.
     """
     wire=deepcopy(payload)
     rows=payload['originals']
@@ -95,8 +99,28 @@ def compact_score_request(payload):
         wire['originals']=[{**row,'id':wire_ids[row['id']],
             'information_exposure_ids':[wire_exposures.get(value,value)
                 for value in row.get('information_exposure_ids',[])]} for row in rows]
-    wire['supplied_information']=[{**row,'id':wire_exposures.get(row.get('id'),row.get('id'))}
-                                  for row in payload.get('supplied_information',[])]
+    catalog=[];catalog_ids={};exposure_index=[]
+    for row in payload.get('supplied_information',[]):
+        source=row.get('source') if isinstance(row.get('source'),dict) else {}
+        # The scorer needs to know that and what kind of information was
+        # supplied, not a second copy of the explanation itself. The complete
+        # participant-visible transcript retains its exact wording.
+        content={key:row[key] for key in ('kind','categories','topics') if key in row}
+        if source.get('status'):
+            content['source_status']=source['status']
+        fingerprint=json.dumps(content,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+        content_id=catalog_ids.get(fingerprint)
+        if content_id is None:
+            content_id=f'information-{len(catalog_ids)+1}'
+            catalog_ids[fingerprint]=content_id
+            catalog.append({'content_id':content_id,**content})
+        exposure_index.append({
+            'id':wire_exposures.get(row.get('id'),row.get('id')),
+            'content_id':content_id,
+            **{key:row[key] for key in ('prior_knowledge','newly_supplied_information','actual_activity') if key in row},
+        })
+    wire['information_catalog']=catalog
+    wire['supplied_information']=exposure_index
     wire['anchors']=[{k:v for k,v in anchor.items() if k!='source'} for anchor in wire['anchors']]
     return wire
 
@@ -143,10 +167,14 @@ def validate_profile_match(raw, payload):
                     raise AssessmentError(
                         'The scoring judgment must reconcile an active respondent proposal elicited under the FN conditions objective with the registered Co-design anchor; revise the judgment or abstain.',
                         code='evidence',field='selected_anchor_id')
-        if payload.get('profile')=='citizen' and int(selected_anchor['level'])>=6:
+        # Informed evaluation (level 6) is supported by evidence-based
+        # comparison and feedback; it does not require prior participation.
+        # The next registered anchor, Influence (level 7), requires evidence
+        # that a preference actually contributed to a decision or change.
+        if payload.get('profile')=='citizen' and int(selected_anchor['level'])>=7:
             cited=set(c.evidence_id for c in value.citations)
             active={row['id']:row for row in payload['originals']}
-            participation_goals={'demonstration','demonstration_view','tradeoff','participation','feedback_outcome'}
+            participation_goals={'participation','feedback_outcome'}
             actual_participation_evidence=[active[eid] for eid in cited & active.keys()
                 if active[eid].get('objective') in participation_goals
                 and active[eid].get('evidence_mode')!='hypothetical_or_normative']
@@ -304,7 +332,7 @@ class ChatScoreClient(ConversationClient):
             'Do not use the legacy citizen scorer. No averaging, cumulative prerequisites, automatic highest-supported rule, '
             'opportunity adjustment or default low score. No acceptance, trust, profession, fluency or completion bonus. '
             'Read every full anchor and compare the complete meanings. Cite up to four evidence-N references from the supplied answer list. Do not output quotations; Python resolves each reference to its exact original answer and displays that answer for review. '
-            'Interpretations are unreviewed. Missing evidence is unknown. Information provided during interview is not prior knowledge. '
+            'Interpretations are unreviewed. Missing evidence is unknown. Information provided during interview is not prior knowledge. supplied_information is a chronological exposure index linked to information_catalog; it is context, never respondent evidence. '
             'For the CRL Awareness anchor, one explicit respondent-identified possible benefit, risk or concern is sufficient positive evidence; do not demand multiple issues, detailed explanation or prior knowledge. It may be a concern the respondent first articulates after an interviewer explanation or suggested-topic prompt, but describe it as evidence expressed during this interview, never as pre-existing knowledge. '
             'Differentiate ability to reason, proposed actions, actual participation, effects and sustained activity. '
             'No opportunity is neither inability nor actual influence. Follow the supplied profile guidance, including its ambiguity notes. '

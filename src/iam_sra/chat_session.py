@@ -48,6 +48,10 @@ def participant_score_text(value):
     text=str(value or '')
     internal_id=(r'(?:m\d+|x\d+|evidence[- ]\d+(?:[-–]\d+)?|indicator[- ]\d+|'
                  r'anchor[-_]\d+|(?:citizen_short|citizen_extended|organisational|technical|technology)-[1-9])')
+    # Remove possessive grammar attached to an internal ID as well. Leaving
+    # the suffix behind produced participant-facing fragments such as "'s
+    # requirement" after the identifier was correctly hidden.
+    text=re.sub(r'\b'+internal_id+r"['’]s\b",'',text,flags=re.I)
     id_list=internal_id+r'(?:\s*(?:,|and|&)\s*(?:'+internal_id+r'|\d+))*'
     text=re.sub(r',?\s*(?:which\s+)?(?:is\s+)?(?:met|supported|shown|demonstrated|evidenced)\s+by\s+'+id_list,
                 '',text,flags=re.I)
@@ -174,6 +178,9 @@ class ChatSession:
         self.initial_results = []
         self.participant_review = None
         self.reviewer_feedback = None
+        # Reviewer comments on individual prompts are kept outside the dialogue
+        # and are never included in respondent evidence or scoring input.
+        self.question_feedback = {}
         self.indicator_results = []
         self.concern_projection = {'status':'not_run','version':1,'results':[]}
         self.stop_reason = None
@@ -1101,6 +1108,17 @@ class ChatSession:
         self.profile=profile;row['profile']=profile
         self.covered['perspective']=[row['id']]
         self._assistant(ACKNOWLEDGEMENTS[profile],act='profile_acknowledgement')
+        if profile == 'citizen':
+            # Use the short registered path as an application default. Interview
+            # length is an administrative preference, not participant evidence.
+            self.depth_selection={'depth':self.depth,'previous_depth':None,
+                'provenance':'application_default_no_prompt','evidence_id':None,
+                'source':None,'revision':self.revision,'readiness_inferred':False,
+                'displayed_to_participant':False,'earlier_added_probes_not_reasked':[]}
+            self.depth_history.append(deepcopy(self.depth_selection))
+            self.fn.record('citizen_duration',None,'not_applicable')
+            self.routing_events.append({'event':'citizen_depth_defaulted_without_prompt',
+                'depth':self.depth,'readiness_inferred':False})
         self._route_fn()
         return True
 
@@ -1719,6 +1737,21 @@ class ChatSession:
             require_safe_data({'text':value}, screening_receipts=self._screening_receipts)
         self.reviewer_feedback={'text':value,'provided':bool(value),'evidence':False,
                                 'training_eligible':False,'readiness_revision':self.revision}
+
+    def record_question_feedback(self, question_number, text):
+        """Store a reviewer note against a displayed question, outside assessment evidence."""
+        message_id=f'm{question_number}'
+        message=next((m for m in self.messages if m.get('id')==message_id),None)
+        if (not message or message.get('role')!='assistant' or '?' not in message.get('text','')
+                or message.get('act')=='introduction'):
+            raise ValueError('feedback must reference a displayed interview question')
+        value=(text or '').strip()
+        if not value:
+            raise ValueError('question feedback cannot be empty')
+        require_safe_data({'text':value}, screening_receipts=self._screening_receipts)
+        self.question_feedback[message_id]={'question_number':question_number,'text':value,
+            'provided':True,'evidence':False,'readiness_evidence':False,
+            'training_eligible':False}
 
     def _indicator_report(self, client):
         """At most two scoped matches, never fifteen calls per turn or score averaging."""
@@ -2399,6 +2432,7 @@ class ChatSession:
                 'scale': self._rubric() if self.profile and not educational_exit and (self.stage in {'review','review_addition','ended'} or any(e.get('kind')=='reference_scale' for e in self.exposures)) else None,
                 'suggestion': deepcopy(self.suggestion), 'self_assessment_available':self.stage=='review' and self._has_model_score(), 'participant_review': deepcopy(self.participant_review),
                 'reviewer_feedback':deepcopy(self.reviewer_feedback),
+                'question_feedback':deepcopy(self.question_feedback),
                 'initial_suggestion': deepcopy(self.initial_results[0]['suggestion']) if self.initial_results and self.participant_review else None,
                 'assisted': self.assisted,
                 'completion': {'conversation': self.stage == 'ended', 'partial':self.partial,
@@ -2443,6 +2477,7 @@ class ChatSession:
                     'coverage': [{'indicator_id': i['id'], 'status': next((r['status'] for r in self.indicator_results if r['indicator_id']==i['id']), 'explored_unmatched' if any(i['id'] in a['indicator_ids'] and a['evidence_id'] in {m['id'] for m in self.active_evidence()} for a in self.annotations) else 'not_explored'),
                         'evidence_ids': [a['evidence_id'] for a in self.annotations if i['id'] in a['indicator_ids'] and a['evidence_id'] in {m['id'] for m in self.active_evidence()}]} for i in self.bank['indicators']]},
                 'concern_ledger': deepcopy(self.concerns), 'reviewer_feedback':deepcopy(self.reviewer_feedback),
+                'question_feedback':deepcopy(self.question_feedback),
                 'stop_reason': self.stop_reason, 'failures': deepcopy(self.failures), 'observable_metrics': deepcopy(self.metrics),
                 'limits': self.limits, 'overall_srl': None, 'retention': 'temporary_memory_download_required',
                 'source_versions': {'interview_version': self.source_register['version'], 'interview_sources':self.source_register['sources'],

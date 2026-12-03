@@ -136,6 +136,8 @@ class ControllerAdapter:
     def allowed(self, engine):
         if getattr(engine, 'chat', None):
             result=['reset'] + (['chat_message'] if engine.chat.stage != 'ended' else [])
+            if engine.chat.messages:
+                result.append('chat_question_feedback')
             if (engine.chat.stage == 'ended' and engine.chat.participant_review
                     and engine.chat.reviewer_feedback is None):
                 result += ['chat_feedback']
@@ -197,7 +199,7 @@ class ControllerAdapter:
         pre_screened=set()
         for key in {'start_assessment': ('use_case','area','organisation_or_unit','responsibilities','technical_object','object_version','intended_environment','materials_or_service','use_case_purpose','origin_destination_types_or_unknown','significant_unknowns'),
                     'indicator_scope': ('organisation_or_unit','responsibilities','technical_object','object_version','intended_environment'),
-                    'chat_message': ('text',), 'chat_feedback': ('text',), 'indicator_add_information': ('text',), 'set_context': ('place', 'function'), 'answer': ('text',),
+                    'chat_message': ('text',), 'chat_feedback': ('text',), 'chat_question_feedback': ('text',), 'indicator_add_information': ('text',), 'set_context': ('place', 'function'), 'answer': ('text',),
                     'correct_interpretation': ('text',), 'ask_information': ('question',),
                     'select_indicators': ('use_case','area','organisation_or_unit','responsibilities','technical_object','object_version','intended_environment'), 'indicator_answer': ('text',),
                     'indicator_correct': ('text',), 'indicator_review': ('explanation',)}.get(action, ()):
@@ -251,7 +253,14 @@ class ControllerAdapter:
         return cleaned, changed
 
     def validate_action(self, engine, action, data):
-        if action == 'start_assessment':
+        if action == 'chat_question_feedback':
+            chat=getattr(engine,'chat',None)
+            question_id=f"m{data['question_number']}"
+            message=next((m for m in (chat.messages if chat else []) if m.get('id')==question_id),None)
+            if (not message or message.get('role')!='assistant' or '?' not in message.get('text','')
+                    or message.get('act')=='introduction'):
+                raise APIError('invalid_action',409)
+        elif action == 'start_assessment':
             baseline=engine.general.instrument
             if data['city'] not in baseline['cities'] or data['stakeholder_role'] not in baseline['stakeholders']:
                 raise APIError('invalid_request')
@@ -321,6 +330,12 @@ class ControllerAdapter:
             if not getattr(engine,'chat',None) or engine.chat.stage!='ended' or not engine.chat.participant_review:
                 raise APIError('invalid_action',409)
             try: engine.chat.record_reviewer_feedback(data.get('text',''))
+            except ValueError: raise APIError('invalid_action',409) from None
+            return None
+        if action == 'chat_question_feedback':
+            if not getattr(engine,'chat',None):
+                raise APIError('invalid_action',409)
+            try: engine.chat.record_question_feedback(data['question_number'],data['text'])
             except ValueError: raise APIError('invalid_action',409) from None
             return None
         clients = self.clients(engine, deadline)

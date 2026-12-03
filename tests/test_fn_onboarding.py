@@ -9,11 +9,11 @@ from indicator_fixtures import bank
 from fn_fixture import SyntheticInterpreter, reply
 
 
-def citizen(choice='A'):
-    s=ChatSession(bank(),synthetic=True);c=SyntheticInterpreter()
+def citizen(style='short'):
+    style={'A':'short','B':'extended'}.get(style,style)
+    s=ChatSession(bank(),depth=style,synthetic=True);c=SyntheticInterpreter()
     s.send('A',c);s.send('Madrid',c)
-    assert s.objective=='citizen_duration'
-    s.send(choice,c)
+    assert s.objective=='drone_recognition'
     return s,c
 
 
@@ -30,50 +30,45 @@ def test_full_introduction_roles_acknowledgement_then_city(answer,profile):
     assert s.profile==profile and s.messages[-2]['text']==ACKNOWLEDGEMENTS[profile]
     assert s.objective=='area'
     s.send('Madrid',c)
-    assert s.objective==('citizen_duration' if profile=='citizen' else 'organisation_context')
+    assert s.objective==('drone_recognition' if profile=='citizen' else 'organisation_context')
     assert not s.calls and s.suggestion is None
 
 
-@pytest.mark.parametrize('choice,depth,provenance',[('A','short','participant_choice'),('B','extended','participant_choice'),
-    ('short','short','participant_choice'),('extended','extended','participant_choice'),
-    ('20 minutes','short','participant_choice'),('around thirty-five minutes','extended','participant_choice'),
-    ('a brief conversation','short','participant_choice'),('more detail','extended','participant_choice'),
-    ('not sure','short','default_after_uncertainty'),('skip this question','short','default_after_skip')])
-def test_depth_choice_is_explicit_non_scoring_and_source_versioned(choice,depth,provenance):
-    s,c=citizen(choice)
+@pytest.mark.parametrize('depth',['short','extended'])
+def test_citizen_interview_style_is_defaulted_without_a_duration_question(depth):
+    s,c=citizen(depth)
     assert s.objective=='drone_recognition' and s.depth==s.view()['citizen_depth']==depth
     selected=s.depth_selection
-    assert selected['provenance']==provenance and not selected['readiness_inferred']
-    assert ('35min' if depth=='extended' else '20min') in selected['source']['document']
-    assert selected==s.decision_traces[-1]['depth_change']
-    assert selected['evidence_id'] not in {e['id'] for e in s.active_evidence()}
-
-
-def test_citizen_depth_question_offers_only_short_and_extended_styles():
-    s=ChatSession(bank(),synthetic=True);c=SyntheticInterpreter()
-    s.send('A',c);s.send('Madrid',c)
-    prompt=next(m for m in s.messages if m.get('objective_id')=='citizen_duration' and m['role']=='assistant')
-    assert prompt['text']=='Which interview style would you prefer?'
+    assert selected['provenance']=='application_default_no_prompt' and not selected['readiness_inferred']
+    assert selected['displayed_to_participant'] is False
+    assert selected['evidence_id'] is None and selected['source'] is None
+    assert s.fn.coverage['citizen_duration']['status']=='not_applicable'
+    assert not any(m.get('objective_id')=='citizen_duration' for m in s.messages)
     assert not any(re.search(r'\b(?:20|35)\s*minutes?\b',m['text'],re.I)
                    for m in s.messages if m['role']=='assistant')
-    assert s.view()['response_options']==[
-        {'value':'short','label':'Short — focused on the most relevant issues'},
-        {'value':'extended','label':'Extended — explores selected issues in more depth'}]
+    assert s.view()['response_options']==[]
 
 
-@pytest.mark.parametrize('choice',['A','B'])
-def test_yes_preserves_prior_knowledge_sequence_without_supplied_examples(choice):
-    s,c=citizen(choice);s.send('yes',c)
+def test_interview_has_no_citizen_duration_prompt_or_duration_options():
+    s,c=citizen()
+    assert not any(m.get('objective_id')=='citizen_duration' for m in s.messages)
+    assert 'citizen_duration' not in s.fn.asked
+    assert s.view()['response_options']==[]
+
+
+@pytest.mark.parametrize('depth',['short','extended'])
+def test_yes_preserves_prior_knowledge_sequence_without_supplied_examples(depth):
+    s,c=citizen(depth);s.send('yes',c)
     assert s.objective=='drone_description' and not s.exposures
     s.send('An aircraft without an onboard pilot.',c)
     assert s.objective=='drone_uses' and not s.exposures
     s.send('Photography and inspection.',c)
-    assert s.objective==('drone_other_uses' if choice=='B' else 'healthcare_awareness')
+    assert s.objective==('drone_other_uses' if depth=='extended' else 'healthcare_awareness')
 
 
-@pytest.mark.parametrize('choice,word',[('A','have'),('B','be')])
-def test_no_permissioned_exact_explanation_is_information_exposure(choice,word):
-    s,c=citizen(choice);s.send('no',c)
+@pytest.mark.parametrize('depth,word',[('short','have'),('extended','be')])
+def test_no_permissioned_exact_explanation_is_information_exposure(depth,word):
+    s,c=citizen(depth);s.send('no',c)
     node=s.fn.current(s.profile,s.depth,'drone_explanation')
     assert s.messages[-1]['resource']==EASA_BASICS
     assert s.exposures[-1]['engagement']=='offered_not_verified'
@@ -179,14 +174,14 @@ def test_depth_change_preserves_old_scale_exposure_and_does_not_reask_basics():
 
 @pytest.mark.presidio_live
 def test_real_privacy_accepts_new_onboarding_educational_exit_and_export():
-    s,c=citizen('B');s.send('no',c);s.send('B',c)
+    s,c=citizen('extended');s.send('no',c);s.send('B',c)
     require_safe_data(s.export())
 
 
-def test_natural_mid_interview_depth_request_and_uncertain_duration():
-    s,c=citizen("I'm not sure how much time")
-    assert s.depth=='short' and s.depth_selection['provenance']=='default_after_uncertainty'
-    s.send('Can we switch to 35 minutes?',c)
+def test_natural_mid_interview_depth_request_works_without_a_duration_prompt():
+    s,c=citizen()
+    assert s.depth=='short' and s.depth_selection['provenance']=='application_default_no_prompt'
+    s.send('Can we switch to an extended conversation?',c)
     assert s.depth=='extended' and s.depth_selection['provenance']=='participant_change'
 
 
@@ -255,7 +250,7 @@ def test_owned_api_educational_exit_and_both_exports_are_unassessed():
         r=b.client.post('/v1/sessions',json={'mode':'chat'},headers={'X-CSRF-Token':b.csrf})
         assert r.status_code==201
         b.view=r.json['session']
-        for answer in ('A','Madrid','B','no','B'):b.act('chat_message',{'text':answer})
+        for answer in ('A','Madrid','no','B'):b.act('chat_message',{'text':answer})
         chat=b.view['chat']
         assert chat['stage']=='ended' and chat['scale'] is None and chat['suggestion'] is None
         assert chat['completion']['termination_reason']=='ended_early_after_recognition'
@@ -264,5 +259,5 @@ def test_owned_api_educational_exit_and_both_exports_are_unassessed():
             assert r.status_code==200
             data=json.loads(r.data)['conversation']
             assert data['completion']['partial'] and data['completion']['evidence_sufficiency']=='unassessed'
-            assert data['suggestion'] is None and data['depth_selection']['depth']=='extended'
+            assert data['suggestion'] is None and data['depth_selection']['depth']=='short'
     finally:manager.close()

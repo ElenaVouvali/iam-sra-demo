@@ -21,7 +21,7 @@ USES='Photography, deliveries and maybe emergency services.'
 
 def opening():
     session=ChatSession(bank(),synthetic=True)
-    for text in ('A','Madrid','20 minutes','yes'):session.send(text,SyntheticInterpreter())
+    for text in ('A','Madrid','yes'):session.send(text,SyntheticInterpreter())
     assert session.objective=='drone_description'
     return session
 
@@ -400,6 +400,7 @@ def test_participant_score_text_hides_internal_anchor_identifiers():
     text=participant_score_text('Evidence fits Awareness (citizen_short-2, evidence-4), not citizen_extended-3.')
     assert 'citizen_short-2' not in text and 'citizen_extended-3' not in text
     assert 'evidence-4' not in text
+    assert participant_score_text("This meets technical-4's requirement.")=='This meets requirement.'
 
 
 def test_scoring_context_marks_hypothetical_objectives_without_copying_questions():

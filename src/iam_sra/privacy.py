@@ -358,6 +358,10 @@ def require_safe_data(value, *, screening_receipts=None):
                     anchor_base+r'(?:\.messages\[\d+\])?\.scale\.anchors\[\d+\]\.id',
                     anchor_base+r'\.anchors\[\d+\]\.id',
                     anchor_base+r'\.(?:(?:initial_results\[\d+\]\.)?suggestion|initial_suggestion)\.(?:anchor\.id|anchor_id|alternative_anchor_id)',
+                    # The explicitly labelled, unvalidated estimate is only
+                    # constructed after its ID has been matched to this exact
+                    # registered scale. Its machine ID is not participant prose.
+                    anchor_base+r'\.suggestion\.model_estimate\.anchor_id',
                     r'root(?:\.choices\[\d+\]\.message\.content)?\.(?:selected_anchor_id|alternative_anchor_id)',
                     r'root\.assessment\.(?:selected_anchor_id|closest_alternative_anchor_id|candidate_anchor_ids\[\d+\])',
                 )))

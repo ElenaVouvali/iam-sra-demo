@@ -15,6 +15,14 @@ _LOCK=threading.Lock()
 STAGE_LIMITS = {'readiness_evidence': 1600, 'readiness_grounding': 1400, 'workbook_score': 500}
 BACKEND="xgrammar:no-fallback,disable-any-whitespace"
 
+
+def _reasoning_reserve(stage, enabled):
+    """Keep thinking on while reserving a bounded score-response budget."""
+    reserve=reasoning_tokens() if enabled else 0
+    if enabled and stage=='chat_profile_match':
+        return min(reserve,1024)
+    return reserve
+
 def _screen_generation_body(body, user, stage):
     """Screen model output while dropping obsolete, untrusted quote copies.
 
@@ -116,7 +124,7 @@ class LLMTransport:
         enabled=thinking_enabled()
         context_limit=context_tokens()
         messages=[{"role":"system","content":system},{"role":"user","content":json.dumps(user,ensure_ascii=False,separators=(',',':'))}]
-        limit=STAGE_LIMITS[stage]+reasoning_tokens()
+        limit=STAGE_LIMITS[stage]+_reasoning_reserve(stage,enabled)
         for attempt in range(2):
             remaining=self._deadline-time.monotonic()
             if remaining<=0:raise AssessmentError("Assessment time limit reached; no result saved.",code="timeout")
