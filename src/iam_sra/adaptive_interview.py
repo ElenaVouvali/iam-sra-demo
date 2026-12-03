@@ -60,13 +60,52 @@ def explicit_priority_list(answer):
     return result
 
 
+def information_request_text(answer):
+    """Return the participant's actual request clause(s), excluding nearby concerns.
+
+    A mixed answer may mention an uncertainty about one topic and ask a direct
+    question about another. Only the addressed request should drive the
+    explanation response.
+    """
+    text=(answer or '').strip()
+    if not text:
+        return ''
+    sentences=re.split(r'(?<=[.!?;])\s+|\n+',text)
+    segments=[]
+    for sentence in sentences:
+        segments.extend(re.split(
+            r',\s*(?:and\s+)?(?=(?:could you|can you|would you|please|what\b|who\b|where\b|why\b|is there\b|are there\b|give me an example))',
+            sentence,flags=re.I))
+    explicit=[]
+    for segment in segments:
+        value=segment.strip(' ,;')
+        if not value:
+            continue
+        if (direct_information_request(value)
+                and re.search(r'\b(?:could|can|would) you\b|\bplease\b|\bwhat do you mean\b|'
+                              r'\b(?:what|who|how|where|why|when|which|is|are|do|does)\b',value,re.I)):
+            explicit.append(value)
+    indirect=[segment.strip(' ,;') for segment in segments
+        if re.search(r'\b(?:i (?:need|want|would like) to know|i am not sure how|i\'m not sure how|'
+                     r'i (?:do not|don\'t) know how|i wonder (?:how|whether|if))\b',segment,re.I)]
+    if explicit:
+        if any(re.search(r'\b(?:explain|clarify) (?:that|it|this)\b',item,re.I) for item in explicit):
+            # A generic "explain that" refers to the immediately preceding
+            # uncertainty, but not to unrelated earlier uncertainty.
+            tail=' '.join(sentences[-2:])
+            referenced=[item for item in indirect if item in tail]
+            return ' '.join(referenced+explicit)
+        return ' '.join(explicit)
+    return ' '.join(indirect)
+
+
 def information_need_kinds(answer):
     """Map natural, explicit requests to bounded explanations; ignore mere opinions."""
     text=answer.casefold()
     cue_pattern=(r'\b(?:explain|what do you mean|what does .{1,50} mean|don.t understand|'
         r'could you|can you|tell me|how (?:does|do|would|is|are)|what (?:are|is|do|does)|'
-        r'i (?:would like|want) to know|who (?:handles|is responsible)|what happens if|'
-        r'not sure how|give me an example|why are you asking|why do you ask|'
+        r'i (?:would like|want|need) to know|who (?:(?:would|will) )?(?:handles?|receives?)|who is responsible|what happens if|'
+        r'not sure how|i (?:do not|don.t) know how|give me an example|why are you asking|why do you ask|'
         r'what would people normally do|does (?:this|that|it|the service)|'
         r'is there|are there)\b')
     # Scope topic detection to the clause containing the request cue. Otherwise
@@ -81,7 +120,17 @@ def information_need_kinds(answer):
     found=[]
     proposal_list=bool(re.match(r'\s*(?:show|compare|publish|provide|require|ensure|establish|demonstrate)\b',text))
     for clause in clauses:
-        if not re.search(cue_pattern,clause):continue
+        if not direct_information_request(clause) and not re.search(
+                r'\b(?:i (?:need|want|would like) to know|i am not sure how|i\'m not sure how|'
+                r'i (?:do not|don\'t) know how|i wonder (?:how|whether|if))\b',clause):
+            continue
+        if (not re.search(cue_pattern,clause)
+                and not re.match(r'\s*(?:do|does|is|are|has|have)\b',clause)):
+            continue
+        # A proposed service condition can mention information without asking
+        # the interviewer to supply it. Keep those proposals as evidence.
+        if re.search(r'\b(?:they|someone|the city|officials?|operators?|providers?)\s+should\s+(?:explain|provide|publish|tell|show)\b',clause):
+            continue
         # In a list of conditions for a decision-maker, "explain who is
         # responsible" is a requested safeguard, not a question to the
         # interviewer. A separately addressed request ("could you explain")
@@ -90,36 +139,57 @@ def information_need_kinds(answer):
         if proposal_list and re.match(r'\s*(?:and\s+)?explain\s+(?:who|how|what)\b',clause) and not direct_address:
             continue
         healthcare_request=bool(re.search(r'\b(?:healthcare|medical|medicin\w*|blood|laboratory samples?|hospital|clinic|lab)\b',clause))
-        if re.search(r'\b(?:complaint|complaints|escalat|who handles|who receives|responsib|decision process|'
+        if re.search(r'\b(?:complaint|complaints|escalat|who handles|who receives|who would (?:handle|receive)|responsib|decision process|'
                      r'how (?:are|is) decisions? (?:made|taken)|who decides)\b',clause):
             found.append('local_process')
-        if healthcare_request:
+        local_activity_request=bool(re.search(r'\b(?:already|currently|local|in [\w-]+(?: city| area)?)\b',clause)
+            and re.search(r'\b(?:operate\w*|operation|service|route|deliver\w*)\b',clause))
+        if local_activity_request:
+            found.append('local_activity')
+        if healthcare_request and not local_activity_request:
             if (re.search(r'\b(?:how|example|for instance|what would happen)\b',clause)
                     and re.search(r'\b(?:sample|clinic|laboratory|lab|hospital)\b',clause)):
                 found.append('sample_delivery_example')
             else:
                 found.append('delivery_basics')
+        if re.search(r'\b(?:noise|noisy|bird|birds|wildlife|nesting|habitat|environmental impact)\b',clause):
+            if re.search(r'\b(?:how|what|whether|tested|measure|measured|evidence|tell me|explain|could you|can you|would you)\b',clause):
+                found.append('noise_wildlife_evidence')
         if re.search(r'\b(?:compar|better than|worse than|regular deliveries|road deliver|vans?\b|trucks?\b)',clause):
             found.append('comparison')
-        if re.search(r'\b(?:who (?:handles|is responsible)|complaint|issues if|problems? (?:occur|arise)|accountab|what happens if)\b',clause):
+        if re.search(r'\b(?:who (?:(?:would|will) )?(?:handles?|receives?)|who is responsible|complaint|issues if|problems? (?:occur|arise)|accountab|what happens if)\b',clause):
             found.append('accountability')
-        if (re.search(r'\b(?:already|currently|local|my city|in madrid|in \w+ city)\b',clause)
-                and re.search(r'\b(?:operate|operation|service|route|deliver)\b',clause)):
-            found.append('local_activity')
         if re.search(r'\b(?:drones?|aircraft|fly|flying|pilot)\b',clause):
-            if re.search(r'\bhow (?:does|do|can) (?:a |the )?drones?\b.*\bwork\b|\bhow it works\b',clause):
+            if re.search(r'\bhow (?:(?:does|do|can) )?(?:a |the )?drones?\b.*\bwork\b|\bhow it works\b',clause):
                 found.append('drone_mechanics')
-            elif (re.search(r'\b(?:what is|what are|explain|define) (?:a |an )?drone\b',clause)
+            elif (re.search(r'\b(?:what is|what are|define|describe) (?:a |an |the )?drone\b',clause)
+                    or re.search(r'\bexplain (?:what (?:a |the )?drone is|the term drone)\b',clause)
                     or re.search(r'\bwhat (?:a |an )?drone is\b',clause)):
                 found.append('drone_definition')
             elif not healthcare_request:
                 found.append('drone_uses' if re.search(r'\b(?:use|used|purpose|application|example|what for)\b',clause)
                              else 'drone_definition')
-        if not re.search(r'\b(?:complaint\w*|escalat\w*|responsib\w*|accountab\w*|decision\w*|healthcare|medical|'
-                         r'medicin\w*|blood|sample|clinic|laboratory|lab|hospital|road|deliver|'
+        if not re.search(r'\b(?:complaint\w*|escalat\w*|who handles|who receives|issues? if|responsib\w*|accountab\w*|decision\w*|'
+                         r'noise|noisy|bird|wildlife|nesting|habitat|tested|measure\w*|evidence|healthcare|medical|'
+                         r'medicin\w*|blood|sample|clinic|laboratory|lab|hospital|road|deliver|compar\w*|better than|worse than|'
                          r'drones?|aircraft|fly|flying|pilot)\b',clause):
             found.append('clarify_current_question')
-    return list(dict.fromkeys(found))
+    found=list(dict.fromkeys(found))
+    if len(found)>1 and 'clarify_current_question' in found:
+        found.remove('clarify_current_question')
+    return found
+
+
+def direct_information_request(text):
+    """Whether the participant is asking the interviewer for information now."""
+    value=(text or '').strip().casefold()
+    if not value:
+        return False
+    return bool('?' in value or re.match(r'^(?:what|who|how|why|where|when|which|is|are|do|does|can|could|would|will|has|have)\b',value) or re.search(
+        r'\b(?:could|can|would) you (?:please )?(?:explain|clarify|tell me|give me|describe)\b|'
+        r'\bplease (?:explain|clarify|give me an example)\b|'
+        r'\bwhat do you mean\b|\bwhy are you asking\b|\bi (?:do not|don.t) understand\b|'
+        r'\bi (?:want|would like|need) to know\b|\btell me how\b|\bgive me an example\b',value))
 
 
 GENERAL_BACKGROUND = {
@@ -146,6 +216,16 @@ GENERAL_BACKGROUND = {
     'drone_definition': (
         'A drone is an aircraft that can fly without a pilot sitting inside it. Drones can have different sizes '
         'and can be used for many different purposes.'),
+    'drone_mechanics': (
+        'The earlier description only established that a drone flies without a pilot sitting inside it. '
+        'I do not have verified technical details here about how a particular model is powered, controlled '
+        'or navigated.'),
+    'noise_wildlife_evidence': (
+        'I do not have verified noise measurements or evidence of particular nesting-area protections for a '
+        'healthcare drone service in your city. For a proposed service, useful information would include what '
+        'noise was measured, where and when flights would occur, how sensitive wildlife areas were considered, '
+        'and how effects would be monitored. Those are questions to investigate, not claims that protections '
+        'or tests already exist.'),
     'drone_uses': (
         'Drones can have different sizes and can be used for many different purposes. Healthcare transport is one possible '
         'application discussed in this interview, not evidence that a service operates locally.'),
@@ -192,9 +272,10 @@ def explicit_priority_commitment(answer):
     """
     return bool(re.search(
         r'\b(?:my|our)\s+(?:(?:two|three|main|top|only|biggest|first)\s+){0,3}'
-        r'(?:priorities|concerns|issues)\s+(?:are|would be|is)\b|'
-        r'(?:^|[.!?]\s*)[^.!?]{1,100}\s+(?:are|is)\s+my\s+(?:main|top|two|three)\s+priorities\b|'
-        r'\b(?:i (?:only )?want to focus on|what matters most to me is|'
+        r'(?:priorit(?:y|ies)|concerns|issues)\s+(?:are|would be|is)\b|'
+        r'(?:^|[.!?]\s*)[^.!?]{1,100}\s+(?:are|is)\s+my\s+(?:main|top|two|three)\s+priorit(?:y|ies)\b|'
+        r'\b(?:i (?:would |only )?(?:like|want) to focus on|i would priorit(?:ise|ize)|'
+        r'what matters most to me is|'
         r'the (?:one|two|three) issues? i care most about)\b', answer, re.I))
 
 
@@ -214,6 +295,15 @@ def supplementary_recognition_coverage(profile, current_goal, answer, answer_kin
         pilot = bool(re.search(r'\b(?:without|no)\s+(?:(?:a|an|any|human|onboard)\s+){0,3}pilot\b', text))
         if aircraft and pilot and not re.search(r'\b(?:i don.t know|i do not know|no idea|not sure what)\b', text):
             return [('drone_description', 'substantive')]
+        rough_description = bool(re.search(
+            r'\b(?:flying machine|flying vehicle|small airplane|small aeroplane|aircraft)\b', text))
+        explicit_unknown = bool(re.search(
+            r'\b(?:do not|don.t|cannot|can.t) know what (?:a |the )?drone\b|'
+            r'\b(?:not sure|unsure) what (?:a |the )?drone\b|\bno idea what (?:a |the )?drone\b', text))
+        if rough_description and not explicit_unknown:
+            # Preserve what the respondent can describe, without implying a
+            # complete or technically correct understanding.
+            return [('drone_description', 'partial')]
     if current_goal in {'drone_uses', 'drone_other_uses'}:
         personal_prior = bool(re.search(r'\b(?:i (?:also )?(?:have |had )?heard|i (?:have |had )?(?:seen|read|known)|'
                                         r'i (?:am|was) aware|i know)\b', text))

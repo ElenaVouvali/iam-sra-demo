@@ -73,7 +73,7 @@ test('full introduction is separate until Continue, without submitting an answer
   assert.ok(!ui.text().includes(intro)); assert.ok(ui.text().includes('Which point of view'))
   assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 3)
   assert.ok(ui.all().some((n) => n.type === 'fieldset' && n.props['data-testid'] === 'chat-answer-options'))
-  assert.equal(ui.byId('chat-message'), undefined)
+  assert.ok(ui.byId('chat-message'))
   assert.ok(ui.text().includes('Leave feedback on this question'))
   assert.equal(ui.calls.length, 0); assert.ok(ui.all().find((n) => n.type === 'ol').focused)
  } finally { ui.unmount() }
@@ -81,9 +81,9 @@ test('full introduction is separate until Continue, without submitting an answer
 test('perspective selection uses the current chat action, then restores free text', async () => {
  const ui = await mount()
  try {
-  await ui.click(ui.button('Continue to the conversation')); assert.ok(ui.button('Send selected answer').props.disabled)
+  await ui.click(ui.button('Continue to the conversation')); assert.ok(ui.button('Use suggestion').props.disabled)
   ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'B').props.onChange(); await Vue.nextTick()
-  assert.ok(!ui.button('Send selected answer').props.disabled); await ui.click(ui.button('Send selected answer'))
+  assert.ok(!ui.button('Use suggestion').props.disabled); await ui.click(ui.button('Use suggestion'))
   assert.equal(ui.calls[0].action, 'chat_message'); assert.equal(ui.calls[0].data.text, 'B')
   assert.ok(ui.byId('chat-message'))
   assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 0)
@@ -97,21 +97,32 @@ for (const [name, options] of [
  try {
   assert.ok(!ui.button('Continue to the conversation'))
   assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, options.length)
-  assert.equal(ui.byId('chat-message'), undefined)
+  assert.ok(ui.byId('chat-message'))
   const value = options.at(-1).value
   ui.all().find((n) => n.props.type === 'radio' && n.props.value === value).props.onChange()
-  await Vue.nextTick(); await ui.click(ui.button('Send selected answer')); assert.equal(ui.calls[0].data.text, value)
+  await Vue.nextTick(); await ui.click(ui.button('Use suggestion')); assert.equal(ui.calls[0].data.text, value)
  } finally { ui.unmount() }
 })
-test('choice questions show choices without an open answer alternative', async () => {
+test('choice questions keep optional suggestions and the free-text composer available', async () => {
  const ui = await mount(snapshot(roles, true))
  try {
-  assert.equal(ui.byId('chat-message'), undefined)
+  assert.ok(ui.byId('chat-message'))
   assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 3)
-  assert.equal(ui.all().filter((n) => n.type === 'form').length, 0)
+  assert.equal(ui.all().filter((n) => n.type === 'form').length, 1)
+  assert.ok(ui.all().some((n) => n.type === 'details' && ui.text(n).includes('Optional answer suggestions')))
   ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'A').props.onChange(); await Vue.nextTick()
-  await ui.click(ui.button('Send selected answer'))
+  await ui.click(ui.button('Use suggestion'))
   assert.equal(ui.calls[0].action, 'chat_message'); assert.equal(ui.calls[0].data.text, 'A')
+ } finally { ui.unmount() }
+})
+test('a participant can answer a choice question in natural language', async () => {
+ const ui = await mount(snapshot(roles, true))
+ try {
+  const composer = ui.byId('chat-message')
+  assert.ok(composer)
+  assert.notEqual(composer.props.disabled, true)
+  assert.ok(ui.button('Send'))
+  assert.ok(ui.text().includes('Write in your own words or ask a question.'))
  } finally { ui.unmount() }
 })
 for (const [depth, command, target] of [
@@ -156,13 +167,13 @@ test('a new question clears the previous selection', async () => {
  const ui = await mount(snapshot(roles, true))
  try {
   ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'B').props.onChange()
-  await Vue.nextTick(); await ui.click(ui.button('Send selected answer'))
+  await Vue.nextTick(); await ui.click(ui.button('Use suggestion'))
   ui.flow.session.value = { ...ui.flow.session.value, chat: { ...ui.flow.session.value.chat,
    response_options: [{ value: 'short', label: 'Short — focused on the most relevant issues' }, { value: 'extended', label: 'Extended — explores selected issues in more depth' }],
    messages: [...ui.flow.session.value.chat.messages, { id: 'm6', role: 'assistant', act: 'question', text: 'How much time?' }] } }
   await Vue.nextTick()
   assert.ok(ui.all().filter((n) => n.props.type === 'radio').every((n) => !n.props.checked))
-  assert.ok(ui.button('Send selected answer').props.disabled)
+  assert.ok(ui.button('Use suggestion').props.disabled)
  } finally { ui.unmount() }
 })
 test('a selection cannot submit twice while an operation is running', async () => {
@@ -170,7 +181,7 @@ test('a selection cannot submit twice while an operation is running', async () =
  try {
   ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'A').props.onChange(); await Vue.nextTick()
   ui.flow.working.value = true; await Vue.nextTick()
-  await ui.click(ui.button('Send selected answer'))
+  await ui.click(ui.button('Use suggestion'))
   assert.equal(ui.calls.length, 0)
  } finally { ui.unmount() }
 })
@@ -224,7 +235,7 @@ test('profile labels and explanatory descriptions appear once, inside selectable
   assert.ok(ui.text(cards[0]).includes('A resident answering personally.'))
   assert.ok(ui.text().includes('Which perspective?'))
   ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'A').props.onChange()
-  await Vue.nextTick(); await ui.click(ui.button('Send selected answer'))
+  await Vue.nextTick(); await ui.click(ui.button('Use suggestion'))
   // The original history remains complete once the active choice controls disappear.
   assert.equal(ui.text().split('A resident answering personally.').length - 1, 1)
  } finally { ui.unmount() }

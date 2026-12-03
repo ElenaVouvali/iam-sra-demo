@@ -12,7 +12,9 @@ from .assessment import AssessmentError
 from .privacy import require_safe_data
 from .chat_policy import POLICY
 
-STAGE_LIMITS['chat_profile_match'] = 700
+# Compact structured score decision; reserve context for complete evidence and
+# registered anchors while retaining thinking-enabled inference.
+STAGE_LIMITS['chat_profile_match'] = 720
 
 
 

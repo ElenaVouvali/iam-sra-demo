@@ -93,6 +93,17 @@ def test_negative_drone_recognition_cannot_skip_fn_explanation_offer(monkeypatch
     assert s.fn.coverage['drone_recognition']['status'] in {'explored','unknown'}
 
 
+def test_plain_language_drone_unfamiliarity_triggers_explanation_offer_immediately(monkeypatch):
+    s=_start(monkeypatch);_onboard_citizen(s,PlanningClient(None,''))
+    answer="I don't know what a drone is. I've never heard the term before."
+    s.send(answer,PlanningClient('healthcare_awareness',
+        'Before today, had you heard about healthcare drone deliveries?',kind='substantive'))
+    assert s.objective=='drone_explanation'
+    assert 'short explanation' in s.messages[-1]['text'].casefold()
+    assert s.fn.coverage['drone_recognition']['status']=='unknown'
+    assert s.fn.facts['drone_recognition']=='uncertain'
+
+
 def test_one_answer_can_ground_multiple_applicable_goals_and_avoid_reasking(monkeypatch):
     s=_start(monkeypatch);_onboard_citizen(s,PlanningClient(None,''))
     answer='Yes, a drone is an aircraft without a pilot, and I have heard of photography uses.'
@@ -104,6 +115,23 @@ def test_one_answer_can_ground_multiple_applicable_goals_and_avoid_reasking(monk
         kind='yes',coverage=coverage)
     s.send(answer,client)
     assert {'drone_recognition','drone_description','drone_uses'} <= set(s.fn.coverage)
+    assert s.objective=='healthcare_awareness'
+
+
+def test_model_led_reuses_partial_drone_description_without_legacy_adaptive_mode(monkeypatch):
+    monkeypatch.delenv('IAM_CHAT_ADAPTIVE_MODE',raising=False)
+    s=_start(monkeypatch);_onboard_citizen(s,PlanningClient(None,''))
+    answer=("I think a drone is a flying machine, maybe like a small airplane. "
+            "I've seen them in videos but never in person. I'm not sure how they work or what they're used for.")
+    coverage=[{'goal':'drone_recognition','evidence_id':'m-test','quote':answer,
+        'status':'explored','answer_kind':'partial'}]
+    s.send(answer,PlanningClient('healthcare_awareness',
+        'Before today, had you heard about healthcare drone deliveries?',kind='partial',coverage=coverage))
+    assert s.fn.coverage['drone_description']['status']=='explored'
+    assert s.fn.facts['drone_description']=='partial'
+    assert s.fn.coverage['drone_description']['evidence_ids']==[s.active_evidence()[-1]['id']]
+    assert any(event.get('event')=='explicit_prior_evidence_reused'
+        and event.get('goal')=='drone_description' for event in s.routing_events)
     assert s.objective=='healthcare_awareness'
 
 
@@ -660,3 +688,148 @@ def test_registered_empowerment_anchor_needs_evidence_of_known_usable_route():
     payload['originals']=[{'id':'m1','text':'I know how to use the city complaint form and received a response last year.'}]
     value['citations']=[{'evidence_id':'m1'}]
     assert validate_profile_match(value,payload)['selected_anchor_id']==empowerment['id']
+
+
+def test_direct_information_requests_are_separated_from_service_conditions():
+    from iam_sra.adaptive_interview import direct_information_request,information_need_kinds
+    assert direct_information_request('Could you explain how sample deliveries might work?')
+    assert direct_information_request('Does Coimbra currently have healthcare drone deliveries?')
+    assert 'local_activity' in information_need_kinds('Does Coimbra currently have healthcare drone deliveries?')
+    assert not direct_information_request('The city should explain who handles complaints.')
+    assert information_need_kinds('The city should explain who handles complaints.')==[]
+    assert not direct_information_request('I would require clear information about who receives complaints.')
+    delivery='I only know drones are small flying machines. Could you explain how they help with medical deliveries?'
+    kinds=information_need_kinds(delivery)
+    assert 'delivery_basics' in kinds
+    assert 'drone_definition' not in kinds
+
+
+def test_retrieved_explanation_does_not_repeat_a_previously_supplied_drone_definition(monkeypatch):
+    s=_start(monkeypatch);s.profile='citizen';s.depth='short';s.stage='conversation'
+    s.context['city']='Coimbra';s.objective='healthcare_awareness'
+    definition=('A drone is an aircraft that can fly without a pilot sitting inside it. '
+        'Drones can have different sizes and can be used for many different purposes.')
+    s.exposures.append({'id':'x1','categories':['drone_definition'],'text':definition,
+        'prior_knowledge':False,'newly_supplied_information':True})
+    text='No, I had not heard about that. Could you explain how drones help with medical deliveries?'
+    row={'id':'m-request','text':text}
+    passage={'id':'p1','text':definition+' Healthcare drones could transport medicines, blood, laboratory samples and other medical supplies. '
+        'The arrangements depend on the particular service and do not establish that one operates locally.',
+        'source':{'status':'registered_retrieval','locator':'FN example'}}
+    result={'proposed_action':'provide_information','source_ids':['p1'],
+        'interpretation':{'information_request':'delivery_basics',
+            'information_request_quote':'Could you explain how drones help with medical deliveries?'}}
+    assert s._respond_to_information_need(text,result,row,'healthcare_awareness',{'passages':[passage]})
+    answer=s.messages[-1]['text']
+    assert 'A drone is an aircraft' not in answer
+    assert 'Healthcare drones could transport medicines' in answer
+    assert s.exposures[-1]['source_id']=='p1'
+    assert s.exposures[-1]['prior_knowledge'] is False
+
+
+def test_need_to_know_comparison_and_accountability_get_distinct_concise_answers(monkeypatch):
+    from iam_sra.adaptive_interview import information_need_kinds
+    s=_start(monkeypatch);s.profile='citizen';s.depth='short';s.stage='conversation'
+    s.context['city']='Coimbra';s.objective='evaluation_evidence'
+    text=('Maybe they could help if they work well. But I worry about noise and birds. '
+        'I need to know how they compare to regular deliveries and who handles issues if they happen.')
+    assert 'comparison' in information_need_kinds(text)
+    assert 'clarify_current_question' not in information_need_kinds(text)
+    assert s._respond_to_information_need(text,None,{'id':'m1','text':text},'evaluation_evidence',{})
+    first=s.messages[-1]['text']
+    assert 'travel time' in first and 'I do not have verified information' in first
+    assert first.count('I do not have verified information')==1
+    followup='Who would receive a complaint if a delivery caused a problem?'
+    assert s._respond_to_information_need(followup,None,{'id':'m2','text':followup},'accountability',{})
+    assert s.messages[-1]['text']=='I still do not have verified details about that local process or service.'
+    assert any(event.get('event')=='repeat_explanation_shortened' for event in s.routing_events)
+
+
+def test_mixed_noise_question_does_not_trigger_unasked_comparison_or_repeat_definition(monkeypatch):
+    from iam_sra.adaptive_interview import information_need_kinds,information_request_text
+    s=_start(monkeypatch);s.profile='citizen';s.depth='short';s.stage='conversation'
+    s.context['city']='Madrid';s.objective='open_priorities'
+    text=("I think about the noise they might make and if they could disturb the birds. "
+        "I'm not sure how reliable they would be compared to regular deliveries. "
+        "Can you tell me more about the noise levels and how they avoid nesting areas?")
+    request=information_request_text(text)
+    assert request=='Can you tell me more about the noise levels and how they avoid nesting areas?'
+    kinds=information_need_kinds(request)
+    assert 'noise_wildlife_evidence' in kinds
+    assert 'comparison' not in kinds
+    assert s._respond_to_information_need(text,{'interpretation':{
+        'information_request':'comparison','information_request_quote':text}},
+        {'id':'m1','text':text},'open_priorities',{})
+    answer=s.messages[-1]['text']
+    assert 'noise measurements' in answer and 'nesting-area protections' in answer
+    assert 'travel time' not in answer and 'road delivery' not in answer
+    assert s.exposures[-1]['categories']==['noise_wildlife_evidence']
+
+
+def test_plural_drone_mechanics_request_does_not_return_definition_again(monkeypatch):
+    from iam_sra.adaptive_interview import information_need_kinds,information_request_text
+    s=_start(monkeypatch);s.profile='citizen';s.depth='short';s.stage='conversation'
+    s.context['city']='Madrid';s.objective='healthcare_awareness'
+    s.exposures.append({'id':'x1','categories':['drone_definition'],'text':
+        'A drone is an aircraft that can fly without a pilot sitting inside it.'})
+    text=('I do not know how drones work, or whether noise and bird disturbance are tested before use. Could you explain that?')
+    request=information_request_text(text)
+    kinds=information_need_kinds(request)
+    assert 'drone_mechanics' in kinds
+    result={'interpretation':{'information_request':'drone_mechanics','information_request_quote':request}}
+    assert s._respond_to_information_need(text,result,{'id':'m2','text':text},'healthcare_awareness',{})
+    answer=s.messages[-1]['text']
+    assert 'earlier description only established' in answer
+    assert 'A drone is an aircraft' not in answer
+    assert 'noise measurements' in answer
+
+
+def test_explicit_multitopic_priority_selection_recovers_grounded_topics():
+    from iam_sra.chat_client import _recover_explicit_known_priorities,priority_annotation_needs_clarification
+    from iam_sra.adaptive_interview import explicit_priority_commitment
+    answer='My priorities are noise, fair access, and clear information.'
+    known=[{'topic':'noise'},{'topic':'fair access'},{'topic':'clear information'}]
+    assert explicit_priority_commitment(answer)
+    selected=_recover_explicit_known_priorities(answer,known)
+    assert [row['topic'] for row in selected]==['noise','fair access','clear information']
+    result={'interpretation':{'action':'advance','answer_kind':'substantive',
+        'coverage':[{'goal':'priorities','status':'explored'}],
+        'topics':[],'priority_topics':selected},'_annotation_warnings':[]}
+    assert not priority_annotation_needs_clarification({'fn':{'evidence_goal':'priorities'}},result)
+
+
+def test_single_priority_and_four_explicit_priorities_are_supported():
+    from iam_sra.adaptive_interview import explicit_priority_commitment
+    from iam_sra.chat_client import _recover_explicit_known_priorities
+    assert explicit_priority_commitment('My priority is noise.')
+    labels=['noise','fair access','clear information','accountability']
+    answer='My priorities are noise, fair access, clear information, and accountability.'
+    assert explicit_priority_commitment(answer)
+    assert [row['topic'] for row in _recover_explicit_known_priorities(
+        answer,[{'topic':label} for label in labels])] == labels
+
+
+def test_model_led_smoke_gate_rejects_controller_fn_cases():
+    import importlib.util
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location('smoke_fn_interview',
+        Path(__file__).resolve().parents[1]/'scripts/smoke-fn-interview.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    rows=[]
+    for case,strategy in [('citizen_short','model_led_fn'),('citizen_extended','model_led_fn'),
+                          ('organisational','controller_fn'),('technical','model_led_fn')]:
+        rows.append({'case':case,'backend':'vllm','controlled_api_fixture':False,
+            'respondent_backend':'existing_qwen_synthetic-vllm','scope':'full_interview',
+            'protocol_passed':True,'generation_calls':2,'agent_generation_calls':2,
+            'scoring_generation_calls':1,'score_status':'suggested','level':4,
+            'score_citation_count':1,'score_boundary_present':True,'failure':None,'failures':[],
+            'partial':False,'model_suggestion_unchanged_after_review':True,
+            'json_export_succeeded':True,'jsonl_export_succeeded':True,'markdown_export_succeeded':True,
+            'thinking_enabled':True,'reasoning_characters':1,'interview_strategy':strategy})
+    report={'live_inference':'executed','respondent':'agent','cases':rows}
+    assert module.live_scoring_failures(report,thinking=True,strategy='model_led_fn')
+    for row in rows:row['interview_strategy']='model_led_fn'
+    assert module.live_scoring_failures(report,thinking=True,strategy='model_led_fn')==[]
+    one_case={'live_inference':'executed','respondent':'agent','cases':[dict(rows[0],case='citizen_short')]}
+    assert module.live_scoring_failures(one_case,thinking=True,strategy='model_led_fn',
+        expected_cases={'citizen_short'})==[]

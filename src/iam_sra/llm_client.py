@@ -20,7 +20,7 @@ def _reasoning_reserve(stage, enabled):
     """Keep thinking on while reserving a bounded score-response budget."""
     reserve=reasoning_tokens() if enabled else 0
     if enabled and stage=='chat_profile_match':
-        return min(reserve,1024)
+        return min(reserve,512)
     return reserve
 
 def _screen_generation_body(body, user, stage):

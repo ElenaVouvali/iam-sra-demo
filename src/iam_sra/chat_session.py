@@ -859,25 +859,29 @@ class ChatSession:
         are short, clearly authored general explanations; city-specific facts
         are never inferred. This works independently of legacy adaptive mode.
         """
-        from .adaptive_interview import GENERAL_BACKGROUND, information_need_kinds
+        from .adaptive_interview import (GENERAL_BACKGROUND, direct_information_request,
+                                         information_need_kinds, information_request_text)
         interpretation=(result or {}).get('interpretation') or {}
+        aliases={'healthcare_applications':'delivery_basics','other':'clarify_current_question',
+            'accountability':'local_process'}
         retrieved=None
         if (result or {}).get('proposed_action')=='provide_information':
             allowed={p['id']:p for p in (retrieved_context or {}).get('passages',[])}
             retrieved=next((allowed[sid] for sid in (result or {}).get('source_ids',[]) if sid in allowed),None)
         kind=interpretation.get('information_request')
         quote=interpretation.get('information_request_quote') or ''
-        if kind and (not quote or quote not in text or not information_need_kinds(quote)):
+        if kind and (not quote or quote not in text or not information_need_kinds(quote)
+                     or not direct_information_request(quote)):
             kind=None
         # Answer only requests actually present in the participant's message.
         # The model annotation can identify the request, while the conservative
         # request detector catches a second explicit question in a mixed answer.
-        inferred=information_need_kinds(text)
+        request_text=information_request_text(text)
+        inferred=information_need_kinds(request_text) if request_text and direct_information_request(text) else []
         current_goal=goal or self.objective
         kind_is_grounded=False
         if kind:
-            quote_kinds=information_need_kinds(quote)
-            aliases={'healthcare_applications':'delivery_basics','other':'clarify_current_question'}
+            quote_kinds=information_need_kinds(information_request_text(quote or text))
             tagged=aliases.get(kind,kind)
             quote_categories={aliases.get(value,value) for value in quote_kinds}
             kind_is_grounded=tagged in quote_categories
@@ -899,7 +903,8 @@ class ChatSession:
         grounded_kind=kind if kind and kind_is_grounded else None
         if grounded_kind and inferred==['clarify_current_question']:
             inferred=[]
-        kinds=list(dict.fromkeys(([grounded_kind] if grounded_kind else [])+inferred))[:2]
+        kinds=list(dict.fromkeys(aliases.get(value,value)
+            for value in ([grounded_kind] if grounded_kind else [])+inferred))[:2]
         if not kinds and retrieved and ('?' in text or re.search(r'\b(?:explain|tell me|what|how|could you|can you)\b',text,re.I)):
             kinds=['clarify_current_question']
         if kinds and kinds[0] in {'clarify_current_question','other'}:
@@ -912,23 +917,63 @@ class ChatSession:
                 kinds[0]='healthcare_applications'
             elif current_goal in {'accountability','decisions','decisions_should'} and re.search(r'\b(?:complaint\w*|responsib\w*|accountab\w*|decision\w*|who decides|who is involved)\b',text,re.I):
                 kinds[0]='local_process'
+        explicit_definition_request=bool(re.search(
+            r'\b(?:what is|what are|what do you mean by|define|describe) (?:a |an |the )?drone\b|'
+            r'\bwhat (?:a |the )?drone is\b|\bexplain what (?:a |the )?drone is\b',text,re.I))
+        if (current_goal in {'drone_recognition','drone_description','drone_explanation'}
+                and re.search(r'\b(?:explain|clarify|example|what do you mean)\b',request_text,re.I)):
+            explicit_definition_request=True
+        if not explicit_definition_request:
+            kinds=[category for category in kinds if category!='drone_definition']
         if not kinds:
             return False
-        aliases={'healthcare_applications':'delivery_basics','other':'clarify_current_question'}
-        categories=[]
-        for requested in kinds:
-            category=aliases.get(requested,requested)
-            if category not in categories:categories.append(category)
+        kinds=list(dict.fromkeys(aliases.get(value,value) for value in kinds))
+        categories=kinds
+        request_span=quote or request_text or text
+        request_key=re.sub(r'\W+',' ',request_span.casefold()).strip()
+        if request_key and any(
+                re.sub(r'\W+',' ',str(item.get('request_quote','')).casefold()).strip()==request_key
+                and set(item.get('categories',[])) & set(categories)
+                for item in self.exposures):
+            self.routing_events.append({'event':'duplicate_information_request_not_repeated',
+                'request_objective':current_goal,'categories':categories,
+                'evidence_id':row.get('id') if row else None})
+            return False
+        previously_supplied_sentences={
+            re.sub(r'[^a-z0-9]+',' ',sentence.casefold()).strip()
+            for exposure in self.exposures
+            for sentence in re.split(r'(?<=[.!?])\s+',exposure.get('text',''))
+            if sentence.strip()}
+        previously_supplied_categories={category for exposure in self.exposures
+            for category in exposure.get('categories',[])}
+        repeated_explanation_categories=[]
         explanations=[]
         linked_question=next((m for m in self.messages if row and m.get('id')==row.get('in_reply_to')),None)
         for category in categories:
             background=GENERAL_BACKGROUND.get(category)
+            source_passage_used=False
             if retrieved and len(categories)==1:
-                background=retrieved['text']
+                candidate=retrieved['text']
+                fresh_sentences=[sentence for sentence in re.split(r'(?<=[.!?])\s+',candidate)
+                    if sentence.strip() and re.sub(r'[^a-z0-9]+',' ',sentence.casefold()).strip()
+                    not in previously_supplied_sentences]
+                if fresh_sentences:
+                    background=' '.join(fresh_sentences)
+                    source_passage_used=True
+            if category in {'local_process','local_activity'} and category in previously_supplied_categories:
+                background=('I still do not have verified details about that local process or service.')
+                source_passage_used=False
+                repeated_explanation_categories.append(category)
+            if category=='noise_wildlife_evidence' and category in previously_supplied_categories:
+                background=('I still do not have verified noise measurements, wildlife-test results or local monitoring details.')
+                source_passage_used=False
+                repeated_explanation_categories.append(category)
             if not retrieved and category=='drone_mechanics':
-                background=('The approved description tells us that a drone can fly without a pilot sitting inside it. '
-                    'I do not have verified technical details here about how a particular drone is powered, controlled '
-                    'or navigated, so I will not guess.')
+                background=('The earlier description only established that a drone flies without a pilot sitting inside it. '
+                    'I do not have verified technical details here about how a particular model is powered, controlled '
+                    'or navigated.')
+            if not retrieved and category=='noise_wildlife_evidence':
+                background=GENERAL_BACKGROUND[category]
             if not retrieved and category=='clarify_current_question':
                 node=self.fn.current(self.profile,self.depth,current_goal)
                 current_question=(linked_question or {}).get('text') or (node or {}).get('canonical_question','')
@@ -965,19 +1010,19 @@ class ChatSession:
                 else:
                     stage=self.fn.stage_for(self.profile,self.depth,current_goal)
                     purpose=(stage or {}).get('purpose') or 'the topic in this question'
-                    background=('I am asking about '+purpose[:1].lower()+purpose[1:]+'. '
-                        'You can answer from your own experience or expectations, or say that you do not know.')
+                    background=('You can answer from your experience, expectations or what you have heard. '
+                        'It is also fine to say that you are unsure or do not know.')
             if not background:
                 background=('I do not have verified information to answer that specific question. I can keep '
                             'the point open and continue using what you know or would expect.')
-            explanations.append((category,background))
+            explanations.append((category,background,source_passage_used))
         # Keep answers concise and in the participant's requested scope. Each
         # source/request remains a separately traceable exposure, not evidence.
         self.information_needs_handled.extend(categories)
         source_record=deepcopy(self._rubric()['source']) if self.profile else {}
         exposure_ids=[]
-        for category,background in explanations:
-            if retrieved:
+        for category,background,source_passage_used in explanations:
+            if source_passage_used:
                 source_meta=deepcopy(retrieved.get('source',{}))
                 source_meta['locator']=source_meta.get('locator','registered retrieved passage')
                 source_meta['status']=source_meta.get('status','registered_retrieval')
@@ -993,18 +1038,22 @@ class ChatSession:
             exposure_id=f'x{len(self.exposures)+1}'
             exposure_ids.append(exposure_id)
             self.exposures.append({'id':exposure_id,'kind':exposure_kind,'categories':[category],
-                'text':background,'source':source_meta,'source_id':retrieved.get('id') if retrieved else None,
+                'text':background,'source':source_meta,'source_id':retrieved.get('id') if source_passage_used else None,
+                'request_quote':request_span[:500],
                 'request_evidence_id':row.get('id') if row else None,
                 'request_objective':current_goal,'clarifies_question_id':(linked_question or {}).get('id') if category=='clarify_current_question' else None,
                 'clarifies_question':(linked_question or {}).get('text') if category=='clarify_current_question' else None,
                 'prior_knowledge':False,
                 'newly_supplied_information':True,'actual_activity':False,'revision':self.revision})
             if row is not None:row.setdefault('information_exposure_ids',[]).append(exposure_id)
-        answer_text=' '.join(text for _,text in explanations)
+        answer_text=' '.join(text for _,text,_ in explanations)
         self._assistant(answer_text,act='supplied_information')
         self.routing_events.append({'event':'responded_to_information_need',
             'categories':categories,'request_evidence_id':row.get('id') if row else None,
             'evidence_scope':'information_exposure_only','prior_knowledge':False})
+        if repeated_explanation_categories:
+            self.routing_events.append({'event':'repeat_explanation_shortened',
+                'categories':repeated_explanation_categories,'prior_explanation_reused':True})
         return True
 
     def _raised_topics(self):
@@ -1148,9 +1197,10 @@ class ChatSession:
         explicit_earlier=(explicit_priority_commitment(row['text']) and
                           any(e['goal']=='priorities' and e['quote'] in row['text']
                               for e in interpretation.get('coverage',[])))
-        selecting=((self.objective=='priorities' or explicit_earlier) and self.fn.coverage.get('priorities',{}).get('status')=='explored'
-                   and interpretation['answer_kind'] not in {'uncertain','declined'}
-                   and len(interpretation.get('topics',[]))<=3)
+        selecting=((self.objective=='priorities' or explicit_earlier)
+                   and (self.fn.coverage.get('priorities',{}).get('status')=='explored'
+                        or explicit_priority_commitment(row['text']))
+                   and interpretation['answer_kind'] not in {'uncertain','declined'})
         interpreted_topics=list(interpretation.get('topics',[]))
         update=interpretation.get('priority_update','none')
         priority_topics=list(interpretation.get('priority_topics',[]))
@@ -1217,7 +1267,7 @@ class ChatSession:
             else:  # explicit removal
                 removed={item.get('matches_topic') or item['topic'].strip() for item in priority_topics}
                 selected=[p for p in self.priorities if p['topic'] not in removed]
-            selected=selected[:3]
+            selected=selected[:8]
             selected_names={p['topic'].casefold() for p in selected}
             for concern in self.concerns:
                 if concern.get('selected_priority'):
@@ -1397,6 +1447,19 @@ class ChatSession:
                                 entry['status']='unknown' if explicit_uncertainty=='uncertain' else 'explored'
                         if node['response_type'] in {'yes_no','permission'}:
                             interpretation['answer_polarity']=explicit_uncertainty
+                    if self.profile=='citizen' and goal=='drone_recognition':
+                        from .fn_interview import explicit_unknown_drone_description
+                        if explicit_unknown_drone_description(row['text']):
+                            interpretation['answer_kind']='uncertain'
+                            interpretation['action']='advance'
+                            interpretation['current_goal_addressed']=True
+                            recognition_entries=[entry for entry in interpretation['coverage']
+                                if entry['goal']==goal]
+                            if not recognition_entries:
+                                interpretation['coverage'].append({'goal':goal,'evidence_id':row['id'],
+                                    'quote':row['text'],'status':'unknown','answer_kind':'uncertain'})
+                            for entry in recognition_entries:
+                                entry['answer_kind']='uncertain';entry['status']='unknown'
                     if (self.profile=='citizen' and goal=='drone_recognition'
                             and interpretation.get('answer_kind') in {'no','uncertain','declined'}):
                         # A negative recognition response must enter FN's
@@ -1432,9 +1495,9 @@ class ChatSession:
                         self.covered[entry['goal']]=list(self.fn.coverage[entry['goal']]['evidence_ids'])
                     # Limited, grounded reuse of clear baseline knowledge.
                     # No numerical readiness inference and no invented quotations.
-                    from .adaptive_interview import enabled as adaptive_enabled
-                    if adaptive_enabled() and self.fn.coverage.get(goal,{}).get('status')=='explored':
-                        from .adaptive_interview import supplementary_recognition_coverage
+                    from .adaptive_interview import enabled as adaptive_enabled, supplementary_recognition_coverage
+                    if ((self._model_led_active() or adaptive_enabled())
+                            and self.fn.coverage.get(goal,{}).get('status')=='explored'):
                         for extra_goal, extra_kind in supplementary_recognition_coverage(
                                 self.profile, goal, row['text'], interpretation['answer_kind'], self.exposures):
                             if extra_goal not in self.fn.coverage and self.fn.current(self.profile,self.depth,extra_goal):

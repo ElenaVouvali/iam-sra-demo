@@ -44,7 +44,7 @@ class FNInterpretation(Strict):
     topics: list[TopicEvidence] = Field(default_factory=list, max_length=12)
     priority_update: Literal['none', 'replace', 'add', 'remove'] = 'none'
     priority_quote: str = Field(default='', max_length=1800)
-    priority_topics: list[TopicEvidence] = Field(default_factory=list, max_length=3)
+    priority_topics: list[TopicEvidence] = Field(default_factory=list, max_length=8)
     boundary_goals: list[str] = Field(default_factory=list, max_length=2)
     scope_disposition: Literal['within_scope', 'outside_remit', 'not_established'] | None = None
     topic_intent: Literal['continue_open','no_more','main_only','suggestions'] | None = None
@@ -55,7 +55,8 @@ class FNInterpretation(Strict):
     question_purpose: str = Field(default='', max_length=180)
     information_request: Literal['drone_definition','drone_uses','drone_mechanics',
         'healthcare_applications','clarify_current_question','local_process',
-        'comparison','accountability','local_activity','sample_delivery_example','other'] | None = None
+        'comparison','accountability','local_activity','sample_delivery_example',
+        'noise_wildlife_evidence','other'] | None = None
     # The model returns character offsets into the already-screened current
     # answer; Python resolves the exact source text.
     information_request_span: list[int] = Field(default_factory=list, max_length=2)
@@ -174,7 +175,9 @@ FN_SYSTEM = (
     'context_facts require exact current-answer quotes. Optional boundary_goals must come from optional_goals '
     'and be useful, not an exhaustive checklist. For a direct request, confusion or request for an example, use '
     'A direct information request is an annotation independent of answer_kind and coverage. Set information_request '
-    'and quote the exact request clause when the participant asks a question, requests an example, or says they do not '
+    'and quote the exact request clause only when the participant is asking the interviewer for information now. '
+    'A future service condition or statement that officials/providers should explain something is not a request to you. '
+    'Set the annotation when the participant asks a question, requests an example, or says they do not '
     'understand. This may accompany substantive evidence. Python supplies concise verified information or an explicit '
     'knowledge limitation without asking permission a second time. Continue with one relevant FN question in message. '
     'Use action=explain only to signal that information is requested; still set next_goal_id to the objective for the '
@@ -251,7 +254,7 @@ def _recover_explicit_known_priorities(answer, known_topics):
             matched=_topic_label_is_grounded(label,answer)
         if matched and not any(item['topic'].casefold()==label.casefold() for item in found):
             found.append({'topic':label,'quote':answer,'matches_topic':label,'topic_type':'concern'})
-    return found[:3]
+    return found[:8]
 
 
 def question_terms(text, city=''):
@@ -720,7 +723,7 @@ def priority_annotation_needs_clarification(request, result):
         and interpretation.get('answer_kind') in {'substantive','partial'}
         and any(e.get('goal')=='priorities' and e.get('status')=='explored'
                 for e in interpretation.get('coverage',[]))
-        and (not interpretation.get('topics')
+        and (not interpretation.get('topics') and not interpretation.get('priority_topics')
              or 'interpretation.topics' in result.get('_annotation_warnings',[])))
 
 
