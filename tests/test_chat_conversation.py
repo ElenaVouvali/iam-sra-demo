@@ -77,6 +77,27 @@ def test_city_answer_is_recorded_even_if_model_fails_or_omits_context_annotation
     assert not any(word in str(s.context).casefold() for word in ('operating','route','service'))
 
 
+@pytest.mark.parametrize('city',['Coimbra','Madrid','Milan','Tokyo','New York','Porto, Portugal'])
+def test_city_field_accepts_recognised_cities_beyond_the_pilot_names(city):
+    s=ChatSession(bank(),synthetic=True);c=ChatFixture()
+    s.send('personal',c)
+    s.send(city,c)
+    assert s.context['city']==city
+    assert s.objective=='drone_recognition'
+
+
+@pytest.mark.parametrize('entry',['I like drones','Minalo','I live in Madrid'])
+def test_non_city_entry_is_screened_as_interaction_and_blocks_onboarding(entry):
+    s=ChatSession(bank(),synthetic=True);c=ChatFixture()
+    s.send('personal',c)
+    s.send(entry,c)
+    assert s.objective=='area' and s.context['city'] is None
+    assert s.messages[-2]['evidence_status']=='interaction_only'
+    assert s.messages[-1]['act']=='city_validation'
+    assert s.decision_traces[-1]['controller_execution']['state_after']['objective']=='area'
+    assert not any(row['text']==entry for row in s.active_evidence())
+
+
 @pytest.mark.parametrize('city',['Prefer not to say',"I don't know",'Keep it general'])
 def test_withheld_or_uncertain_city_is_allowed_without_inference(city):
     s=ChatSession(bank(),synthetic=True);c=ChatFixture()
