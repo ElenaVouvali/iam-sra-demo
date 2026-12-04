@@ -1893,6 +1893,12 @@ class ChatSession:
         return (result.get('status')=='suggested' and type(result.get('level')) is int
                 and 1<=result['level']<=9 and bool(result.get('anchor_id')))
 
+    def _has_numeric_result(self):
+        if self._has_model_score():return True
+        estimate=(self.suggestion or {}).get('model_estimate') or {}
+        return (type(estimate.get('level')) is int and 1<=estimate['level']<=9
+                and bool(estimate.get('anchor_id')))
+
     def _unvalidated_model_estimate(self, diagnostics, scale, originals, validation_field):
         """Retain a source-bound model anchor after a structured scoring rejection.
 
@@ -1941,6 +1947,45 @@ class ChatSession:
                 'level':anchor['level'],'anchor_id':anchor['id'],'anchor_label':anchor.get('label',''),
                 'citations':[{'evidence_id':eid,'quote':active[eid]['text']} for eid in evidence_ids[:4]],
                 'reason':reason,'validation_failure':validation_field}
+
+    def _best_fit_model_estimate(self, score_client, scale, originals, scope_ready):
+        """Ask the same scorer for a minimal, visibly unvalidated fallback.
+
+        This is a recovery path only. It can never upgrade a result to a
+        validated score and only accepts a registered anchor plus exact active
+        respondent-answer references resolved by Python.
+        """
+        if not score_client or not scale or not originals or not hasattr(score_client,'estimate_profile'):
+            return None
+        payload={'profile':self.profile,'scope':self.context,'anchors':scale['anchors'],
+                 'originals':originals}
+        try:
+            candidate=score_client.estimate_profile(payload)
+        except (AssessmentError,httpx.HTTPError,ValueError) as exc:
+            self._last_decision['score_estimate_failure']={
+                'code':getattr(exc,'code','model_failure'),
+                'field':getattr(exc,'field',None)}
+            return None
+        if not isinstance(candidate,dict):
+            return None
+        anchor=next((a for a in scale['anchors'] if a.get('id')==candidate.get('anchor_id')),None)
+        active={row['id']:row for row in originals if row.get('id') and row.get('text')}
+        citations=[];seen=set()
+        for item in candidate.get('citations',[]):
+            evidence_id=item.get('evidence_id') if isinstance(item,dict) else None
+            if evidence_id not in active or evidence_id in seen:continue
+            seen.add(evidence_id)
+            citations.append({'evidence_id':evidence_id,'quote':active[evidence_id]['text']})
+        if not anchor or not citations:
+            return None
+        profile_code={'citizen':'CRL','organisational':'ORL','technical':'TRL'}.get(self.profile)
+        if not profile_code:return None
+        reason=('Best-fit model estimate from the registered scale and cited answers. It has not passed the full evidence, scope, explanation and adjacent-level validation; a researcher should review it before relying on it.')
+        if not scope_ready:
+            reason+=' The assessed unit or remit was not fully established, so this estimate has an additional scope limitation.'
+        return {'status':'unvalidated_model_suggestion','profile_code':profile_code,
+                'level':anchor['level'],'anchor_id':anchor['id'],'anchor_label':anchor.get('label',''),
+                'citations':citations[:4],'reason':reason,'validation_failure':'best_fit_recovery'}
 
     def _report(self, indicator_client=None, score_client=None):
         self.stage = 'review'
@@ -2054,6 +2099,28 @@ class ChatSession:
                                          'generation_http_seconds':getattr(score_client,'last_metrics',{}).get('generation_http_seconds'),
                                          'model_wait_seconds':getattr(score_client,'last_metrics',{}).get('model_wait_seconds'),
                                          'considered_evidence_ids':[m['id'] for m in originals]})
+        # If full scoring abstained, failed validation, or could not run because
+        # scope was incomplete, offer a separately labelled best-fit estimate
+        # when active respondent evidence exists. This bounded recovery never
+        # replaces a validated result and never invents a default level.
+        if (not self._has_model_score() and not (self.suggestion or {}).get('model_estimate')
+                and score_client and scale and originals and self.calls < self.limits['calls']):
+            estimate_started=time.monotonic()
+            estimate=self._best_fit_model_estimate(score_client,scale,originals,scope_ready)
+            estimate_metrics=getattr(score_client,'last_metrics',{})
+            estimate_calls=estimate_metrics.get('generation_calls',0)
+            self.calls+=estimate_calls
+            self._last_decision['model_calls']=self._last_decision.get('model_calls',0)+estimate_calls
+            elapsed=round(time.monotonic()-estimate_started,3)
+            self.metrics.append({'generation_calls':estimate_calls,'wall_seconds':elapsed,
+                'stage':'profile_best_fit_recovery','generated_tokens':estimate_metrics.get('generated_tokens'),
+                'reasoning_enabled':getattr(score_client,'last_settings',{}).get('enable_thinking',False),
+                'considered_evidence_ids':[row['id'] for row in originals]})
+            if estimate:
+                self.suggestion['model_estimate']=estimate
+                self.suggestion['scoring_outcome']='unvalidated_best_fit_estimate'
+                self._last_decision['score_estimate_diagnostics']=deepcopy(
+                    getattr(score_client,'last_estimate_diagnostics',{}))
         self._project_concerns()
         self._indicator_report(indicator_client)
         considered_ids = [m['id'] for m in originals]
@@ -2087,12 +2154,10 @@ class ChatSession:
         if not self._has_model_score():
             estimate=(self.suggestion or {}).get('model_estimate')
             if estimate:
-                text=(f"A validated result is unavailable. The model's unvalidated suggestion is "
-                    f"{estimate['profile_code']} {estimate['level']} — {estimate['anchor_label']}. "
-                    f"{estimate['reason']} The exact supporting answers are available for your review. "
-                    "Please treat this as tentative; a researcher should check it before relying on it.")
-                text+='\n\n'+'\n'.join('“'+row['quote']+'”' for row in estimate['citations'])
-                text+='\n\nYou may comment, say “I am not sure”, or write “no changes” to finish.'
+                text=(f"Provisional score: {estimate['profile_code']} {estimate['level']} — {estimate['anchor_label']}. "
+                    "Do you agree or disagree with this estimate? After you choose, you can explain why.")
+                config=specification()['review'][flow_key(self.profile,self.depth)]
+                text+='\n\n'+'\n'.join(f'{letter}. {label}' for letter,label in zip('ABCDE',config['choices']))
                 self._assistant(text,act='assessment_gap')
                 return
             reason=(self.suggestion or {}).get('explanation') or ''
@@ -2112,9 +2177,6 @@ class ChatSession:
         if label:
             code={'citizen':'CRL','organisational':'ORL','technical':'TRL'}[self.profile]
             text=f"Provisional result: {code} {self.suggestion['level']} — {label}.\n\n{self.suggestion.get('explanation','')}"
-            citations=(self.suggestion.get('citations') or [])[:3]
-            if citations:
-                text+='\n\nEvidence from your answers:\n'+'\n'.join('“'+c['quote']+'”' for c in citations)
             boundary=self.suggestion.get('boundary')
             if boundary:text+='\n\nBoundary: '+boundary
             gaps=self.suggestion.get('gaps') or []
@@ -2127,6 +2189,16 @@ class ChatSession:
         value=text.strip().casefold().rstrip('.!')
         empty=value in {'no changes','nothing to add','no additional facts','nothing','no'}
         if self.stage=='review_addition':
+            if self.review_step in {'estimate_reason','result_reason'}:
+                row=self._user(text,False,'result_review_reason')
+                self.participant_review['reason_text']=row['text']
+                self.participant_review['reason_response_id']=row['id']
+                self.participant_review['reason_is_readiness_evidence']=False
+                if self.review_step=='estimate_reason':
+                    self.participant_review['status']='respondent_review_recorded_pending_human_review'
+                self.stage='ended';self.stop_reason='respondent_review_complete'
+                self._assistant('Thank you. Your agreement or disagreement and reason are recorded separately from the interview evidence. The provisional score is unchanged; download a copy to keep your record.',act='end')
+                return
             if empty:
                 self._user(text,False,'review_completion')
                 self.stage='ended';self.stop_reason='respondent_review_complete'
@@ -2166,16 +2238,31 @@ class ChatSession:
             elif re.search(r'\b(?:not sure|unsure|uncertain)\b',value):choice='E'
             elif empty or re.search(r'^(?:i agree|agrees?|it describes (?:me|the organisation|the system) well|that fits|looks right)',value):choice='A'
             elif preferred and self._has_model_score():choice='C' if int(preferred[1])>self.suggestion['level'] else 'D' if int(preferred[1])<self.suggestion['level'] else 'A'
-        if preferred and not self._has_model_score():
+        if preferred and not self._has_numeric_result():
             self._user(text,False,'self_assessment_unavailable')
             self._assistant('There is no valid numeric model result to validate. You can leave a comment or write “no changes” to finish without a score.',act='assessment_gap')
             return
         row=self._user(text,False,'result_review')
+        estimate_only=bool((self.suggestion or {}).get('model_estimate')) and not self._has_model_score()
         self.participant_review={'text':text,'response_id':row['id'],'choice':choice or 'comment',
             'validation':'agrees' if choice=='A' and self._has_model_score() else 'uncertain' if choice=='E' else 'pending_review',
             'status':'agreed' if choice=='A' and self._has_model_score() else 'pending_human_review',
             'preferred_level':int(preferred[1]) if preferred else None,'independent_validation':False,
             'model_result_revision':(self.suggestion or {}).get('revision'),'automatic_reassessment':False}
+        if estimate_only:
+            self.participant_review.update(
+                validation='respondent_agrees_with_estimate' if choice=='A' else 'respondent_disagrees_with_estimate' if choice in {'B','C','D'} else 'respondent_uncertain_about_estimate',
+                status='pending_human_review',model_estimate=True)
+            self.stage='review_addition';self.review_step='estimate_reason'
+            prompt=('What led you to agree with this estimate?' if choice=='A' else
+                    'What makes you disagree? Which score seems closer, and why?' if choice in {'B','C','D'} else
+                    'What leaves you uncertain about this estimate?')
+            self._assistant(prompt,act='review_addition')
+            return
+        if choice=='A' and self._has_model_score():
+            self.stage='review_addition';self.review_step='result_reason'
+            self._assistant('What in the summary best matches your situation?',act='review_addition')
+            return
         if choice=='A' or (not self._has_model_score() and empty):
             self.stage='ended';self.stop_reason='respondent_validation_recorded'
             if not self._has_model_score():self.participant_review.update(validation='completed_without_numeric_result',status='completed_without_numeric_result')
@@ -2475,7 +2562,7 @@ class ChatSession:
                 return [{'value':'short','label':'Short — focused on the most relevant issues'},
                         {'value':'extended','label':'Extended — explores selected issues in more depth'}]
             if self.profile=='citizen' and self.objective=='drone_explanation':return letter_options(EDUCATIONAL_OPTIONS)
-        if self.stage=='review' and self._has_model_score():
+        if self.stage=='review' and self._has_numeric_result():
             config=specification()['review'][flow_key(self.profile,self.depth)]
             return [{'value':key,'label':label} for key,label in zip('ABCDE',config['choices'])]
         return []

@@ -15,6 +15,7 @@ from .chat_policy import POLICY
 # Compact structured score decision; reserve context for complete evidence and
 # registered anchors while retaining thinking-enabled inference.
 STAGE_LIMITS['chat_profile_match'] = 720
+STAGE_LIMITS['chat_profile_estimate'] = 240
 
 
 
@@ -42,6 +43,12 @@ class ProfileMatch(Strict):
     evidence_incomplete: bool
     consistency_check: Literal['consistent','contradiction','not_checked'] = 'not_checked'
     consistency_evidence_ids: list[str] = Field(default_factory=list, max_length=4)
+
+
+class ProfileEstimate(Strict):
+    """Minimal evidence-linked best-fit suggestion for recovery only."""
+    selected_anchor_id: str | None = Field(max_length=80)
+    evidence_ids: list[str] = Field(max_length=4)
 
 
 class ProfileCitation(Strict):
@@ -72,6 +79,13 @@ def profile_match_schema(payload=None):
             consistency_schema['items']={'type':'string','enum':list(evidence_aliases(payload))}
         schema['required']=list(dict.fromkeys(schema.get('required',[])+[
             'consistency_check','consistency_evidence_ids']))
+    return schema
+
+
+def profile_estimate_schema(payload):
+    schema=ProfileEstimate.model_json_schema()
+    _string_schema(schema['properties']['selected_anchor_id'],[row['id'] for row in payload['anchors']])
+    schema['properties']['evidence_ids']['items']={'type':'string','enum':list(evidence_aliases(payload))}
     return schema
 
 
@@ -396,3 +410,59 @@ class ChatScoreClient(ConversationClient):
             return self._request(client,'chat_profile_match',system,compact_score_request(payload),
                 profile_match_schema(payload),checked_match,
                 retry_hint=('Return every required field. Reconcile your explanation and boundary with every active answer. If any claim contradicts an answer, revise the judgment/rationale or return consistency_check=contradiction with its evidence-N references; do not ignore that answer. Keep explanation to 1,200 characters or fewer and boundary to 1,000 characters or fewer, with complete sentences. For a non-null selection, choose boundary_direction as higher or lower; it must identify the immediately adjacent registered anchor. Boundary prose must discuss only that immediate neighbour and must not name or number any scale level or anchor. Do not refer to a more distant level (for example, do not call level 7 the next level when the selected anchor is level 5). Explain the specific capability difference and how the cited respondent evidence does or does not demonstrate it; an anchor heading alone is not a boundary explanation. Do not include IDs, names, places or quotations in prose. Provide no more than four citations; each evidence_id must be selected from the supplied evidence-N values. Citations contain evidence_id only; Python resolves each to the exact original answer. For abstention only, selection, direction and boundary may be null; explanation must state the concrete missing or contradictory evidence.'))
+
+    def estimate_profile(self,payload):
+        """Return a clearly unvalidated, registered-anchor best fit for recovery.
+
+        This path intentionally omits generated prose and quotes. Python checks
+        every source reference and resolves the original screened answers.
+        It is used only when the full validated scoring contract cannot produce
+        a result; it never replaces or upgrades a validated score.
+        """
+        self._start()
+        if not payload.get('originals'):
+            return None
+        system=(
+            'Provide a fall-back model estimate, not a validated assessment. '
+            'Compare the registered anchors for this profile against every supplied respondent answer. '
+            'Choose the single best-supported registered anchor, or null only if the submitted answers contain no usable profile evidence. '
+            'Do not reward enthusiasm, agreement, profession, hypothetical intentions as completed activity, or information supplied by the interviewer. '
+            'Respect the stated organisational remit and technical object/version/environment. '
+            'Cite one to four supplied evidence-N identifiers that directly support the chosen anchor. '
+            'Do not invent quotations or evidence. The result will be visibly labelled an unvalidated AI estimate requiring human review.'
+        )
+        aliases=evidence_aliases(payload);inverse={alias:original for alias,original in aliases.items()}
+        wire_ids={original:alias for alias,original in aliases.items()}
+        compact={'profile':payload['profile'],'scope':payload.get('scope',{}),
+                 'anchors':payload['anchors'],
+                 'originals':[{'id':wire_ids[row['id']],'text':row['text'],
+                    'objective':row.get('objective'),'evidence_mode':row.get('evidence_mode')}
+                    for row in payload['originals']]}
+        def validate(raw):
+            value=ProfileEstimate.model_validate_json(raw) if isinstance(raw,str) else ProfileEstimate.model_validate(raw)
+            if value.selected_anchor_id is None:
+                if value.evidence_ids:
+                    raise AssessmentError('An abstaining estimate cannot cite a selected anchor.',code='evidence',field='evidence_ids')
+                return None
+            anchors={row['id']:row for row in payload['anchors']}
+            if value.selected_anchor_id not in anchors:
+                raise AssessmentError('Estimate must use a registered anchor.',code='evidence',field='selected_anchor_id')
+            originals={row['id']:row for row in payload['originals']}
+            resolved=[]
+            for alias in value.evidence_ids:
+                evidence_id=inverse.get(alias)
+                if evidence_id not in originals:
+                    raise AssessmentError('Estimate citation must resolve to an active respondent answer.',code='evidence',field='evidence_ids')
+                if evidence_id not in [row['evidence_id'] for row in resolved]:
+                    resolved.append({'evidence_id':evidence_id,'quote':originals[evidence_id]['text']})
+            if not resolved:
+                raise AssessmentError('A numeric estimate requires active respondent evidence.',code='evidence',field='evidence_ids')
+            anchor=anchors[value.selected_anchor_id]
+            self.last_estimate_diagnostics={'anchor_id':anchor['id'],'evidence_ids':[r['evidence_id'] for r in resolved]}
+            return {'anchor_id':anchor['id'],'anchor_label':anchor.get('label',''),
+                    'level':anchor['level'],'citations':resolved}
+        with _LOCK,httpx.Client(trust_env=False) as client:
+            result=self._request(client,'chat_profile_estimate',system,compact,
+                profile_estimate_schema(payload),validate,
+                retry_hint='Choose a registered anchor and cite active evidence-N references, or return null and no references only when no usable profile evidence exists.')
+        return result

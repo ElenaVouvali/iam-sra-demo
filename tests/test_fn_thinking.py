@@ -177,7 +177,7 @@ def test_thinking_launch_uses_existing_v0_reasoner_and_no_offload(monkeypatch,tm
 
 def good_report(thinking=False):
     row={'backend':'vllm','controlled_api_fixture':False,'respondent_backend':'existing_qwen_synthetic-1.2.0',
-        'scope':'full_interview','protocol_passed':True,'generation_calls':5,'agent_generation_calls':3,
+        'scope':'full_interview','interview_strategy':'controller_fn','protocol_passed':True,'generation_calls':5,'agent_generation_calls':3,
         'scoring_generation_calls':1,'score_status':'suggested','level':4,'score_citation_count':1,
         'score_boundary_present':True,'model_suggestion_unchanged_after_review':True,
         'json_export_succeeded':True,'jsonl_export_succeeded':True,'markdown_export_succeeded':True,
@@ -202,6 +202,14 @@ def test_honest_model_abstention_is_allowed_only_after_actual_scoring_call():
     m=module('smoke-fn-interview.py');r=good_report()
     r['cases'][0].update(level=None,score_status='abstained',score_citation_count=0,score_boundary_present=False)
     assert not m.live_scoring_failures(r)
+
+
+def test_publication_gate_accepts_exact_evidence_linked_fallback_numeric_estimate():
+    m=module('smoke-fn-interview.py');r=good_report(True)
+    r['cases'][0].update(score_status='unavailable',level=5,
+        model_estimate_status='unvalidated_model_suggestion',model_estimate_level=5,
+        model_estimate_citation_count=1)
+    assert not m.live_scoring_failures(r,thinking=True)
     r['cases'][0]['scoring_generation_calls']=0
     assert m.live_scoring_failures(r)
 

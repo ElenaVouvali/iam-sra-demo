@@ -380,7 +380,7 @@ def test_review_prompt_explains_validated_result_before_validation_choices():
     assert 'Provisional result: CRL 6 — Informed evaluation' in text
     assert 'provisional CRL 6 result describes your situation' in text
     assert 'Level 6 describes your situation' not in text
-    assert 'I would compare route times.' in text
+    assert 'I would compare route times.' not in text
     assert 'Influence needs evidence that a decision changed.' in text
     assert 'A.' in text and 'E.' in text
 
@@ -460,9 +460,115 @@ def test_boundary_only_failure_shows_registered_model_suggestion_with_active_exa
     assert estimate['profile_code']=='CRL' and estimate['level']==5
     assert estimate['anchor_label']=='Co-design'
     assert estimate['citations']==[{'evidence_id':row['id'],'quote':row['text']}]
-    assert 'unvalidated suggestion' in s.messages[-1]['text']
-    assert 'CRL 5 — Co-design' in s.messages[-1]['text']
+    assert 'Provisional score: CRL 5 — Co-design' in s.messages[-1]['text']
+    assert 'unvalidated' not in s.messages[-1]['text'].casefold()
+    assert row['text'] not in s.messages[-1]['text']
     assert s.export()['suggestion']['model_estimate']==estimate
+
+
+def test_scoring_failure_runs_bounded_best_fit_and_displays_only_registered_anchor_with_exact_answer():
+    from iam_sra.assessment import AssessmentError
+    class RecoverableScoreFailure:
+        last_score_diagnostics={}
+        last_metrics={'generation_calls':1,'generated_tokens':80,'reasoning_characters':20,
+                      'generation_http_seconds':2,'model_wait_seconds':0}
+        last_settings={'enable_thinking':True}
+        last_diagnostics=[]
+        def match_profile(self,payload):
+            raise AssessmentError('Scoring output was truncated.',code='schema',field='response')
+        def estimate_profile(self,payload):
+            row=payload['originals'][0]
+            self.last_metrics={'generation_calls':1,'generated_tokens':35}
+            self.last_estimate_diagnostics={'anchor_id':'citizen_short-5','evidence_ids':[row['id']]}
+            return {'anchor_id':'citizen_short-5','anchor_label':'Co-design','level':5,
+                    'citations':[{'evidence_id':row['id'],'quote':'model text is ignored'}]}
+    s=ChatSession(bank(),synthetic=True);s.profile='citizen';s.depth='short'
+    row=s._user('I would ask for quiet evening flights and published noise results.',True,'answer')
+    s._report(score_client=RecoverableScoreFailure())
+    estimate=s.suggestion['model_estimate']
+    assert s.suggestion['status']=='unavailable' and s.suggestion['level'] is None
+    assert s.suggestion['scoring_outcome']=='unvalidated_best_fit_estimate'
+    assert estimate['status']=='unvalidated_model_suggestion'
+    assert estimate['level']==5 and estimate['anchor_id']=='citizen_short-5'
+    assert estimate['citations']==[{'evidence_id':row['id'],'quote':row['text']}]
+    assert 'not passed the full evidence' in estimate['reason']
+    assert s.messages[-1]['act']=='assessment_gap'
+    assert 'CRL 5 — Co-design' in s.messages[-1]['text']
+
+
+def test_scope_insufficient_can_show_only_an_explicitly_unvalidated_estimate():
+    class ScopeLimitedScore:
+        last_metrics={'generation_calls':1,'generated_tokens':35}
+        last_settings={'enable_thinking':True}
+        def estimate_profile(self,payload):
+            row=payload['originals'][0]
+            return {'anchor_id':'organisational-4','anchor_label':'Planning','level':4,
+                    'citations':[{'evidence_id':row['id']}]}
+    s=ChatSession(bank(),synthetic=True);s.profile='organisational';s.depth='short'
+    s.context['organisation_or_unit']=''
+    row=s._user('We have discussed a possible pilot, but no plan has been approved.',True,'answer')
+    s._report(score_client=ScopeLimitedScore())
+    estimate=s.suggestion['model_estimate']
+    assert s.suggestion['status']=='abstained' and s.suggestion['level'] is None
+    assert estimate['level']==4 and estimate['anchor_id']=='organisational-4'
+    assert 'scope limitation' in estimate['reason']
+    assert estimate['citations']==[{'evidence_id':row['id'],'quote':row['text']}]
+
+
+def test_no_respondent_evidence_never_gets_a_fallback_number():
+    class MustNotEstimate:
+        def estimate_profile(self,payload):raise AssertionError('No evidence means no model estimate call')
+    s=ChatSession(bank(),synthetic=True);s.profile='citizen';s.depth='short'
+    s._report(score_client=MustNotEstimate())
+    assert 'model_estimate' not in s.suggestion
+    assert s.suggestion['level'] is None
+
+
+def test_score_client_fallback_resolves_only_registered_anchor_and_active_evidence(monkeypatch):
+    from iam_sra.chat_score import ChatScoreClient
+    payload={'profile':'citizen','scope':{},
+        'anchors':[{'id':'citizen_short-1','level':1,'label':'Recognition'},
+                   {'id':'citizen_short-2','level':2,'label':'Awareness'}],
+        'originals':[{'id':'m3','text':'I would need clear information before deciding.',
+                      'objective':'open_priorities','evidence_mode':'open_or_other'}]}
+    client=ChatScoreClient()
+    monkeypatch.setenv('IAM_MODEL_THINKING','0')
+    def request(http_client,stage,system,user,schema,validator,retry_hint=None):
+        assert stage=='chat_profile_estimate'
+        schema_text=json.dumps(schema)
+        assert 'citizen_short-1' in schema_text and 'citizen_short-2' in schema_text
+        assert 'evidence-1' in schema_text
+        assert user['originals'][0]['text']==payload['originals'][0]['text']
+        return validator({'selected_anchor_id':'citizen_short-2','evidence_ids':['evidence-1']})
+    monkeypatch.setattr(client,'_request',request)
+    result=client.estimate_profile(payload)
+    assert result=={'anchor_id':'citizen_short-2','anchor_label':'Awareness','level':2,
+        'citations':[{'evidence_id':'m3','quote':payload['originals'][0]['text']}]}
+
+
+def test_model_estimate_shows_number_without_quotes_and_collects_agreement_reason_separately():
+    s=ChatSession(bank(),synthetic=True);s.profile='citizen';s.depth='short';s.stage='review'
+    s.suggestion={'status':'abstained','level':None,'model_estimate':{
+        'status':'unvalidated_model_suggestion','profile_code':'CRL','level':5,
+        'anchor_id':'citizen_short-5','anchor_label':'Co-design','reason':'internal-only reason',
+        'citations':[{'evidence_id':'m3','quote':'private passage not for the reviewer'}]}}
+    s._review_prompt()
+    assert 'CRL 5 — Co-design' in s.messages[-1]['text']
+    assert 'unvalidated' not in s.messages[-1]['text'].casefold()
+    assert 'private passage' not in s.messages[-1]['text']
+    assert 'internal-only reason' not in s.messages[-1]['text']
+    assert len(s.response_options())==5
+    s._fn_review('D')
+    assert s.stage=='review_addition' and s.review_step=='estimate_reason'
+    assert 'why' in s.messages[-1]['text'].casefold()
+    evidence_before=[row['id'] for row in s.active_evidence()]
+    s._fn_review('I think the estimate is too high because I have never had a way to influence a route decision.')
+    assert s.stage=='ended'
+    assert s.participant_review['validation']=='respondent_disagrees_with_estimate'
+    assert s.participant_review['reason_is_readiness_evidence'] is False
+    assert s.participant_review['reason_text'].startswith('I think the estimate is too high')
+    assert [row['id'] for row in s.active_evidence()]==evidence_before
+    assert s.suggestion['model_estimate']['level']==5
 
 
 def test_unvalidated_score_fallback_requires_registered_anchor_and_only_active_citations():

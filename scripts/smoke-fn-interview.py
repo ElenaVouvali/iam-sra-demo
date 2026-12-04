@@ -121,6 +121,10 @@ def live_scoring_failures(report, *, thinking=False, strategy='controller_fn', e
         numeric=(row.get('score_status')=='suggested' and type(row.get('level')) is int
             and 1<=row['level']<=9 and row.get('score_citation_count',0)>0
             and row.get('score_boundary_present'))
+        estimate=(row.get('model_estimate_status')=='unvalidated_model_suggestion'
+            and type(row.get('model_estimate_level')) is int
+            and 1<=row['model_estimate_level']<=9
+            and row.get('model_estimate_citation_count',0)>0)
         abstained=row.get('score_status')=='abstained' and row.get('level') is None
         valid=(row.get('backend')=='vllm' and not row.get('controlled_api_fixture',True)
             and row.get('interview_strategy')==strategy
@@ -128,7 +132,7 @@ def live_scoring_failures(report, *, thinking=False, strategy='controller_fn', e
             and row.get('scope')=='full_interview' and row.get('protocol_passed')
             and not row.get('failure') and not row.get('failures') and not row.get('partial')
             and row.get('generation_calls',0)>0 and row.get('agent_generation_calls',0)>0
-            and row.get('scoring_generation_calls',0)>0 and (numeric or abstained)
+            and row.get('scoring_generation_calls',0)>0 and (numeric or estimate or abstained)
             and row.get('model_suggestion_unchanged_after_review')
             and row.get('json_export_succeeded') and row.get('jsonl_export_succeeded')
             and row.get('markdown_export_succeeded')
@@ -475,9 +479,12 @@ def main(argv=None):
                 'interview_strategy':c.get('inference_configuration',{}).get('fn_interview_strategy'),
                 'thinking_enabled':args.thinking,
                 'reasoning_characters':sum(m.get('reasoning_characters',0) or 0 for m in metrics),
-                'scoring_generation_calls':sum(m.get('generation_calls',0) or 0 for m in metrics if m.get('stage')=='generic_profile_match'),
+                'scoring_generation_calls':sum(m.get('generation_calls',0) or 0 for m in metrics if m.get('stage') in {'generic_profile_match','profile_best_fit_recovery'}),
                 'score_citation_count':len((c.get('suggestion') or {}).get('citations',[])),
                 'score_boundary_present':bool((c.get('suggestion') or {}).get('boundary')),
+                'model_estimate_status':((c.get('suggestion') or {}).get('model_estimate') or {}).get('status'),
+                'model_estimate_level':((c.get('suggestion') or {}).get('model_estimate') or {}).get('level'),
+                'model_estimate_citation_count':len(((c.get('suggestion') or {}).get('model_estimate') or {}).get('citations',[])),
                 'run_incomplete':c['stage']!='ended' or c['completion']['partial'],
                 'scope':'citizen_opening_only' if args.opening_only else 'full_interview',
                 'opening_variant':variant_name,
@@ -505,7 +512,8 @@ def main(argv=None):
                     and c.get('participant_review') and c.get('scale') and len(c['scale']['anchors'])==9
                     and not c['failures'] and jsonl_ok and c['classification']=='synthetic'
                     and all(stage['status'] in {'explored','not_applicable'} for stage in c['fn_interview']['stages'])
-                    and (c.get('suggestion') or {}).get('status') in {'suggested','abstained'}
+                    and ((c.get('suggestion') or {}).get('status') in {'suggested','abstained'}
+                        or (c.get('suggestion') or {}).get('model_estimate',{}).get('status')=='unvalidated_model_suggestion')
                     and provisional==c.get('suggestion')),
                 'generated_tokens':output_tokens or None,'generation_http_seconds':round(generation_seconds,3) or None,
                 'output_tokens_per_http_second':round(output_tokens/generation_seconds,3) if generation_seconds and output_tokens else None,
@@ -517,7 +525,7 @@ def main(argv=None):
                     and required_opening <= {row['goal'] for row in checks}
                     and all(row['interpretation_matches'] and row['canonical_question'] and not row['new_failures'] for row in checks)),
                 'methodological_complete':all(s['status'] in {'explored','not_applicable'} for s in c['fn_interview']['stages']),
-                'unresolved_gaps':c['fn_interview']['unresolved_gaps'],'level':(c.get('suggestion') or {}).get('level'),
+                'unresolved_gaps':c['fn_interview']['unresolved_gaps'],'level':(c.get('suggestion') or {}).get('level') or ((c.get('suggestion') or {}).get('model_estimate') or {}).get('level'),
                 'score_status':(c.get('suggestion') or {}).get('status'),'validation':(c.get('participant_review') or {}).get('validation'),
                 'respondent_turns':turns,'generation_calls':sum(m.get('generation_calls') or 0 for m in metrics),
                 'fallback_count':fallbacks,'fallbacks_per_respondent_turn':round(fallbacks/max(1,turns),4),

@@ -69,7 +69,10 @@ def test_fn_golden_canonical_questions_branches_and_end_review(key):
         assert all(f'{letter}.' in text for letter in 'ABCDE')
         before=deepcopy(s.suggestion)
         s.send('A',c)
-        assert s.stage=='ended' and s.participant_review['validation']=='agrees' and s.suggestion==before
+        assert s.stage=='review_addition' and s.participant_review['validation']=='agrees'
+        s.send('I agree because this reflects what I described.',c)
+        assert s.stage=='ended' and s.participant_review['reason_is_readiness_evidence'] is False
+        assert s.suggestion==before
     else:
         assert s.suggestion['level'] is None and s.suggestion['gaps']
         s.send('I am not sure',c);s.send('no changes',c)
@@ -201,7 +204,10 @@ def test_all_five_profile_validation_choices_preserve_initial_result(profile,cho
     initial=deepcopy(s.suggestion)
     assert s._has_model_score()
     s.send(choice,c)
-    if choice=='A':assert s.stage=='ended' and s.participant_review['validation']=='agrees'
+    if choice=='A':
+        assert s.stage=='review_addition' and s.participant_review['validation']=='agrees'
+        s.send('I agree because the summary matches my experience.',c)
+        assert s.stage=='ended' and s.participant_review['reason_is_readiness_evidence'] is False
     else:
         assert s.stage=='review_addition'
         s.send('Additional fictional evidence has not been independently verified.',c)
@@ -332,6 +338,8 @@ def test_all_fn_flows_through_owned_api_jobs_and_both_exports(key):
             b.act('chat_message',{'text':row['answer']})
         assert b.view['chat']['stage']=='review'
         b.act('chat_message',{'text':'A'})
+        assert b.view['chat']['stage']=='review_addition'
+        b.act('chat_message',{'text':'I agree because this reflects what I described.'})
         assert b.view['chat']['stage']=='ended' and b.view['chat']['participant_review']['validation']=='agrees'
         assert Browser(app).client.get('/v1/sessions/'+b.view['id']+'/export').status_code==404
         for fmt in ('json','jsonl'):

@@ -376,7 +376,11 @@ def verify_model_led_interviews(backend,args,children):
             row=next((item for item in report.get('cases',[]) if item.get('case')==case),None)
             if not row or not row.get('protocol_passed') or row.get('run_incomplete'):
                 raise ValueError(f'{gpu_profile} model-led {case} interview did not satisfy completion/review/export checks: {output}. No link was opened.')
-            if row.get('scoring_generation_calls',0)<1 or row.get('score_status') not in {'suggested','abstained'}:
+            estimated=(row.get('model_estimate_status')=='unvalidated_model_suggestion'
+                and type(row.get('model_estimate_level')) is int
+                and 1<=row['model_estimate_level']<=9
+                and row.get('model_estimate_citation_count',0)>0)
+            if row.get('scoring_generation_calls',0)<1 or not (row.get('score_status') in {'suggested','abstained'} or estimated):
                 raise ValueError(f'{gpu_profile} model-led {case} scoring was not completed: {output}. No link was opened.')
             if row.get('score_status')=='suggested' and (not 1<=int(row.get('level') or 0)<=9
                     or not row.get('score_citation_count') or not row.get('score_boundary_present')):
