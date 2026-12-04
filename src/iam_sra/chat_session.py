@@ -211,7 +211,7 @@ class ChatSession:
         self._screening_receipts.add(screened_text_receipt(text))
         self.messages.append({'id': f'm{len(self.messages)+1}', 'role': 'assistant', 'text': text,
                               'objective_id': objective, 'act': act, 'revision': self.revision})
-        if self.profile and act in {'scale_disclosure','methodology'}:
+        if self.profile and act in {'scale_disclosure','methodology','self_assessment_scale'}:
             self.messages[-1]['scale']=deepcopy(self._rubric())
 
     def _user(self, text, evidence=True, act='answer'):
@@ -1989,8 +1989,7 @@ class ChatSession:
 
     def _report(self, indicator_client=None, score_client=None):
         self.stage = 'review'
-        self._assistant('Thank you. We have finished the main questions.' if not self.partial else 'We stopped before exploring every part of the interview. This is a partial record.',act='scale_disclosure')
-        self._assistant('I will now show you the scale used to understand your answers. The judgment is provisional and based on self-report.',act='scale_notice')
+        self._assistant('Thank you. We have finished the main questions.' if not self.partial else 'We stopped before exploring every part of the interview. This is a partial record.',act='completion_notice')
         if self.fn.unresolved_gaps:
             self._assistant('Some points were left uncertain or skipped. They remain explicit gaps; they do not automatically lower readiness.',act='uncertainty')
         from .chat_score import validate_profile_match
@@ -2155,10 +2154,11 @@ class ChatSession:
             estimate=(self.suggestion or {}).get('model_estimate')
             if estimate:
                 text=(f"Provisional score: {estimate['profile_code']} {estimate['level']} — {estimate['anchor_label']}. "
-                    "Do you agree or disagree with this estimate? After you choose, you can explain why.")
-                config=specification()['review'][flow_key(self.profile,self.depth)]
-                text+='\n\n'+'\n'.join(f'{letter}. {label}' for letter,label in zip('ABCDE',config['choices']))
+                    "Please read the scale below, then choose the level that best describes your current situation. "
+                    "You may choose this level or a different one; you can explain why next.")
                 self._assistant(text,act='assessment_gap')
+                self.review_step='self_assessment'
+                self._assistant('Your self-assessment',act='self_assessment_scale')
                 return
             reason=(self.suggestion or {}).get('explanation') or ''
             gaps=(self.suggestion or {}).get('gaps') or []
@@ -2181,15 +2181,19 @@ class ChatSession:
             if boundary:text+='\n\nBoundary: '+boundary
             gaps=self.suggestion.get('gaps') or []
             if gaps:text+='\n\nRemaining uncertainty: '+'; '.join(gaps)
-            text+='\n\n'+config['question'].format(level=self.suggestion['level'])
-        text+='\n\n'+'\n'.join(f'{letter}. {label}' for letter,label in zip('ABCDE',config['choices']))
+            text+='\n\nPlease read the scale below, then choose the level that best describes your current situation. You may choose the same level or a different one; you can explain why in the next step.'
+        else:
+            text+='\n\nPlease read the scale below, then choose the level that best describes your current situation.'
         self._assistant(text,act='result_review')
+        if self._has_numeric_result():
+            self.review_step='self_assessment'
+            self._assistant('Your self-assessment',act='self_assessment_scale')
 
     def _fn_review(self, text):
         value=text.strip().casefold().rstrip('.!')
         empty=value in {'no changes','nothing to add','no additional facts','nothing','no'}
         if self.stage=='review_addition':
-            if self.review_step in {'estimate_reason','result_reason'}:
+            if self.review_step in {'estimate_reason','result_reason','self_assessment_reason'}:
                 row=self._user(text,False,'result_review_reason')
                 self.participant_review['reason_text']=row['text']
                 self.participant_review['reason_response_id']=row['id']
@@ -2220,6 +2224,27 @@ class ChatSession:
                 return
             self.stage='ended';self.stop_reason='respondent_review_pending'
             self._assistant('Thank you. I recorded the additional information for review. The initial provisional result has not changed. No contact follow-up service is available; download a copy to keep it.',act='end')
+            return
+        if self.stage=='review' and self.review_step=='self_assessment':
+            is_unsure=value in {'unsure','not sure','e','i am not sure','i’m not sure'}
+            match=re.fullmatch(r'(?:level\s*)?([1-9])(?:\s*[—:-].*)?',text.strip(),re.I)
+            if not match and not is_unsure:
+                self._user(text,False,'self_assessment_invalid_choice')
+                self._assistant('Please choose one of the nine levels shown above, or choose “I am not sure”.',act='self_assessment_scale')
+                return
+            preferred=int(match[1]) if match else None
+            row=self._user(text,False,'participant_self_assessment')
+            same=preferred==self.suggestion.get('level') if preferred is not None else None
+            self.participant_review={'text':row['text'],'response_id':row['id'],
+                'choice':'same_level' if same is True else 'different_level' if same is False else 'uncertain',
+                'validation':'respondent_self_assessment_recorded','status':'pending_human_review',
+                'preferred_level':preferred,'self_assessment_anchor_id':next((a['id'] for a in self._rubric()['anchors'] if a['level']==preferred),None) if preferred is not None else None,
+                'self_assessment_is_readiness_evidence':False,'independent_validation':False,
+                'model_result_revision':(self.suggestion or {}).get('revision'),'automatic_reassessment':False}
+            self.stage='review_addition';self.review_step='self_assessment_reason'
+            prompt=('Why does this level best describe your situation?' if preferred is not None else
+                    'What leaves you unsure about which level best describes your situation?')
+            self._assistant(prompt,act='review_addition')
             return
         # Literal A–E and their conversational meanings are interaction choices,
         # never readiness evidence. A number is a separate participant preference.
@@ -2562,6 +2587,10 @@ class ChatSession:
                 return [{'value':'short','label':'Short — focused on the most relevant issues'},
                         {'value':'extended','label':'Extended — explores selected issues in more depth'}]
             if self.profile=='citizen' and self.objective=='drone_explanation':return letter_options(EDUCATIONAL_OPTIONS)
+        if self.stage=='review' and self.review_step=='self_assessment' and self._has_numeric_result():
+            anchors=self._rubric()['anchors']
+            return [{'value':str(anchor['level']),'label':f"{anchor['level']} — {anchor.get('label','')}"}
+                    for anchor in anchors] + [{'value':'unsure','label':'I am not sure'}]
         if self.stage=='review' and self._has_numeric_result():
             config=specification()['review'][flow_key(self.profile,self.depth)]
             return [{'value':key,'label':label} for key,label in zip('ABCDE',config['choices'])]
@@ -2580,7 +2609,7 @@ class ChatSession:
                 'messages': deepcopy(participant_messages), 'pending_comparison': deepcopy(self.pending_comparison),
                 'summary': self._summary() if self.stage in {'summary','review','review_addition'} or (self.stage=='ended' and self.participant_review and not self.partial) else [],
                 'scale': self._rubric() if self.profile and not educational_exit and (self.stage in {'review','review_addition','ended'} or any(e.get('kind')=='reference_scale' for e in self.exposures)) else None,
-                'suggestion': deepcopy(self.suggestion), 'self_assessment_available':self.stage=='review' and self._has_model_score(), 'participant_review': deepcopy(self.participant_review),
+                'suggestion': deepcopy(self.suggestion), 'self_assessment_available':self.stage=='review' and self._has_numeric_result(), 'participant_review': deepcopy(self.participant_review),
                 'reviewer_feedback':deepcopy(self.reviewer_feedback),
                 'question_feedback':deepcopy(self.question_feedback),
                 'initial_suggestion': deepcopy(self.initial_results[0]['suggestion']) if self.initial_results and self.participant_review else None,

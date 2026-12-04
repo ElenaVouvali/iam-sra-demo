@@ -155,7 +155,7 @@ onMounted(start)
      <p class="t-small">Saved separately from the respondent's answer and readiness evidence.</p>
      <button class="btn secondary sm" :disabled="working || !questionFeedbackDrafts[message.id]?.trim()" @click="submitQuestionFeedback(message)">{{ chat?.question_feedback?.[message.id] ? 'Update feedback' : 'Save feedback' }}</button>
     </details>
-  <section v-if="(message.scale || chat?.scale) && ['scale_disclosure', 'methodology'].includes(message.act)" aria-label="Scale disclosure"><h2>Readiness scale</h2><p>This prototype scale supports a provisional summary of your self-reported situation. It does not independently verify your answers.</p><ol><li v-for="anchor in (message.scale || chat.scale).anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></section>
+  <section v-if="(message.scale || chat?.scale) && ['scale_disclosure', 'methodology', 'self_assessment_scale'].includes(message.act)" aria-label="Scale disclosure"><h2>Readiness scale</h2><p>This registered scale describes levels of readiness. The tool's suggestion is provisional and based on the interview.</p><ol><li v-for="anchor in (message.scale || chat.scale).anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></section>
 
    </li>
   </ol>

@@ -202,14 +202,16 @@ def test_honest_model_abstention_is_allowed_only_after_actual_scoring_call():
     m=module('smoke-fn-interview.py');r=good_report()
     r['cases'][0].update(level=None,score_status='abstained',score_citation_count=0,score_boundary_present=False)
     assert not m.live_scoring_failures(r)
+    assert m.live_scoring_failures(r,strategy='model_led_fn')
 
 
 def test_publication_gate_accepts_exact_evidence_linked_fallback_numeric_estimate():
     m=module('smoke-fn-interview.py');r=good_report(True)
+    for row in r['cases']:row['interview_strategy']='model_led_fn'
     r['cases'][0].update(score_status='unavailable',level=5,
         model_estimate_status='unvalidated_model_suggestion',model_estimate_level=5,
         model_estimate_citation_count=1)
-    assert not m.live_scoring_failures(r,thinking=True)
+    assert not m.live_scoring_failures(r,thinking=True,strategy='model_led_fn')
     r['cases'][0]['scoring_generation_calls']=0
     assert m.live_scoring_failures(r)
 

@@ -502,15 +502,49 @@ def test_disagreement_preserves_initial_suggestion_and_preferred_level_separate(
                 'alternative_anchor_id':payload['anchors'][1]['id'],
                 'citations':[{'evidence_id':payload['originals'][-1]['id'],'quote':payload['originals'][-1]['text']}],
                 'explanation':'Synthetic flow-test result; not semantic validation.',
-                    'boundary':f"The respondent evidence does not demonstrate {payload['anchors'][1]['label']} capabilities such as participation or documented decision feedback.", 'material_conflict':False,'evidence_incomplete':False}
+                    'boundary':'The evidence shows a beginning point; the adjacent capability requires demonstrating applied experience, not only recalling isolated facts.',
+                    'boundary_direction':'higher','material_conflict':False,'evidence_incomplete':False}
     s,c=chat();s.send('stop',c);s.send('looks right',c,score_client=ValidScore())
+    s.send('7',c)
     initial=deepcopy(s.suggestion)
-    s.send('I disagree, I prefer level 7 because something is missing.',c)
+    s.send('I disagree because participation has not happened.',c)
     assert s.suggestion==initial
     assert s.participant_review['preferred_level']==7 and s.participant_review['status']=='pending_human_review'
-    s.send('I had an opportunity to comment but no decision change was reported.',c)
-    assert s.initial_results[-1]['suggestion']==initial and s.suggestion==initial
+    assert s.participant_review['reason_text']=='I disagree because participation has not happened.'
+    assert s.suggestion==initial
     assert not s.export()['indicator_projection']['participant_reviewed']
+
+
+def test_participant_selects_registered_level_after_suggestion_then_explains_why():
+    class ValidScore:
+        def match_profile(self,payload):
+            return {'selected_anchor_id':payload['anchors'][0]['id'],
+                'alternative_anchor_id':payload['anchors'][1]['id'],
+                'citations':[{'evidence_id':payload['originals'][-1]['id'],'quote':payload['originals'][-1]['text']}],
+                'explanation':'A provisional evidence-based profile judgment.',
+                'boundary':'The evidence shows a beginning point; the adjacent capability requires demonstrating applied experience, not only recalling isolated facts.',
+                'boundary_direction':'higher',
+                'material_conflict':False,'evidence_incomplete':False}
+
+    s,c=chat();s.send('stop',c);s.send('no changes',c,score_client=ValidScore())
+    assert s.stage=='review' and s.suggestion['level']==1
+    messages=s.view()['messages']
+    result_index=next(i for i,row in enumerate(messages) if row['act']=='result_review')
+    scale_index=next(i for i,row in enumerate(messages) if row['act']=='self_assessment_scale')
+    assert result_index<scale_index and len(messages[scale_index]['scale']['anchors'])==9
+    assert [row['value'] for row in s.response_options()]==[str(i) for i in range(1,10)]+['unsure']
+
+    initial=deepcopy(s.suggestion)
+    s.send('7',c)
+    assert s.stage=='review_addition' and s.review_step=='self_assessment_reason'
+    assert s.participant_review['preferred_level']==7
+    assert s.participant_review['self_assessment_is_readiness_evidence'] is False
+    assert s.suggestion==initial
+    assert not any(row['text']=='7' for row in s.active_evidence())
+    s.send('The description of level 7 matches my actual participation better.',c)
+    assert s.stage=='ended' and s.participant_review['reason_text'].startswith('The description')
+    assert s.participant_review['reason_is_readiness_evidence'] is False
+    assert s.suggestion==initial
 
 
 def test_quote_source_integrity_and_injection_boundaries():
@@ -785,8 +819,9 @@ def test_score_review_uses_profile_specific_scale_label(profile,depth,code):
     s.suggestion={'status':'suggested','level':4,'anchor_id':anchor['id'],'anchor':anchor,'explanation':'A provisional explanation.',
         'citations':[],'boundary':'Compared with the adjacent anchor, a specific capability is not demonstrated.'}
     s._review_prompt()
-    message=s.messages[-1]['text']
+    message=next(m['text'] for m in s.messages if m['act']=='result_review')
     assert f'Provisional result: {code} 4 — {anchor["label"]}.' in message
+    assert s.messages[-1]['act']=='self_assessment_scale'
     assert 'CRL 4' not in message if code!='CRL' else 'ORL 4' not in message and 'TRL 4' not in message
 
 
@@ -1436,7 +1471,7 @@ def test_model_score_occurs_before_personal_choice_and_remains_separate():
     s.send('7',c)
     assert s.participant_review['preferred_level']==7 and s.suggestion['level']==1
     assert len(calls)==1 and not s.participant_review['independent_validation']
-    assert 'higher' in s.messages[-1]['text']
+    assert s.messages[-1]['act']=='review_addition' and 'Why' in s.messages[-1]['text']
     before=deepcopy(s.suggestion);evidence=len(s.active_evidence())
     s.send('no changes',c)
     assert s.stage=='ended' and s.suggestion==before and s.participant_review['preferred_level']==7

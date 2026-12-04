@@ -125,7 +125,8 @@ def live_scoring_failures(report, *, thinking=False, strategy='controller_fn', e
             and type(row.get('model_estimate_level')) is int
             and 1<=row['model_estimate_level']<=9
             and row.get('model_estimate_citation_count',0)>0)
-        abstained=row.get('score_status')=='abstained' and row.get('level') is None
+        abstained=(strategy!='model_led_fn' and row.get('score_status')=='abstained'
+                   and row.get('level') is None)
         valid=(row.get('backend')=='vllm' and not row.get('controlled_api_fixture',True)
             and row.get('interview_strategy')==strategy
             and str(row.get('respondent_backend','')).startswith('existing_qwen_synthetic-')
