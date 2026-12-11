@@ -88,7 +88,9 @@ def test_hosted_tools_normalise_calls_without_executing_them():
         assert kwargs['store'] is False
         return NS(status='completed', usage=NS(input_tokens=12, output_tokens=4), output_text='',
                   output=[NS(type='function_call', call_id='test-call', name='knowledge',
-                             arguments='{"query":"medical specimens"}')])
+                             arguments='{"query":"medical specimens"}',
+                             model_dump=lambda **_: {'type':'function_call','call_id':'test-call','name':'knowledge',
+                                                      'arguments':'{"query":"medical specimens"}'})])
     sdk = NS(responses=NS(create=create))
     sdk.with_options = lambda **kwargs: sdk
     model = HostedProvider('openai', 'fixture-model', sdk, UsageBudget(4, 4000, 4000))

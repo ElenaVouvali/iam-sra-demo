@@ -16,6 +16,16 @@ class ConversationClient(LLMTransport):
         from .llm_client import _LOCK
         return _LOCK if self.provider is None else nullcontext()
 
+    def provider_generate(self, *args, **kwargs):
+        from .inference import interview_identity
+        from hashlib import sha256
+        identity = str(getattr(self, '_cache_scope', ('unbound',))[0])
+        token = interview_identity.set(sha256(identity.encode()).hexdigest())
+        try:
+            return self.provider.generate(*args, **kwargs)
+        finally:
+            interview_identity.reset(token)
+
     def _provider_request(self, stage, system, user, schema, validator):
         import json
         from pydantic import ValidationError
@@ -24,7 +34,7 @@ class ConversationClient(LLMTransport):
         prompt = json.dumps(user, ensure_ascii=False, separators=(',', ':'))
         for attempt in range(2):
             self.last_metrics['generation_calls'] += 1
-            result = self.provider.generate(system, prompt, schema=schema,
+            result = self.provider_generate(system, prompt, schema=schema,
                 max_tokens=STAGE_LIMITS[stage], deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             self.last_metrics['generated_tokens'] = self.last_metrics.get('generated_tokens', 0) + result.output_tokens
             self.last_metrics['prompt_tokens'] = self.last_metrics.get('prompt_tokens', 0) + result.input_tokens
@@ -77,6 +87,9 @@ class ConversationClient(LLMTransport):
     def _request(self,client,stage,system,user,schema,validator,retry_hint=None):
         from .privacy import require_safe_data
         require_safe_data({'system':system,'user':user,'schema':schema})
+        if (self.provider is not None and self.provider.name in {'openai', 'anthropic'}
+                and stage != 'chat_turn' and not getattr(self, 'remote_scoring_allowed', False)):
+            raise AssessmentError('Private assessment sources are not approved for data-sharing traffic.', code='source_permission')
         from .interpretation import digest
         started=time.monotonic()
         from uuid import uuid4
@@ -129,3 +142,111 @@ class ConversationClient(LLMTransport):
             self.session_metrics['latency_seconds']+=time.monotonic()-started
             self.last_settings.setdefault('request_metrics',[]).append({'request_id':request_id,'stage':stage,'model_calls':self.last_metrics['generation_calls']-before,
                 'retries':sum(d.get('attempt',0)>0 for d in self.last_diagnostics[offset:]),'cache_hit':False,'latency_seconds':round(time.monotonic()-started,4)})
+
+    def natural_turn(self, request, collection=None):
+        """One natural generation with optional bounded knowledge continuation."""
+        from copy import deepcopy
+        import json
+        from .knowledge_tool import TOOL, search_tool
+        from .natural_turn import NaturalTurn, VERSION, validate_turn
+        from .settings import ROOT
+        from .privacy import require_safe_data
+        self.prompt_version = VERSION
+        self._start()
+        self.knowledge_sources = {}
+        self.last_metrics['retrieval_calls'] = 0
+        self._natural_collection = collection
+        # The full source collection never becomes a prompt field.
+        self._natural_system = (ROOT / 'prompts/fn-interviewer-v2.txt').read_text()
+        payload = deepcopy(request)
+        payload.pop('validation_context', None)
+        payload.pop('retrieved_context', None)
+        payload.pop('indicator_ids', None)
+        payload.pop('priority_context', None)
+        payload['information_history'] = request.get('information_history', [])
+        if getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic':
+            # Controller-authored reference questions and source explanations
+            # may contain private FN excerpts. Share only source-free model text
+            # and fictional participant answers, plus authored goal metadata.
+            payload['last_question'] = request['fn'].get('purpose', '')
+            payload['recent_dialogue'] = [row for row in payload.get('recent_dialogue', [])
+                                          if row.get('role') == 'respondent']
+            payload['answered_questions'] = []
+            payload['previous_questions'] = []
+            payload['information_history'] = []
+        self._natural_request = payload
+        require_safe_data(payload)
+        if self.provider is None:
+            # Local vLLM preserves its structured-output and lease protocol.
+            # No native tool-call extension is assumed for the pinned server.
+            with self.inference_lock(), httpx.Client(trust_env=False) as http:
+                return self._request(http, 'chat_turn', self._natural_system, payload,
+                    NaturalTurn.model_json_schema(), lambda raw: validate_turn(raw, request, {}))
+        prompt = json.dumps(payload, ensure_ascii=False)
+        history = ()
+        for round_number in range(2):
+            self.last_metrics['generation_calls'] += 1
+            reply = self.provider_generate(
+                self._natural_system, prompt, schema=NaturalTurn.model_json_schema(),
+                tools=(TOOL,) if round_number == 0 else (), history=history,
+                max_tokens=STAGE_LIMITS['chat_turn'], deadline=self._deadline)
+            self._natural_metrics(reply)
+            if not reply.tool_calls:
+                return validate_turn(reply.text, request, self.knowledge_sources)
+            if round_number or len(reply.tool_calls) != 1:
+                raise AssessmentError('Only one knowledge lookup is permitted per turn.', code='budget')
+            call = reply.tool_calls[0]
+            if call['name'] != TOOL['name']:
+                raise AssessmentError('Unknown tool request.', code='schema')
+            try:
+                result = search_tool(collection, call['arguments'],
+                    remote=self.provider.name in {'openai', 'anthropic'},
+                    shared=getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic')
+            except (ValueError, TypeError):
+                result = {'status': 'invalid_arguments', 'passages': []}
+            self.last_metrics['retrieval_calls'] += 1
+            self.knowledge_sources = {p['id']: p for p in result['passages']}
+            wire_result = json.dumps(result, ensure_ascii=False)
+            if self.provider.name == 'anthropic':
+                history = ({'role': 'user', 'content': prompt},
+                           {'role': 'assistant', 'content': list(reply.continuation)},
+                           {'role': 'user', 'content': [
+                               {'type': 'tool_result', 'tool_use_id': call['id'], 'content': wire_result}]})
+            else:
+                history = ({'role': 'user', 'content': prompt}, *reply.continuation,
+                           {'type': 'function_call_output', 'call_id': call['id'], 'output': wire_result})
+        raise AssessmentError('Knowledge lookup limit reached.', code='budget')
+
+    def _natural_metrics(self, result):
+        self.last_metrics['generated_tokens'] = self.last_metrics.get('generated_tokens', 0) + result.output_tokens
+        self.last_metrics['prompt_tokens'] = self.last_metrics.get('prompt_tokens', 0) + result.input_tokens
+        self.last_metrics['generation_http_seconds'] = self.last_metrics.get('generation_http_seconds', 0) + result.latency_seconds
+
+    def repair_natural_turn(self, request, turn, reason):
+        """Repair only the transition, without interpreting the original answer again."""
+        from .natural_turn import NaturalTurn, validate_turn
+        from .privacy import require_safe_data
+        import json
+        prompt = {'conversation': self._natural_request, 'previous_reply': turn['reply'],
+                  'rejected_transition': reason, 'eligible_state': request['fn'],
+                  'instruction': 'Keep the substance, choose an eligible next objective or respond without advancing.'}
+        require_safe_data(prompt)
+        if self.provider is None:
+            with self.inference_lock(), httpx.Client(trust_env=False) as http:
+                repaired = self._request(http, 'chat_turn', self._natural_system, prompt,
+                    NaturalTurn.model_json_schema(), lambda raw: validate_turn(raw, request, self.knowledge_sources))
+        else:
+            self.last_metrics['generation_calls'] += 1
+            result = self.provider_generate(self._natural_system, json.dumps(prompt),
+                schema=NaturalTurn.model_json_schema(), max_tokens=STAGE_LIMITS['chat_turn'], deadline=self._deadline)
+            if result.tool_calls:
+                raise AssessmentError('No tool is permitted during transition repair.', code='schema')
+            self._natural_metrics(result)
+            repaired = validate_turn(result.text, request, self.knowledge_sources)
+        # Evidence has already committed. A repair cannot revise or add it.
+        repaired['coverage'] = []
+        repaired['topics'] = []
+        repaired['priorities'] = None
+        repaired['context_facts'] = []
+        repaired['information_exposures'] = []
+        return repaired

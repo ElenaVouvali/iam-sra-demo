@@ -7,7 +7,7 @@ if [[ ! -x "$task_python" ]]; then
     printf 'Create the separate API environment as documented in docs/iamcc-integration.md.\n' >&2
     exit 1
 fi
-if [[ -z "${IAM_BASE_URL:-}" ]]; then
+if [[ "${IAM_LLM_PROVIDER:-local}" == "local" && -z "${IAM_BASE_URL:-}" ]]; then
     printf 'Set IAM_BASE_URL to the existing verified local model endpoint before starting the API.\n' >&2
     exit 1
 fi

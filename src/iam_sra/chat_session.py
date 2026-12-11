@@ -372,21 +372,13 @@ class ChatSession:
         from .fn_information import information_request_text
         query = information_request_text(answer) or answer
         if self.architecture_v2:
-            from .chat_retrieval import search_iamcc_knowledge
-            retrieval = (search_iamcc_knowledge(self.corpus, query, profile=self.profile)
-                         if information_request_text(answer) else {'passages': [], 'guidance': [], 'status': 'not_requested'})
-            # Keep registered project excerpts on the server. They can support
-            # screened local answers without being sent to hosted inference.
-            if self.model_provenance.get('provider') in {'openai', 'anthropic'}:
-                retrieval = {'passages': [], 'guidance': [], 'status': 'server_only'}
+            retrieval = {'passages': [], 'guidance': [], 'status': 'model_optional_tool'}
         else:
             retrieval = retrieve_chat_context(self.corpus, self.profile, self.depth, query)
         self._last_decision['retrieval'] = retrieval
         model_led_active = self._model_led_active()
         fn_snapshot=self.fn.snapshot(self.profile,self.depth,self.objective,self.context,self.concerns,
                                      model_led_active=model_led_active)
-        if self.architecture_v2:
-            fn_snapshot['natural_v2'] = True
         if model_led_active:
             self._last_decision['eligible_next_objectives']=deepcopy(fn_snapshot.get('eligible_next_objectives',[]))
         return {'answer': answer, 'profile': self.profile, 'context': self.context,
@@ -399,7 +391,9 @@ class ChatSession:
                 'previous_questions': previous_questions, 'last_question':last_question.get('text'),
                 'answered_questions':exchanges[-4:],
                 'validation_context':[{'id':row['id'],'text':row['text']} for row in originals],
-                'comparison': comparison}
+                'comparison': comparison,
+                'information_history': [{'text': e['text'], 'categories': e.get('categories', [])} for e in self.exposures[-5:]],
+                'recent_dialogue': [{k: m[k] for k in ('role','text')} for m in self.messages[-8:]]}
 
     def _model_led_active(self):
         if self.fn.strategy != 'model_led_fn' or not self.profile:
@@ -948,15 +942,6 @@ class ChatSession:
         request = classify_information_request(
             text, interpretation, current_goal, retrieved=bool(retrieved), exposures=self.exposures)
         categories = request['categories']
-        if self.architecture_v2:
-            from .fn_information import v2_information_plan
-            special = v2_information_plan(text, result, self.context.get('city'), self.corpus)
-            if special is not None:
-                special_category, retrieved = special
-                categories = [special_category]
-                request = classify_information_request(text, interpretation, current_goal, exposures=self.exposures)
-                request['duplicate'] = any(e.get('request_quote') == request['request_quote'][:500]
-                                           and special_category in e.get('categories', []) for e in self.exposures)
         if not categories:
             return False
         if request['duplicate']:
@@ -972,9 +957,6 @@ class ChatSession:
         plans = select_information_responses(
             categories, retrieved, self.exposures, current_goal, current_question,
             self.context.get('city') or '', request_text=request['request_quote'])
-        if self.architecture_v2 and special is not None and special_category == 'general_model_information':
-            plans = [{'category': special_category, 'text': result['general_information'],
-                      'source_passage_used': False, 'repeated_category': False}]
         if not plans:
             return False
 
@@ -989,10 +971,6 @@ class ChatSession:
                 source_meta['locator'] = source_meta.get('locator', 'registered retrieved passage')
                 source_meta['status'] = source_meta.get('status', 'registered_retrieval')
                 exposure_kind = 'retrieved_source_information'
-            elif category == 'general_model_information':
-                source_meta = {'status': 'model_general_information_unverified',
-                               'locator': 'General explanation supplied during the interview'}
-                exposure_kind = 'general_model_information'
             elif category == 'drone_definition':
                 source_meta = {**source_record,
                     'locator':'SRAA Citizen interview example, drone explanation (registered FN wording)',
@@ -1352,6 +1330,10 @@ class ChatSession:
         if node is None:
             self._route_fn(indicator_client,score_client)
             return
+        if (self.architecture_v2 and not skipped and node['response_type'] not in
+                {'city', 'opinion', 'citizen_depth'} and hasattr(client, 'natural_turn')):
+            from .natural_turn import run_turn
+            return run_turn(self, text, client, indicator_client, score_client, retry_row)
         invalid_city=(not skipped and node['response_type']=='city' and not withheld_area(text)
                       and not looks_like_city_or_urban_area(text))
         row=retry_row or self._user(text,not skipped and node['response_type'] not in {'opinion','permission'} and not invalid_city,

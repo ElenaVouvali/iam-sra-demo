@@ -1,3 +1,4 @@
+from natural_fixture import natural_wire
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
@@ -39,7 +40,7 @@ class SyntheticAdapter(ControllerAdapter):
             interpretation.update(current_goal_addressed=True, next_goal_id=selected,
                                   action='advance' if selected else 'conclude')
             answer['message'] = ('What else would help you judge the proposed service?' if selected else 'Thank you.')
-            return answer
+            return natural_wire(answer) if 'reply' in _schema.get('properties', {}) else answer
         super().__init__(engine_factory=lambda: None, readiness=lambda: {'privacy': 'synthetic', 'corpus': 'synthetic'},
                          provider=MockProvider(respond or wire))
 
@@ -88,7 +89,7 @@ def test_load_isolated_ordered_durable_browsers(tmp_path, count):
             result = reply(request, kind='yes')
             result['message'] = 'Before today, had you heard about healthcare drone deliveries?'
             result['interpretation'].update(current_goal_addressed=True, next_goal_id='healthcare_awareness')
-            return result
+            return natural_wire(result) if 'reply' in schema.get('properties', {}) else result
         finally:
             with overlap:
                 running -= 1

@@ -77,7 +77,6 @@ class Reply(Strict):
     message: str = Field(min_length=1, max_length=700)
     proposed_action: Literal['ask_question', 'provide_information', 'record_concern',
                              'offer_comparison', 'propose_conclusion'] = 'ask_question'
-    general_information: str = Field(default='', max_length=400)
     act: Literal['continue', 'uncertain', 'skip', 'clarify', 'explanation_offer',
                  'correction', 'scope_change', 'finish'] = 'continue'
     # Optional annotations decode permissively, then are admitted individually
@@ -398,9 +397,6 @@ def validate_reply(raw, request):
                     if proposed.get('topic_intent') or intent_quote:optional_warnings.append('interpretation.topic_intent')
                     proposed['topic_intent']=None;proposed['topic_intent_quote']=''
                 decoded['interpretation']=proposed
-            info = decoded.get('general_information', '')
-            if (not request['fn'].get('natural_v2') or not isinstance(info, str) or len(info) > 400):
-                decoded.pop('general_information', None)
             summary=decoded.get('decision_summary')
             if isinstance(summary,str):decoded['justification']=summary[:240]
             if 'message' in decoded and (not isinstance(decoded['message'],str) or not 1<=len(decoded['message'])<=700):
@@ -531,7 +527,7 @@ def validate_reply(raw, request):
     # The full transport response was screened before reaching here. Recheck
     # only participant-visible text at this public validation boundary.
     try:
-        require_safe_data({'message': value.message, 'general_information': value.general_information, 'variants': value.variants,
+        require_safe_data({'message': value.message, 'variants': value.variants,
                            'topic': value.topic, 'respondent_intent': value.respondent_intent,
                            'question_goal': value.question_goal, 'justification': value.justification,
                            'considered_alternatives': value.considered_alternatives,
@@ -737,18 +733,13 @@ class ChatClient(ConversationClient):
 
     def turn(self, request):
         interpret_answer = bool(request.get('fn') and request.get('answer') and not request.get('comparison'))
-        natural = interpret_answer and request.get('fn', {}).get('natural_v2', False)
-        if natural:
-            self.prompt_version = 'fn-interviewer-v2.0.0'
-        elif interpret_answer:
+        if interpret_answer:
             self.prompt_version = (MODEL_LED_FN_SYSTEM_VERSION if request.get('fn', {}).get('model_led_active')
                                    else FN_SYSTEM_VERSION)
         else:
             self.prompt_version = POLICY + ':turn-v4'
         self._start()
-        if natural:
-            system = (ROOT / 'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8')
-        elif interpret_answer:
+        if interpret_answer:
             system = (MODEL_LED_FN_SYSTEM if request.get('fn',{}).get('model_led_active') else FN_SYSTEM)
         elif request.get('fn') and request.get('adaptive_wording'):
             system = ('You are continuing an FN-guided interview. The Python controller has already '
@@ -796,7 +787,7 @@ class ChatClient(ConversationClient):
                                                       code='evidence', field='interpretation.answer_quote')
                             # Preserve valid evidence even when optional wording is
                             # unusable. Python will supply a canonical question.
-                            if (not natural and interpretation['action'] in {'advance','conclude'}
+                            if (interpretation['action'] in {'advance','conclude'}
                                     and not any(e['goal']==request['fn']['evidence_goal']
                                                 for e in interpretation['coverage'])):
                                 raise AssessmentError('An advance requires grounded coverage of the current evidence goal; clarify if it is ambiguous.',
@@ -807,9 +798,6 @@ class ChatClient(ConversationClient):
                                 eligible={row['goal_id'] for row in payload['fn'].get('eligible_next_objectives',[])}
                                 current_followup=payload['fn'].get('eligible_current_follow_up')
                                 plan_errors=[]
-                                if natural and action in {'advance', 'conclude'} and not any(
-                                        e['goal'] == request['fn']['evidence_goal'] for e in interpretation['coverage']):
-                                    plan_errors.append('current_goal_not_addressed')
                                 if action == 'conclude':
                                     if target is not None or result['message'].count('?'):
                                         plan_errors.append('invalid_conclusion_action')
@@ -848,12 +836,6 @@ class ChatClient(ConversationClient):
                         # ask the model only for bounded character offsets.
                         info_schema=schema.get('$defs',{}).get('FNInterpretation',{})
                         info_schema.get('properties',{}).pop('information_request_quote',None)
-                        if natural:
-                            schema['properties'].pop('decision_summary', None)
-                            schema['properties']['general_information'] = {'type': 'string', 'maxLength': 400}
-                            schema['required'].append('general_information')
-                            for key in ('question_purpose', 'boundary_goals'):
-                                info_schema['properties'].pop(key, None)
                     if interpret_answer:
                         semantic_schema = schema['$defs']['FNInterpretation']
                         semantic_schema['properties']['current_goal_addressed'] = {'type':'boolean'}
@@ -865,8 +847,7 @@ class ChatClient(ConversationClient):
                             semantic_schema['properties']['next_goal_id'] = (
                                 {'anyOf':[{'type':'string','enum':next_ids},{'type':'null'}]}
                                 if next_ids else {'type':'null'})
-                            semantic_schema.setdefault('required', []).extend(
-                                ['next_goal_id'] if natural else ['next_goal_id','question_purpose'])
+                            semantic_schema.setdefault('required', []).extend(['next_goal_id','question_purpose'])
                         # IDs come from the controller, never from respondent
                         # prose. Constrain identifier spelling as well as checking
                         # grounding after generation; semantic coverage stays Qwen's task.

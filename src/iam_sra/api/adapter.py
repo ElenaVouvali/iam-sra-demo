@@ -154,12 +154,13 @@ class ControllerAdapter:
                 chat.fn.strategy = 'model_led_fn'
                 chat.inference_configuration = {**(chat.inference_configuration if self.provider is None else {}),
                                                 'fn_interview_strategy': chat.fn.strategy,
-                                                'interviewer_prompt': 'fn-interviewer-v2.0.0'}
+                                                'interviewer_prompt': 'fn-natural-turn-1.0.0'}
                 if self.provider is not None:
-                    chat.model_provenance = {'provider': self.provider.name, 'model': self.provider.model}
+                    chat.model_provenance = {'provider': self.provider.name, 'model': self.provider.model,
+                                             'usage_mode': getattr(self.provider, 'usage_mode', 'synthetic_private')}
                 elif os.getenv('IAM_LOCAL_MODEL'):
                     chat.inference_configuration['model_alias'] = os.environ['IAM_LOCAL_MODEL']
-            if self.provider is not None:
+            if self.provider is not None and getattr(self.provider, 'usage_mode', '') != 'approved_research':
                 banner = ('This is a fictional rehearsal. Use synthetic answers only. '
                           'Screened synthetic replies are processed by an external model service.' if
                           self.provider.name in {'openai', 'anthropic'} else
@@ -346,7 +347,8 @@ class ControllerAdapter:
             from ..chat_client import ChatClient
             from ..indicator_client import IndicatorClient
             from ..chat_score import ChatScoreClient
-            if self.provider is not None and not engine.synthetic:
+            if (self.provider is not None and not engine.synthetic
+                    and getattr(self.provider, 'usage_mode', '') != 'approved_research'):
                 raise APIError('invalid_action', 409)
             clients = {'chat': ChatClient(provider=self.provider), 'indicator': IndicatorClient(provider=self.provider),
                        'chat_score': ChatScoreClient(provider=self.provider)}
@@ -360,6 +362,15 @@ class ControllerAdapter:
             from ..indicator_client import IndicatorClient
             clients = {'baseline': BaselineClient(), 'planner': PlannerClient(prompt=engine.planner_prompt),
                        'information': ExplanationClient(), 'score': WorkbookScoreClient(), 'indicator': IndicatorClient()}
+        if self.provider is not None and chat_session(engine) is not None:
+            allowed_hashes = set(os.getenv('IAM_REMOTE_SCORING_SOURCE_SHA256', '').split(','))
+            sources = [engine.bank['source'], *engine.source_register['sources'].values()]
+            approved = (os.getenv('IAM_REMOTE_SCORING_APPROVED') == '1'
+                        and all(source.get('sha256') in allowed_hashes for source in sources))
+            if getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic':
+                approved = approved and os.getenv('IAM_SHARED_SCORING_APPROVED') == '1'
+            for client in clients.values():
+                client.remote_scoring_allowed = approved
         for client in clients.values():
             if client is not None:
                 client.external_deadline = deadline

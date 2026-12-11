@@ -14,6 +14,7 @@ from .privacy import require_safe_data
 
 
 cancellation = ContextVar('inference_cancellation', default=None)
+interview_identity = ContextVar('interview_identity', default='unbound')
 
 
 def check_cancellation(deadline):
@@ -29,12 +30,13 @@ class Generation:
     output_tokens: int = 0
     tool_calls: tuple = ()
     latency_seconds: float = 0
+    continuation: tuple = ()
 
 
 class InferenceProvider(Protocol):
     name: str
     model: str
-    def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline) -> Generation: ...
+    def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline, history=()) -> Generation: ...
 
 
 def strict_schema(value):
@@ -55,11 +57,30 @@ def strict_schema(value):
 
 class UsageBudget:
     """Process-wide rolling reservations and cumulative ceiling, including retries."""
-    def __init__(self, rpm, tpm, total, prices=None):
+    def __init__(self, rpm, tpm, total, prices=None, *, max_requests=200, interview_requests=60,
+                 max_output=2400, daily_tokens=None, journal=None):
         if min(rpm, tpm, total) <= 0:
             raise ValueError('Hosted inference needs positive request and token limits.')
         if prices and any(not math.isfinite(price) or price < 0 for price in prices):
             raise ValueError('Hosted cost estimates need finite nonnegative prices.')
+        if min(max_requests, interview_requests, max_output, daily_tokens or total) <= 0:
+            raise ValueError('All hosted limits must be positive.')
+        self.max_requests, self.interview_requests, self.max_output = max_requests, interview_requests, max_output
+        self.daily_tokens, self.journal = daily_tokens or total, journal
+        self.interview_calls = {}
+        self.day = time.strftime('%Y-%m-%d', time.gmtime())
+        self.day_tokens = 0
+        if journal:
+            from pathlib import Path
+            import sqlite3
+            path = Path(journal)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+            if path.stat().st_mode & 0o077:
+                raise ValueError('Usage journal must be owner-only.')
+            with sqlite3.connect(path) as db:
+                db.execute('CREATE TABLE IF NOT EXISTS reservations (day TEXT, interview TEXT, tokens INTEGER)')
         self.prices = prices
         self.rpm, self.tpm, self.total = rpm, tpm, total
         self.window = deque()
@@ -70,12 +91,32 @@ class UsageBudget:
     def reserve(self, amount):
         now = time.monotonic()
         with self.lock:
+            identity = interview_identity.get()
+            day = time.strftime('%Y-%m-%d', time.gmtime())
+            if day != self.day:
+                self.day, self.day_tokens = day, 0
+            if (self.calls >= self.max_requests or self.interview_calls.get(identity, 0) >= self.interview_requests
+                    or self.day_tokens + amount > self.daily_tokens):
+                raise AssessmentError('Hosted usage ceiling reached.', code='budget')
             while self.window and now - self.window[0][0] >= 60:
                 self.window.popleft()
             if self.reserved + amount > self.total:
                 raise AssessmentError('Hosted test token budget reached.', code='budget')
             if len(self.window) >= self.rpm or sum(n for _, n in self.window) + amount > self.tpm:
                 raise AssessmentError('Hosted request limit reached. Try again shortly.', code='service_busy')
+            if self.journal:
+                import sqlite3
+                with sqlite3.connect(self.journal, timeout=5) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    total, requests = db.execute('SELECT COALESCE(SUM(tokens),0), COUNT(*) FROM reservations').fetchone()
+                    used = db.execute('SELECT COALESCE(SUM(tokens),0) FROM reservations WHERE day=?', (day,)).fetchone()[0]
+                    count = db.execute('SELECT COUNT(*) FROM reservations WHERE interview=?', (identity,)).fetchone()[0]
+                    if (total + amount > self.total or requests >= self.max_requests or count >= self.interview_requests
+                            or used + amount > self.daily_tokens):
+                        raise AssessmentError('Durable hosted usage ceiling reached.', code='budget')
+                    db.execute('INSERT INTO reservations VALUES (?,?,?)', (day, identity, amount))
+            self.interview_calls[identity] = self.interview_calls.get(identity, 0) + 1
+            self.day_tokens += amount
             self.reserved += amount
             self.window.append((now, amount))
             self.calls += 1
@@ -102,24 +143,27 @@ class HostedProvider:
     def __init__(self, name, model, sdk, budget):
         self.name, self.model, self.sdk, self.budget = name, model, sdk, budget
 
-    def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline):
+    def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline, history=()):
+        if not 1 <= max_tokens <= self.budget.max_output:
+            raise AssessmentError('Output allowance exceeds the configured limit.', code='budget')
         require_safe_data({'system': system, 'prompt': prompt, 'schema': schema, 'tools': list(tools)})
         structure = strict_schema(schema) if schema is not None else None
         # Reserve conservatively by UTF-8 bytes plus the output allowance. Usage
         # returned by the SDK is measured separately for evaluation.
-        amount = len(json.dumps([system, prompt, structure, tools], ensure_ascii=False).encode()) + max_tokens
+        amount = len(json.dumps([system, prompt, structure, tools, history], ensure_ascii=False).encode()) + max_tokens
         started = time.monotonic()
         for attempt in range(2):
             check_cancellation(deadline)
             remaining = deadline - time.monotonic()
             self.budget.reserve(amount)
             try:
-                generation = self._send(system, prompt, structure, tools, max_tokens, remaining)
+                generation = (self._send(system, prompt, structure, tools, max_tokens, remaining, history) if history
+                              else self._send(system, prompt, structure, tools, max_tokens, remaining))
             except AssessmentError:
                 raise
             except Exception as exc:
                 status = getattr(exc, 'status_code', None)
-                if status in {429, 502, 503, 504} and attempt == 0:
+                if status in {429, 502, 503, 504} and getattr(exc, 'code', None) != 'insufficient_quota' and attempt == 0:
                     headers = getattr(getattr(exc, 'response', None), 'headers', {})
                     try:
                         delay = max(.25, float(headers.get('retry-after', '.5')))
@@ -139,10 +183,10 @@ class HostedProvider:
             require_safe_data({'text': generation.text, 'tool_calls': list(generation.tool_calls)})
             check_cancellation(deadline)
             return Generation(generation.text, generation.input_tokens, generation.output_tokens,
-                              generation.tool_calls, time.monotonic() - started)
+                              generation.tool_calls, time.monotonic() - started, generation.continuation)
         raise AssertionError('unreachable')
 
-    def _send(self, system, prompt, schema, tools, maximum, timeout):
+    def _send(self, system, prompt, schema, tools, maximum, timeout, history=()):
         client = self.sdk.with_options(timeout=timeout, max_retries=0)
         if self.name == 'openai':
             options = {}
@@ -151,7 +195,7 @@ class HostedProvider:
                                               'schema': schema, 'strict': True}}
             if tools:
                 options['tools'] = [{'type': 'function', **tool} for tool in tools]
-            reply = client.responses.create(model=self.model, instructions=system, input=prompt,
+            reply = client.responses.create(model=self.model, instructions=system, input=list(history) if history else prompt,
                                             max_output_tokens=maximum, store=False, **options)
             if reply.status != 'completed':
                 raise AssessmentError('Incomplete model response.', code='truncated')
@@ -160,9 +204,10 @@ class HostedProvider:
             if any(getattr(part, 'type', None) == 'refusal' for item in reply.output
                    for part in getattr(item, 'content', ())):
                 raise AssessmentError('Model could not answer this request.', code='refusal')
+            continuation = tuple(item.model_dump(exclude_none=True) for item in reply.output) if calls else ()
             usage = reply.usage
             return Generation(reply.output_text or '', getattr(usage, 'input_tokens', 0),
-                              getattr(usage, 'output_tokens', 0), calls)
+                              getattr(usage, 'output_tokens', 0), calls, continuation=continuation)
 
         options = {}
         if schema is not None:
@@ -171,13 +216,14 @@ class HostedProvider:
             options['tools'] = [{'name': tool['name'], 'description': tool['description'],
                                  'input_schema': tool['parameters']} for tool in tools]
         reply = client.messages.create(model=self.model, system=system,
-                                       messages=[{'role': 'user', 'content': prompt}], max_tokens=maximum, **options)
+                                       messages=list(history) if history else [{'role': 'user', 'content': prompt}], max_tokens=maximum, **options)
         if reply.stop_reason not in {'end_turn', 'tool_use'}:
             raise AssessmentError('Incomplete model response.', code='truncated')
         calls = tuple({'id': item.id, 'name': item.name, 'arguments': item.input}
                       for item in reply.content if item.type == 'tool_use')
         return Generation(''.join(item.text for item in reply.content if item.type == 'text'),
-                          reply.usage.input_tokens, reply.usage.output_tokens, calls)
+                          reply.usage.input_tokens, reply.usage.output_tokens, calls,
+                          continuation=tuple(item.model_dump(exclude_none=True) for item in reply.content) if calls else ())
 
 
 class MockProvider:
@@ -186,12 +232,15 @@ class MockProvider:
     def __init__(self, respond=None):
         self.respond = respond
 
-    def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline):
+    def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline, history=()):
         require_safe_data({'system': system, 'prompt': prompt, 'schema': schema, 'tools': list(tools)})
         check_cancellation(deadline)
         if self.respond is None:
             raise AssessmentError('No synthetic mock script is configured.', code='transport')
         answer = self.respond(system, prompt, schema)
+        if isinstance(answer, Generation):
+            require_safe_data({'text': answer.text, 'tool_calls': list(answer.tool_calls)})
+            return answer
         text = answer if isinstance(answer, str) else json.dumps(answer)
         require_safe_data(text)
         return Generation(text)
@@ -208,9 +257,25 @@ def make_provider():
         return MockProvider(demo_response)
     if name not in {'openai', 'anthropic'}:
         raise ValueError('Unsupported IAM_LLM_PROVIDER.')
-    if os.getenv('IAM_SRA_HOSTED_SYNTHETIC_OPT_IN') != '1' or os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') != '1':
+    usage_mode = os.getenv('IAM_HOSTED_USAGE_MODE', 'synthetic_private')
+    if usage_mode not in {'synthetic_private', 'complimentary_synthetic', 'approved_research'}:
+        raise ValueError('Unknown hosted usage mode.')
+    if usage_mode == 'approved_research':
+        if (os.getenv('IAM_RESEARCH_PROCESSING_APPROVED') != '1'
+                or os.getenv('IAM_PROVIDER_DATA_SHARING_DISABLED_CONFIRMED') != '1'):
+            raise ValueError('Research processing requires institutional approval and disabled data sharing.')
+        if os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') == '1':
+            raise ValueError('Research and synthetic usage modes must be configured separately.')
+    elif (os.getenv('IAM_SRA_HOSTED_SYNTHETIC_OPT_IN') != '1'
+          or os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') != '1'):
         raise ValueError('Hosted inference requires explicit synthetic-test configuration.')
+    if usage_mode == 'complimentary_synthetic':
+        if (name != 'openai' or os.getenv('IAM_COMPLIMENTARY_OPERATOR_CONFIRMED') != '1'
+                or not os.getenv('IAM_LLM_USAGE_JOURNAL')):
+            raise ValueError('Complimentary experiments require an explicit operator confirmation and durable usage journal.')
     model = os.environ.get(f'IAM_{name.upper()}_MODEL')
+    if usage_mode == 'complimentary_synthetic' and model not in {'gpt-5.6-sol', 'gpt-5.6-luna'}:
+        raise ValueError('This experimental configuration supports only the documented complimentary model candidates.')
     if not model or not os.environ.get(f'{name.upper()}_API_KEY'):
         raise ValueError('Configure the backend API key and model identifier.')
     price_input = os.getenv('IAM_LLM_INPUT_USD_PER_MILLION_TOKENS')
@@ -219,11 +284,18 @@ def make_provider():
         raise ValueError('Set both hosted usage-estimate prices or neither.')
     prices = (float(price_input), float(price_output)) if price_input and price_output else None
     budget = UsageBudget(int(os.getenv('IAM_LLM_RPM', '10')), int(os.getenv('IAM_LLM_TPM', '120000')),
-                         int(os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0')), prices=prices)
+                         int(os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0')), prices=prices,
+                         max_requests=int(os.getenv('IAM_LLM_MAX_REQUESTS', '200')),
+                         interview_requests=int(os.getenv('IAM_LLM_MAX_INTERVIEW_REQUESTS', '60')),
+                         max_output=int(os.getenv('IAM_LLM_MAX_OUTPUT_TOKENS', '2400')),
+                         daily_tokens=int(os.getenv('IAM_LLM_DAILY_TOKEN_LIMIT', os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0'))),
+                         journal=os.getenv('IAM_LLM_USAGE_JOURNAL'))
     if name == 'openai':
         from openai import OpenAI
         sdk = OpenAI(max_retries=0)
     else:
         from anthropic import Anthropic
         sdk = Anthropic(max_retries=0)
-    return HostedProvider(name, model, sdk, budget)
+    provider = HostedProvider(name, model, sdk, budget)
+    provider.usage_mode = usage_mode
+    return provider

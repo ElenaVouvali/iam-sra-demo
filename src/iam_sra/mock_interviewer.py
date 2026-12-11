@@ -7,6 +7,8 @@ from .fn_interview import FNInterview
 def demo_response(_system, payload, _schema):
     """Drive the real harness through valid wire shapes without semantic scoring."""
     user = json.loads(payload)
+    if 'eligible_state' in user:
+        user = {**user['conversation'], 'fn': user['eligible_state']}
     if 'indicators' in user:
         return {'decisions': [
             {'indicator_id': item['indicator_id'], 'applicability': 'undetermined', 'evidence': [],
@@ -17,6 +19,16 @@ def demo_response(_system, payload, _schema):
                 'explanation': 'The offline rehearsal does not make a semantic readiness judgment.',
                 'boundary': None, 'material_conflict': False, 'evidence_incomplete': True,
                 'consistency_check': 'consistent', 'consistency_evidence_ids': []}
+    if _schema and 'reply' in _schema.get('properties', {}):
+        fn = user['fn']
+        target = next((r['goal_id'] for r in fn['eligible_next_objectives']
+                       if r['goal_id'] != fn['evidence_goal']), None)
+        node = FNInterview().current(user['profile'], user['depth'], target)
+        return {'reply': node['canonical_question'] if node else 'Thank you for sharing your views.',
+                'action': 'ask' if target else 'conclude', 'next_goal_id': target,
+                'coverage': [{'goal': fn['evidence_goal'], 'evidence_id': user['current_answer_id'],
+                              'quote': user['answer'], 'status': 'unknown', 'answer_kind': 'uncertain'}],
+                'topics': [], 'priorities': None, 'context_facts': [], 'information_exposures': []}
     fn = user.get('fn', {})
     if not user.get('answer'):
         return {'message': user.get('last_question') or 'Which point would you like to clarify?'}

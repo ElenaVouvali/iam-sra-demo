@@ -1,0 +1,200 @@
+"""Small natural-response contract and the FN coordinator's evidence boundary."""
+from copy import deepcopy
+import re
+import time
+from typing import Literal
+
+from pydantic import Field
+from .assessment import AssessmentError
+from .chat_client import ContextFact, GoalEvidence, TopicEvidence
+from .privacy import require_safe_data
+from .schemas import Strict
+
+VERSION = 'fn-natural-turn-1.0.0'
+
+
+class Exposure(Strict):
+    text: str = Field(min_length=1, max_length=1200)
+    category: str = Field(min_length=1, max_length=60)
+    request_quote: str = Field(min_length=1, max_length=1800)
+    source_ids: list[str] = Field(max_length=3)
+
+
+class NaturalTurn(Strict):
+    reply: str = Field(min_length=1, max_length=2200)
+    action: Literal['respond', 'ask', 'conclude']
+    next_goal_id: str | None
+    coverage: list[GoalEvidence] = Field(max_length=6)
+    topics: list[TopicEvidence] = Field(max_length=12)
+    priorities: list[TopicEvidence] | None = Field(max_length=8)
+    context_facts: list[ContextFact] = Field(max_length=4)
+    information_exposures: list[Exposure] = Field(max_length=3)
+
+
+def validate_turn(raw, request, sources):
+    turn = NaturalTurn.model_validate_json(raw) if isinstance(raw, str) else NaturalTurn.model_validate(raw)
+    require_safe_data(turn)
+    if re.search(r'\b(?:indicator-\d+|evidence-\d+|m[1-9]\d{0,5}|(?:CRL|ORL|TRL|SRL)\s*[1-9])\b', turn.reply):
+        raise AssessmentError('Ordinary replies must keep assessment identifiers and scores internal.', code='schema')
+    originals = {row['id']: row['text'] for row in request['original_context']}
+    originals[request['current_answer_id']] = request['answer']
+    allowed = request['fn']['allowed_objectives']
+    applicable = {goal['goal_id'] for stage in request['fn'].get('stage_ledger', [])
+                  for goal in stage['goals'] if goal['applicable']}
+    for entry in turn.coverage:
+        if (entry.goal not in allowed or (applicable and entry.goal not in applicable) or not entry.quote
+                or entry.quote not in originals.get(entry.evidence_id, '')):
+            raise AssessmentError('Coverage requires an allowed goal and exact active respondent evidence.', code='evidence')
+    for item in turn.topics + (turn.priorities or []):
+        if item.quote not in request['answer']:
+            raise AssessmentError('Topics and priorities require exact current respondent words.', code='evidence')
+    for item in turn.context_facts:
+        if item.quote not in request['answer']:
+            raise AssessmentError('Scope facts require exact current respondent words.', code='evidence')
+    for item in turn.information_exposures:
+        if (item.text not in turn.reply or item.request_quote not in request['answer']
+                or any(sid not in sources for sid in item.source_ids)):
+            raise AssessmentError('Information exposures must resolve to the reply, request and retrieved sources.', code='evidence')
+    return turn.model_dump()
+
+
+def transition_error(turn, request):
+    fn = request['fn']
+    target, action = turn['next_goal_id'], turn['action']
+    if action == 'respond':
+        return 'response_has_transition' if target is not None else None
+    if action == 'conclude':
+        if target is not None:
+            return 'conclusion_has_target'
+        return 'stages_unconsidered' if fn.get('unconsidered_stages') else None
+    eligible = {row['goal_id'] for row in fn['eligible_next_objectives']}
+    if target not in eligible and target != fn.get('eligible_current_follow_up'):
+        return 'goal_not_eligible'
+    return None
+
+
+def commit_turn(chat, row, turn, sources):
+    """Commit validated evidence before considering any fallible transition."""
+    for entry in turn['coverage']:
+        kind = entry['answer_kind']
+        status = 'unknown' if kind == 'uncertain' else 'declined' if kind == 'declined' else entry['status']
+        chat.fn.record(entry['goal'], entry['evidence_id'], status, kind)
+        chat.covered.setdefault(entry['goal'], []).append(entry['evidence_id'])
+    chat._apply_context_facts({'context_facts': turn['context_facts']}, row['text'], row['id'])
+    node = chat.fn.current(chat.profile, chat.depth, chat.objective) or {}
+    field = node.get('context_field')
+    if field and not chat.context.get(field) and chat.fn.coverage.get(chat.objective, {}).get('status') == 'explored':
+        chat.context[field] = row['text']
+        row.setdefault('context_fields', []).append(field)
+        chat.context['scope_status'] = 'respondent_described'
+    for item in turn['topics'] + (turn['priorities'] or []):
+        label = (item.get('matches_topic') or item['topic']).strip()
+        existing = next((topic for topic in chat.concerns if topic['topic'].casefold() == label.casefold()), None)
+        if existing is None:
+            existing = {'topic': label, 'kind': 'emerging_topic', 'evidence_ids': [],
+                        'selected_priority': False, 'priority': False, 'explored': False,
+                        'spontaneously_raised': True, 'suggested_by_interviewer': False,
+                        'indicator_ids': [], 'mapping_status': 'not_mapped',
+                        'interpretation_status': 'unreviewed', 'topic_type': item['topic_type']}
+            chat.concerns.append(existing)
+        existing['evidence_ids'] = list(dict.fromkeys(existing['evidence_ids'] + [row['id']]))
+        existing['last_turn_id'] = row['id']
+    if turn['priorities'] is not None:
+        previous = [p['topic'] for p in chat.priorities]
+        chat.priorities = [{'topic': (p.get('matches_topic') or p['topic']).strip(),
+                            'evidence_id': row['id'], 'text': p['quote'], 'origin': 'respondent_selected'}
+                           for p in turn['priorities']]
+        selected = {p['topic'].casefold() for p in chat.priorities}
+        for topic in chat.concerns:
+            topic['selected_priority'] = topic['priority'] = topic['topic'].casefold() in selected
+        chat.priority_history.append({'action': 'replace', 'evidence_id': row['id'],
+                                      'previous_topics': previous, 'current_topics': list(selected),
+                                      'revision': chat.revision})
+
+
+def record_exposures(chat, row, turn, sources):
+    for exposure in turn['information_exposures']:
+        linked = [deepcopy(sources[sid]) for sid in exposure['source_ids']]
+        eid = f'x{len(chat.exposures)+1}'
+        chat.exposures.append({
+            'id': eid, 'kind': 'retrieved_source_information' if linked else 'general_model_information',
+            'categories': [exposure['category']], 'text': exposure['text'],
+            'source': linked[0]['source'] if linked else {'status': 'model_general_information_unverified'},
+            'sources': linked, 'source_id': exposure['source_ids'][0] if linked else None,
+            'request_quote': exposure['request_quote'], 'request_evidence_id': row['id'],
+            'request_objective': chat.objective, 'prior_knowledge': False,
+            'newly_supplied_information': True, 'actual_activity': False, 'revision': chat.revision,
+        })
+        row.setdefault('information_exposure_ids', []).append(eid)
+
+
+def run_turn(chat, text, client, indicator_client, score_client, retry_row=None):
+    """One generation ordinarily, one source lookup and one bounded repair at most."""
+    started = time.monotonic()
+    row = retry_row or chat._user(text)
+    if chat.calls >= chat.limits['calls']:
+        chat._assistant('We have reached the processing limit. You can pause or finish this interview.', act='failure')
+        return
+    request = chat._request(text)
+    request['fn']['unconsidered_stages'] = [
+        stage['id'] for stage in chat.fn.model_led_unconsidered_stages(chat.profile, chat.depth, chat.concerns)]
+    try:
+        turn = client.natural_turn(request, chat.corpus)
+    except (AssessmentError, ValueError) as exc:
+        from .privacy import PrivacyError
+        if isinstance(exc, PrivacyError):
+            raise
+        chat.calls += getattr(client, 'last_metrics', {}).get('generation_calls', 0)
+        chat.failed_turn_id = row['id']
+        chat.failures.append({'stage': 'natural_turn', 'code': getattr(exc, 'code', 'schema'), 'revision': chat.revision})
+        chat._assistant('I could not prepare a reply just now. Your message is saved. You can retry or pause.', act='failure')
+        return
+    chat.failed_turn_id = None
+    commit_turn(chat, row, turn, client.knowledge_sources)
+    chat.calls += client.last_metrics.get('generation_calls', 0)
+    # Store metrics before a possible scoring call resets a shared client.
+    chat.metrics.append({'stage': 'natural_turn', 'wall_seconds': time.monotonic()-started,
+                         **deepcopy(client.last_metrics)})
+    # Recompute after committing evidence. A valid interpretation can make a
+    # formerly eligible objective covered or make conclusion admissible.
+    request['fn'] = chat.fn.snapshot(chat.profile, chat.depth, chat.objective, chat.context, chat.concerns,
+                                      model_led_active=True)
+    request['fn']['unconsidered_stages'] = [
+        stage['id'] for stage in chat.fn.model_led_unconsidered_stages(chat.profile, chat.depth, chat.concerns)]
+    error = transition_error(turn, request)
+    if error:
+        chat.routing_events.append({'event': 'natural_transition_rejected', 'reason': error,
+                                    'target': turn['next_goal_id'], 'evidence_preserved': True})
+        try:
+            before = client.last_metrics.get('generation_calls', 0)
+            turn = client.repair_natural_turn(request, turn, error)
+            chat.calls += client.last_metrics.get('generation_calls', 0) - before
+            error = transition_error(turn, request)
+        except (AssessmentError, ValueError):
+            error = 'repair_failed'
+        if error:
+            chat.routing_events.append({'event': 'natural_transition_fallback', 'reason': error})
+            eligible = chat.fn.model_led_next_objectives(chat.profile, chat.depth, chat.concerns, chat.objective)
+            if eligible:
+                chat._ask_fn(eligible[0], act='authored_fallback')
+            elif not request['fn']['unconsidered_stages']:
+                chat._report(indicator_client, score_client)
+            else:
+                chat._assistant('Which part would you like to clarify before we continue?', act='question')
+            return
+    if turn['information_exposures'] and not any((turn['coverage'], turn['topics'], turn['context_facts'])):
+        row['evidence_status'] = 'interaction_only'
+    record_exposures(chat, row, turn, client.knowledge_sources)
+    if turn['action'] == 'conclude':
+        chat._assistant(turn['reply'], act='acknowledgement')
+        chat._report(indicator_client, score_client)
+    elif turn['action'] == 'ask':
+        target = turn['next_goal_id']
+        chat.objective = target
+        if target not in chat.fn.asked:
+            chat.fn.asked.append(target)
+        chat._assistant(turn['reply'], target, 'question')
+    else:
+        chat._assistant(turn['reply'], act='supplied_information' if turn['information_exposures'] else 'acknowledgement')
+    chat.routing_events.append({'event': 'natural_turn_accepted', 'action': turn['action'],
+                                'target': turn['next_goal_id']})

@@ -12,6 +12,7 @@ from iam_sra.inference import MockProvider
 from iam_sra.research_record import participant_view, research_record
 from iam_sra.settings import ROOT
 from fn_fixture import reply
+from natural_fixture import natural_wire
 from indicator_fixtures import bank
 
 FIXTURES = json.loads((ROOT/'eval/fn_golden_paths.json').read_text())['flows']
@@ -25,6 +26,8 @@ def test_four_interviews_through_real_clients_with_mock_generation(flow):
     calls = []
     def fixture(system, payload, schema):
         value = json.loads(payload)
+        if 'eligible_state' in value:
+            value = {**value['conversation'], 'fn': value['eligible_state']}
         if 'anchors' in value:
             calls.append('profile')
             assert len(value['anchors']) == 9
@@ -61,7 +64,7 @@ def test_four_interviews_through_real_clients_with_mock_generation(flow):
                                           action='advance' if target else 'conclude')
         decision['message'] = (FNInterview().current(profile, depth, target)['canonical_question']
                                if target else 'Thank you for sharing your views.')
-        return decision
+        return natural_wire(decision) if 'reply' in schema.get('properties', {}) else decision
 
     provider = MockProvider(fixture)
     chat, scorer, indicator = ChatClient(provider=provider), ChatScoreClient(provider=provider), IndicatorClient(provider=provider)
@@ -98,28 +101,6 @@ def test_four_interviews_through_real_clients_with_mock_generation(flow):
     assert len(record['indicator_assessments']) == 15
     assert not any(row['level'] for row in record['indicator_assessments'])
     assert record['aggregation_eligibility']['eligible'] is False
-
-
-def test_general_response_and_unknown_local_facts_are_separate_exposures():
-    s = ChatSession(bank(), synthetic=True)
-    s.architecture_v2 = True
-    s.profile = 'citizen'
-    s.context['city'] = 'Coimbra'
-    s.objective = 'healthcare_awareness'
-    question = 'What is a geofence?'
-    row = s._user(question, False)
-    result = {'general_information': 'In general, a geofence is a virtual boundary linked to a geographic area.',
-              'interpretation': {'information_request_quote': question}}
-    assert s._respond_to_information_need(question, result, row)
-    assert s.exposures[-1]['source']['status'] == 'model_general_information_unverified'
-    assert s.exposures[-1]['prior_knowledge'] is False
-    question = 'Is the service already operating in Coimbra?'
-    row = s._user(question, False)
-    result = {'general_information': 'In general, it operates already.', 'interpretation': {'information_request_quote': question}}
-    assert s._respond_to_information_need(question, result, row)
-    assert 'do not have verified information' in s.messages[-1]['text']
-    assert s.exposures[-1]['categories'] == ['local_activity']
-    assert s.active_evidence() == []
 
 
 @pytest.mark.presidio_live
