@@ -16,7 +16,7 @@ VERSION = 'fn-natural-turn-1.0.0'
 class Exposure(Strict):
     text: str = Field(min_length=1, max_length=1200)
     category: str = Field(min_length=1, max_length=60)
-    request_quote: str = Field(min_length=1, max_length=1800)
+    request_span: list[int] = Field(min_length=2, max_length=2)
     source_ids: list[str] = Field(max_length=3)
 
 
@@ -35,8 +35,7 @@ class NaturalTurn(Strict):
 def validate_turn(raw, request, sources):
     turn = NaturalTurn.model_validate_json(raw) if isinstance(raw, str) else NaturalTurn.model_validate(raw)
     require_safe_data(turn)
-    if re.search(r'\b(?:indicator-\d+|evidence-\d+|m[1-9]\d{0,5}|(?:CRL|ORL|TRL|SRL)\s*[1-9])\b', turn.reply):
-        raise AssessmentError('Ordinary replies must keep assessment identifiers and scores internal.', code='schema')
+    reply_error = bool(re.search(r'\b(?:indicator-\d+|evidence-\d+|m[1-9]\d{0,5}|(?:CRL|ORL|TRL|SRL)\s*[1-9])\b', turn.reply))
     originals = {row['id']: row['text'] for row in request['original_context']}
     originals[request['current_answer_id']] = request['answer']
     allowed = request['fn']['allowed_objectives']
@@ -58,13 +57,24 @@ def validate_turn(raw, request, sources):
         if item.quote not in request['answer']:
             raise AssessmentError('Scope facts require exact current respondent words.', code='evidence')
     for item in turn.information_exposures:
-        if (item.text not in turn.reply or item.request_quote not in request['answer']
+        start, end = item.request_span
+        if (item.text not in turn.reply or not 0 <= start < end <= len(request['answer'])
+                or not request['answer'][start:end].strip()
                 or any(sid not in sources for sid in item.source_ids)):
             raise AssessmentError('Information exposures must resolve to the reply, request and retrieved sources.', code='evidence')
-    return turn.model_dump()
+    accepted = turn.model_dump()
+    if reply_error:
+        # Valid evidence is independent of invalid participant-facing wording.
+        # Retain neither rejected wording nor its explanation spans in retries.
+        accepted['reply'] = 'Please continue with an appropriate interview reply.'
+        accepted['information_exposures'] = []
+        accepted['_reply_error'] = 'internal_information_in_reply'
+    return accepted
 
 
 def transition_error(turn, request):
+    if turn.get('_reply_error'):
+        return turn['_reply_error']
     fn = request['fn']
     target, action = turn['next_goal_id'], turn['action']
     if action == 'respond':
@@ -127,7 +137,7 @@ def record_exposures(chat, row, turn, sources):
             'categories': [exposure['category']], 'text': exposure['text'],
             'source': linked[0]['source'] if linked else {'status': 'model_general_information_unverified'},
             'sources': linked, 'source_id': exposure['source_ids'][0] if linked else None,
-            'request_quote': exposure['request_quote'], 'request_evidence_id': row['id'],
+            'request_span': exposure['request_span'], 'request_evidence_id': row['id'],
             'request_objective': chat.objective, 'prior_knowledge': False,
             'newly_supplied_information': True, 'actual_activity': False, 'revision': chat.revision,
         })
@@ -165,7 +175,8 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
         chat.context['scope_status'] = 'outside_remit'
         chat.partial = True
         chat.stop_reason = 'outside_organisation_remit'
-        chat._assistant(turn['reply'], act='scope_clarification')
+        chat._assistant(turn['reply'] if not turn.get('_reply_error') else
+                        'Those activities fall outside the responsibilities you described.', act='scope_clarification')
         chat._report(indicator_client, score_client)
         return
     # Recompute after committing evidence. A valid interpretation can make a

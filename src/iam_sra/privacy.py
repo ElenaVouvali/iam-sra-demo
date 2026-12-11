@@ -422,7 +422,7 @@ def require_safe_data(value, *, screening_receipts=None):
             generated_request_evidence_reference = (
                 re.fullmatch(r'm[1-9]\d{0,5}', item) is not None
                 and re.fullmatch(
-                    r'root\.(?:conversation\.(?:routing_events|information_exposures)|user\.supplied_information)\[\d+\]\.request_evidence_id',
+                    r'root\.(?:conversation\.(?:routing_events|information_exposures)|information_exposures|user\.supplied_information)\[\d+\]\.request_evidence_id',
                     path,
                 ) is not None
             )
@@ -434,6 +434,7 @@ def require_safe_data(value, *, screening_receipts=None):
                 and any(re.fullmatch(pattern,path) for pattern in (
                     exposure_base+r'\.messages\[\d+\]\.information_exposure_ids\[\d+\]',
                     exposure_base+r'\.originals\[\d+\]\.information_exposure_ids\[\d+\]',
+                    r'root\.evidence_references\[\d+\]\.information_exposure_ids\[\d+\]',
                     exposure_base+r'\.(?:information_exposures|supplied_information)\[\d+\]\.id',
                     r'root\.turns\[\d+\]\.controller_execution\.postcondition\.exposure_id',
                 )))

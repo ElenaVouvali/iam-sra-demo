@@ -53,7 +53,7 @@ def test_general_answer_requires_no_retrieval_and_keeps_model_wording():
     answer = 'Would a drone use less energy than an electric van?'
     text = 'It depends on payload, route, empty return trips and how both vehicles are powered.'
     provider = MockProvider(lambda *_: response(text, information_exposures=[
-        {'text':text, 'category':'energy_comparison', 'request_quote':answer, 'source_ids':[]}]))
+        {'text':text, 'category':'energy_comparison', 'request_span':[0,len(answer)], 'source_ids':[]}]))
     client = ChatClient(provider=provider)
     s.send(answer, client)
     assert s.messages[-1]['text'] == text
@@ -78,7 +78,7 @@ def test_mixed_concern_and_question_remains_one_message():
                        'quote':'Noise worries me.', 'status':'explored','answer_kind':'substantive'}],
             topics=[{'topic':'Noise','quote':'Noise worries me.','topic_type':'concern'}],
             information_exposures=[{'text':explanation,'category':'accountability',
-                                   'request_quote':'Who handles complaints?','source_ids':[]}])
+                                   'request_span':[answer.index('Who handles complaints?'),len(answer)],'source_ids':[]}])
     s.send(answer, ChatClient(provider=MockProvider(script)))
     assert s.fn.coverage['open_priorities']['status'] == 'explored'
     assert s.concerns[0]['topic'] == 'Noise'
@@ -118,7 +118,7 @@ def test_stateless_tool_continuation_and_source_exposure(name, monkeypatch, tmp_
             assert history[2]['content'][0]['type'] == 'tool_result'
         text = 'The fictional source describes a planned discussion about medical deliveries.'
         content = json.dumps(response(text, information_exposures=[
-            {'text':text,'category':'project_plan','request_quote':'What activities are planned?',
+            {'text':text,'category':'project_plan','request_span':[0,len('What activities are planned?')],
              'source_ids':['fictional-plan']}]))
         return (NS(status='completed', usage=usage, output_text=content, output=[]) if name == 'openai' else
                 NS(stop_reason='end_turn', usage=usage, content=[block(type='text', text=content)]))
@@ -362,9 +362,46 @@ def test_research_profile_evidence_id_is_structural_not_an_answer_exemption(monk
                        'metrics': [{'considered_evidence_ids': ['m17']}]})
     require_safe_data({'fn_coverage': {'stages': [{'goals': [{'evidence_ids': ['m17']}]}]},
                        'evidence_references': [{'id': 'm17'}]})
+    require_safe_data({'information_exposures': [{'request_evidence_id':'m17'}],
+                       'evidence_references': [{'information_exposure_ids':['x17']}]})
     with pytest.raises(PrivacyError):
         require_safe_data({'fn_coverage': {'stages': [{'goals': [{'quote': 'm17'}]}]}})
     with pytest.raises(PrivacyError):
         require_safe_data({'profile_assessment': {'text': 'm17'}})
     with pytest.raises(PrivacyError):
         require_safe_data({'profile_assessment': {'considered_evidence_ids': ['alice@example.com']}})
+
+
+def test_information_request_uses_bounded_screened_original_span():
+    from iam_sra.natural_turn import validate_turn
+    s = session()
+    row = s._user('Noise worries me. Who handles complaints?')
+    request = s._request(row['text'])
+    start = row['text'].index('Who handles complaints?')
+    wire = response('I cannot verify a local complaint body.', information_exposures=[{
+        'text':'I cannot verify a local complaint body.', 'category':'accountability',
+        'request_span':[start,len(row['text'])], 'source_ids':[]}])
+    result = validate_turn(wire, request, {})
+    assert 'request_quote' not in result['information_exposures'][0]
+    wire['information_exposures'][0]['request_span'] = [0,len(row['text'])+1]
+    with pytest.raises(AssessmentError):
+        validate_turn(wire, request, {})
+
+
+def test_invalid_wording_preserves_valid_answer_without_disclosing_a_score():
+    s = session()
+    captured = []
+    def script(_system, payload, _schema):
+        request = json.loads(payload)
+        captured.append(request)
+        if 'rejected_transition' in request:
+            assert 'CRL 5' not in payload
+            return response('Thank you. I have kept that concern in mind.')
+        return response('This would imply CRL 5.', coverage=[{
+            'goal':'open_priorities', 'evidence_id':request['current_answer_id'],
+            'quote':'Noise matters to me.', 'status':'explored','answer_kind':'substantive'}])
+    s.send('Noise matters to me.', ChatClient(provider=MockProvider(script)))
+    assert s.fn.coverage['open_priorities']['status'] == 'explored'
+    assert len(captured) == 2
+    assert s.messages[-1]['text'] == 'Thank you. I have kept that concern in mind.'
+    assert not any('CRL 5' in m['text'] for m in s.messages)

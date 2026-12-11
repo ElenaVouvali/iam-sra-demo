@@ -11,7 +11,6 @@ from .conversation_client import ConversationClient
 from .llm_client import STAGE_LIMITS
 from .privacy import PrivacyError, require_safe_data
 from .chat_policy import POLICY
-from .settings import ROOT
 
 STAGE_LIMITS['chat_turn'] = 1100
 

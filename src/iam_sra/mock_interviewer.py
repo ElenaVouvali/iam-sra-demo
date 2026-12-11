@@ -24,7 +24,7 @@ def demo_response(_system, payload, _schema):
             return {'reply': text, 'action': 'respond', 'next_goal_id': None, 'coverage': [],
                     'topics': [], 'priorities': None, 'context_facts': [],
                     'information_exposures': [{'text':text, 'category':'drone_definition',
-                                               'request_quote':user['answer'], 'source_ids':[]}]}
+                                               'request_span':[0,len(user['answer'])], 'source_ids':[]}]}
         fn = user['fn']
         target = next((r['goal_id'] for r in fn['eligible_next_objectives']
                        if r['goal_id'] != fn['evidence_goal']), None)
