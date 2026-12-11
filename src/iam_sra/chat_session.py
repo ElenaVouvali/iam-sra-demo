@@ -5,13 +5,16 @@ Navigation uses bounded context; reporting never claims to have read omitted tex
 """
 from copy import deepcopy
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 import os
 import logging
 import re
 import time
 import httpx
+from uuid import uuid4
 from .assessment import AssessmentError
-from .privacy import require_safe_data
+from .privacy import VERSION as PRIVACY_VERSION, require_safe_data
 from .settings import config
 from .chat_policy import (POLICY, SCHEMA, INTRODUCTION, PERSPECTIVE, ACKNOWLEDGEMENTS,
                          CITIZEN_DURATION, EASA_BASICS, EDUCATIONAL_OPTIONS, letter_options, citizen_depth_choice, educational_choice,
@@ -149,7 +152,14 @@ def explicit_capacity_choice(profile, quote):
 
 
 class ChatSession:
-    def __init__(self, bank, depth='short', synthetic=False, assisted=False, corpus=None):
+    is_fn_chat_session = True
+
+    def __init__(self, bank, depth='short', synthetic=False, assisted=False, corpus=None, session_id=None):
+        # FN chat is a session in its own right; API ownership and source provenance
+        # live here instead of on a legacy ConversationSession wrapper.
+        self.privacy_contract = PRIVACY_VERSION
+        self.session_id = session_id or str(uuid4())
+        self.edit_epoch = 0
         self.source_scales, self.source_register = load_rubrics()
         self.bank = deepcopy(bank)
         self.model_provenance = deepcopy(config('model'))
@@ -166,6 +176,7 @@ class ChatSession:
         self.synthetic = synthetic
         self.assisted = assisted
         self.corpus = deepcopy(corpus)
+        self.corpus_sha256 = sha256(json.dumps(self.corpus, sort_keys=True, ensure_ascii=False).encode()).hexdigest() if self.corpus is not None else ''
         self.withdrawn = False
         self.profile = None
         self.context = {'city': None, 'city_status': 'not_established', 'organisation_or_unit': '', 'responsibilities': '',
@@ -219,6 +230,23 @@ class ChatSession:
         self.started = time.monotonic()
         self._assistant(INTRODUCTION,act='introduction')
         self._assistant(PERSPECTIVE,'perspective')
+
+    @property
+    def state(self):
+        return self.stage
+
+    @property
+    def current_question(self):
+        message = next((row for row in reversed(self.messages) if row.get('role') == 'assistant'), None)
+        return {'id': message['id']} if message else None
+
+    @property
+    def pending(self):
+        return {'id': self.failed_turn_id} if self.failed_turn_id else None
+
+    @property
+    def information_exposures(self):
+        return self.exposures
 
     def _rubric(self):
         value = rubric(self.bank, self.profile, self.depth)

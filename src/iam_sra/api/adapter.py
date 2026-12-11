@@ -12,6 +12,7 @@ from .errors import APIError
 from .schemas import API_VERSION, SessionView
 from ..assessment import AssessmentError
 from ..conversation_session import ConversationSession
+from .session_kind import chat_session
 from ..privacy import NOTICE, PrivacyError, detector, require_clean, require_safe_data, screened_export
 from ..settings import config, ROOT
 
@@ -129,17 +130,40 @@ class ControllerAdapter:
         except (ValueError, OSError, KeyError):
             raise APIError('source_unavailable', 503) from None
 
+    def create_chat(self, depth='short', assisted=False, session_id=None):
+        """Create the FN chatbot directly, without constructing legacy assessment state."""
+        self.readiness()
+        try:
+            from ..chat_session import ChatSession
+            from ..readiness_bank import load_bank
+            if self.fixture:
+                # Fixtures may provide a synthetic bank/corpus through the old
+                # session factory; production chat never constructs that engine.
+                fixture_engine = self.engine_factory()
+                bank_owner = getattr(fixture_engine, 'indicators', None)
+                bank = bank_owner.bank if bank_owner is not None else load_bank()
+                corpus = getattr(fixture_engine, 'collection', self._collection)
+            else:
+                bank, corpus = load_bank(), self._collection
+            return ChatSession(bank, depth, self.fixture or os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') == '1',
+                               assisted, corpus, session_id=session_id)
+        except PrivacyError as exc:
+            raise APIError(exc.code, 503) from None
+        except (ValueError, OSError, KeyError, AssessmentError):
+            raise APIError('source_unavailable', 503) from None
+
     def onboarding(self):
         baseline = config('baseline')
         return {name: deepcopy(baseline[name]) for name in ('perspectives', 'stakeholders', 'cities', 'familiarity')}
 
     def allowed(self, engine):
-        if getattr(engine, 'chat', None):
-            result=['reset'] + (['chat_message'] if engine.chat.stage != 'ended' else [])
-            if engine.chat.messages:
+        chat = chat_session(engine)
+        if chat is not None:
+            result=['reset'] + (['chat_message'] if chat.stage != 'ended' else [])
+            if chat.messages:
                 result.append('chat_question_feedback')
-            if (engine.chat.stage == 'ended' and engine.chat.participant_review
-                    and engine.chat.reviewer_feedback is None):
+            if (chat.stage == 'ended' and chat.participant_review
+                    and chat.reviewer_feedback is None):
                 result += ['chat_feedback']
             return result
         result = ['reset']
@@ -254,7 +278,7 @@ class ControllerAdapter:
 
     def validate_action(self, engine, action, data):
         if action == 'chat_question_feedback':
-            chat=getattr(engine,'chat',None)
+            chat=chat_session(engine)
             question_id=f"m{data['question_number']}"
             message=next((m for m in (chat.messages if chat else []) if m.get('id')==question_id),None)
             if (not message or message.get('role')!='assistant' or '?' not in message.get('text','')
@@ -299,7 +323,7 @@ class ControllerAdapter:
                 raise APIError('invalid_action', 409)
 
     def clients(self, engine, deadline):
-        if getattr(engine, 'chat', None) and not self.clients_factory:
+        if chat_session(engine) is not None and not self.clients_factory:
             from ..chat_client import ChatClient
             from ..indicator_client import IndicatorClient
             from ..chat_score import ChatScoreClient
@@ -326,16 +350,17 @@ class ControllerAdapter:
             self.readiness()
             if engine.corpus_sha256 != sha256(json.dumps(self._collection, sort_keys=True, ensure_ascii=False).encode()).hexdigest():
                 raise APIError('source_unavailable', 503)
+        chat = chat_session(engine)
         if action == 'chat_feedback':
-            if not getattr(engine,'chat',None) or engine.chat.stage!='ended' or not engine.chat.participant_review:
+            if chat is None or chat.stage!='ended' or not chat.participant_review:
                 raise APIError('invalid_action',409)
-            try: engine.chat.record_reviewer_feedback(data.get('text',''))
+            try: chat.record_reviewer_feedback(data.get('text',''))
             except ValueError: raise APIError('invalid_action',409) from None
             return None
         if action == 'chat_question_feedback':
-            if not getattr(engine,'chat',None):
+            if chat is None:
                 raise APIError('invalid_action',409)
-            try: engine.chat.record_question_feedback(data['question_number'],data['text'])
+            try: chat.record_question_feedback(data['question_number'],data['text'])
             except ValueError: raise APIError('invalid_action',409) from None
             return None
         clients = self.clients(engine, deadline)
@@ -345,14 +370,14 @@ class ControllerAdapter:
                 from ..chat_session import direct_intent
                 if direct_intent(data['text'])=='example':
                     from ..conversation_corpus import retrieve_scenarios
-                    city=(engine.chat.context['city'] or '').lower()
+                    city=(chat.context['city'] or '').lower()
                     locality=next((c for c in ('madrid','milan','coimbra') if c in city),'other')
-                    context={'perspective':'organisation' if engine.chat.profile=='organisational' else 'personal',
+                    context={'perspective':'organisation' if chat.profile=='organisational' else 'personal',
                              'stakeholder_category':'withheld','language':'en','city':locality}
-                    cards=retrieve_scenarios(engine.collection,context)
-                    engine.chat.show_case(data['text'],cards[0] if cards else None)
+                    cards=retrieve_scenarios(chat.corpus,context)
+                    chat.show_case(data['text'],cards[0] if cards else None)
                 else:
-                    engine.chat.send(data['text'], clients.get('chat'), clients.get('indicator'), clients.get('chat_score'))
+                    chat.send(data['text'], clients.get('chat'), clients.get('indicator'), clients.get('chat_score'))
             elif action == 'set_context':
                 engine.set_context(**data)
             elif action == 'answer':
@@ -402,9 +427,10 @@ class ControllerAdapter:
                             setattr(client, key, None if key == '_accepted_wire' else {} if 'cache' in key or key == 'last_settings' else [])
 
     def present(self, engine, session_id, version):
-        if getattr(engine, 'chat', None):
+        chat = chat_session(engine)
+        if chat is not None:
             return screened_export({'id': session_id, 'version': version, 'state': 'chat',
-                'allowed_actions': self.allowed(engine), 'chat': engine.chat.view()}, engine)
+                'allowed_actions': self.allowed(engine), 'chat': chat.view()}, engine)
         pending = engine.pending
         q = question(engine.current_question)
         if q and q.get('format') == 'selection':
@@ -434,9 +460,10 @@ class ControllerAdapter:
         return screened_export(value, engine)
 
     def export(self, engine):
-        if getattr(engine, 'chat', None):
+        chat = chat_session(engine)
+        if chat is not None:
             return screened_export({'export_profile': 'browser_evidence', 'api_version': API_VERSION,
-                'session_id': engine.session_id, 'conversation': engine.chat.export()}, engine)
+                'session_id': engine.session_id, 'conversation': chat.export()}, engine)
         # Screen the engine's authoritative export first, then project its assessment
         # evidence. No operational diagnostics, paths or prompts enter the download.
         raw = engine.export()

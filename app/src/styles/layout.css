@@ -90,8 +90,6 @@
 .sra-notice { color: var(--c-slate); font-size: var(--fs-small); }
 .sra-validation { color: var(--c-danger); font-size: var(--fs-small); }
 .sra-processing { padding: var(--sp3); background: var(--c-a50); border-radius: var(--r-sm); }
-.sra-assessment :is(h2,h3):focus { outline: var(--ring) solid var(--ring-coral); outline-offset: var(--sp); }
-.sra-assessment dialog { max-width: min(34rem, calc(100% - var(--sp8))); }
 .iq .tool-card > .sra-body { gap: var(--sp4); }
 .sra-body > [aria-live] > .alert { margin-block-end: var(--sp4); }
 @container iq (max-width: 30rem) {

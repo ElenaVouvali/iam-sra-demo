@@ -659,7 +659,7 @@ def test_confirmed_safe_privacy_preview_keeps_chat_session_and_original_meaning(
     assert b.view['preview'] and 'demo@example.com' not in json.dumps(b.view)
     assert b.view['chat']['messages'][-1]['text']==before
     b.act('confirm_cleaned',{'preview_id':b.view['preview']['id']})
-    saved=manager.records[b.view['id']].engine.chat.active_evidence()[-1]['text']
+    saved=manager.records[b.view['id']].engine.active_evidence()[-1]['text']
     assert saved=='I do not know what a drone is; email [private detail removed].'
     assert b.view['state']=='chat' and b.view['preview'] is None
     assert 'demo@example.com' not in json.dumps(b.view)

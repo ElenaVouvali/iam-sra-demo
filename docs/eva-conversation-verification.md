@@ -1,5 +1,7 @@
 # Conversational redesign delivery and verification
 
+Date: 4 November 2026. This is a historical delivery record; the legacy participant UI listed below was later retired in the isolated `refactor/fn-chat-session-isolation` branch.
+
 Date: 4 November 2026. Starting checkout: clean
 `feature/indicator-assisted-self-assessment` at
 `80ccba023cc088bab9d274453d64c6c94976dab3`. Final HEAD is unchanged; implementation,

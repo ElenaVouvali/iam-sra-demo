@@ -6,7 +6,9 @@ import { pageFor } from '@/toolPages'
 const routes = [
   { path: '/chat', alias: '/iam-sra-fn-review', name: 'chat', component: () => import('@/components/ChatConversation.vue'), meta: { title: "Let's talk about drones", chat: true } },
   { path: '/tools/sra-assessment/app', redirect: '/chat' },
-  { path: '/legacy', component: () => import('@/components/LegacyAssessment.vue'), meta: { title: 'Legacy indicator prototype' } },
+  // Old bookmarks now enter the supported conversational tool. The legacy
+  // assessment UI is retired; its shared API capabilities remain available.
+  { path: '/legacy', redirect: '/chat' },
   { path: '/privacy', component: () => import('@/pages/Privacy.vue'), meta: { title: 'Privacy' } },
   { path: '/', name: 'home', component: () => import('@/pages/Home.vue'), meta: { title: null } },
   { path: '/tools/:id', name: 'tool', component: () => import('@/pages/ToolDetail.vue'),

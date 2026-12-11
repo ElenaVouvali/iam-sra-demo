@@ -414,10 +414,35 @@ def test_information_projection_preserves_citations():
     assert data['content']['excerpts'][0]['source'] == {'document_title': 'Synthetic reference', 'location': 'section 1'}
 
 
+def test_chat_factory_does_not_construct_legacy_conversation_session(monkeypatch):
+    from iam_sra.api.adapter import ControllerAdapter
+
+    created = {}
+    class DirectChat:
+        is_fn_chat_session = True
+        def __init__(self, bank, depth, synthetic, assisted, corpus, session_id=None):
+            created.update(bank=bank, depth=depth, synthetic=synthetic, assisted=assisted,
+                           corpus=corpus, session_id=session_id)
+
+    adapter = ControllerAdapter(readiness=lambda: {'privacy': 'ready', 'corpus': 'ready'})
+    monkeypatch.setattr('iam_sra.api.adapter.ConversationSession',
+                        lambda **kwargs: pytest.fail('legacy ConversationSession constructed'))
+    adapter._collection = synthetic_collection()
+    monkeypatch.setattr('iam_sra.readiness_bank.load_bank', lambda: {'fixture_bank': True})
+    monkeypatch.setattr('iam_sra.chat_session.ChatSession', DirectChat)
+
+    engine = adapter.create_chat('extended', True, 'session-fixture')
+    assert engine is not None
+    assert created == {'bank': {'fixture_bank': True}, 'depth': 'extended', 'synthetic': False,
+                       'assisted': True, 'corpus': adapter._collection, 'session_id': 'session-fixture'}
+
+
 def test_chat_feedback_action_is_screened_separate_and_only_available_after_review(make_api):
     app,manager=make_api();browser=Browser(app);browser.new({'mode':'chat'})
     record=manager.records[browser.view['id']]
-    chat=record.engine.chat
+    chat=record.engine
+    from iam_sra.chat_session import ChatSession
+    assert isinstance(chat, ChatSession) and not isinstance(chat, ConversationSession)
     assert 'chat_feedback' not in browser.view['allowed_actions']
     chat.stage='ended';chat.participant_review={'status':'agreed','choice':'A'}
     record.view=manager.adapter.present(record.engine,record.id,record.version)
@@ -432,7 +457,9 @@ def test_chat_feedback_action_is_screened_separate_and_only_available_after_revi
 def test_per_question_reviewer_feedback_is_private_to_assessment_and_exported(make_api):
     app,manager=make_api();browser=Browser(app);browser.new({'mode':'chat'})
     record=manager.records[browser.view['id']]
-    chat=record.engine.chat
+    chat=record.engine
+    from iam_sra.chat_session import ChatSession
+    assert isinstance(chat, ChatSession) and not isinstance(chat, ConversationSession)
     question=next(m for m in chat.messages if m['role']=='assistant' and '?' in m['text'])
     question_number=int(question['id'][1:])
     before=chat.active_evidence()

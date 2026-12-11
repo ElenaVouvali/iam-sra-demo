@@ -20,6 +20,7 @@ import threading
 import time
 from uuid import uuid4
 from .adapter import ControllerAdapter
+from .session_kind import chat_session
 from .errors import APIError
 from .schemas import ActionRequest, JobView
 from ..assessment import AssessmentError
@@ -170,16 +171,11 @@ class AssessmentService:
         return record
 
     def create(self, owner, mode='legacy', depth='short', assisted=False):
-        # Readiness and privacy work take place outside the store lock.
-        engine = self.adapter.create()
-        if mode == 'chat':
-            from ..chat_session import ChatSession
-            from ..readiness_bank import load_bank
-            bank = engine.indicators.bank if getattr(engine, 'indicators', None) else load_bank()
-            try: engine.chat = ChatSession(bank, depth, self.adapter.fixture or os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL')=='1', assisted,
-                                          getattr(engine, 'collection', None))
-            except (ValueError, OSError): raise APIError('source_unavailable',503) from None
+        # Readiness and privacy work take place outside the store lock. Chat uses
+        # its own controller and never constructs a legacy composite session.
         sid = str(uuid4())
+        engine = (self.adapter.create_chat(depth, assisted, sid) if mode == 'chat'
+                  else self.adapter.create())
         view = self.adapter.present(engine, sid, 0)
         with self.lock:
             self._prune()
@@ -193,7 +189,7 @@ class AssessmentService:
     def owned_sessions(self, owner):
         with self.lock:
             self._prune()
-            return [{'id': record.id, 'version': record.version, 'state': record.view['state'], 'mode': 'chat' if getattr(record.engine, 'chat', None) else 'legacy'}
+            return [{'id': record.id, 'version': record.version, 'state': record.view['state'], 'mode': 'chat' if chat_session(record.engine) is not None else 'legacy'}
                     for record in self.records.values() if record.owner == owner]
 
     def developer_trace(self, sid):
@@ -201,16 +197,17 @@ class AssessmentService:
         with self.lock:
             self._prune()
             record = self.records.get(sid)
-            if not record or not getattr(record.engine, 'chat', None):
+            chat = chat_session(record.engine) if record else None
+            if chat is None:
                 raise APIError('not_found', 404)
             if record.busy:
                 raise APIError('session_busy', 409)
             from ..privacy import screened_export
             return screened_export({'session_id': sid,
                 'trace_schema': 'iam-sra-chat-decision-trace-1.0.0',
-                'turns': deepcopy(record.engine.chat.decision_traces),
-                'concern_projection':deepcopy(record.engine.chat.concern_projection),
-                'assessment': deepcopy(next((row['assessment'] for row in reversed(record.engine.chat.decision_traces)
+                'turns': deepcopy(chat.decision_traces),
+                'concern_projection':deepcopy(chat.concern_projection),
+                'assessment': deepcopy(next((row['assessment'] for row in reversed(chat.decision_traces)
                     if row.get('assessment') is not None), None))})
 
     def _view(self, record):
@@ -234,6 +231,11 @@ class AssessmentService:
     @staticmethod
     def _binding(record):
         engine = record.engine
+        chat = chat_session(engine)
+        if chat is not None:
+            return (record.generation, record.version, chat.stage,
+                    (chat.current_question or {}).get('id'),
+                    (chat.pending or {}).get('id'), len(chat.exposures))
         return (record.generation, record.version, engine.state,
                 (engine.current_question or {}).get('id'),
                 (engine.pending or {}).get('id'), len(engine.information_exposures))
@@ -269,7 +271,7 @@ class AssessmentService:
                 record.preview = None
                 record.version += 1
                 submission_version = record.version
-            chat=getattr(record.engine,'chat',None)
+            chat=chat_session(record.engine)
             city_answer=bool(chat and chat.objective=='area')
         cleaned, changed = self.adapter.prepare(action, data, city_answer=city_answer)
         fingerprint = self._fingerprint(action, cleaned)
@@ -301,7 +303,7 @@ class AssessmentService:
                 action, cleaned = preview['action'], deepcopy(preview['data'])
                 # Re-screen the cleaned operation rather than treating a token
                 # as a privacy bypass. Confirmation cannot replace its payload.
-                cleaned, changed_again = self.adapter.prepare(action, cleaned, city_answer=bool(getattr(record.engine,'chat',None) and record.engine.chat.objective=='area'))
+                cleaned, changed_again = self.adapter.prepare(action, cleaned, city_answer=bool(chat_session(record.engine) and chat_session(record.engine).objective=='area'))
                 if changed_again:
                     raise APIError('privacy', 422)
             elif action == 'discard_preview':
@@ -322,11 +324,9 @@ class AssessmentService:
                 pass
             else:
                 return self._enqueue(record, action, cleaned, key, fingerprint)
-        engine = self.adapter.create()
-        if getattr(record.engine, 'chat', None):
-            from ..chat_session import ChatSession
-            old = record.engine.chat
-            engine.chat = ChatSession(old.bank, old.depth, old.synthetic, old.assisted, old.corpus)
+        old_chat = chat_session(record.engine)
+        engine = (self.adapter.create_chat(old_chat.depth, old_chat.assisted, sid)
+                  if old_chat is not None else self.adapter.create())
         new_view = self.adapter.present(engine, sid, 0)
         with self.lock:
             record = self._record(sid, owner)
@@ -439,7 +439,8 @@ class AssessmentService:
                         if job.action in {'answer', 'correct_interpretation', 'ask_information', 'indicator_answer', 'indicator_correct', 'indicator_add_information', 'chat_message'}:
                             record.retry = {'action': job.action, 'data': data}
                     else:
-                        if getattr(getattr(candidate, 'chat', None), 'withdrawn', False):
+                        active_chat = chat_session(candidate)
+                        if active_chat is not None and active_chat.withdrawn:
                             record.receipts.clear()
                         record.engine, record.view = candidate, view
                         record.view['returned_text'] = returned
@@ -473,7 +474,7 @@ class AssessmentService:
             record = self._record(sid, owner)
             if record.busy:
                 raise APIError('session_busy', 409)
-            if record.engine.state != 'final' and not getattr(record.engine, 'chat', None):
+            if chat_session(record.engine) is None and record.engine.state != 'final':
                 raise APIError('invalid_action', 409)
             candidate, generation, version = deepcopy(record.engine), record.generation, record.version
         try:

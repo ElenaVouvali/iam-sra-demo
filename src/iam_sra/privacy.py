@@ -93,7 +93,7 @@ def screened_text_receipt(text):
 
 def register_screened_text(session, text):
     """Store a successful exact-text receipt on one in-memory chat session."""
-    chat=getattr(session,'chat',None)
+    chat=session if getattr(session,'is_fn_chat_session',False) else getattr(session,'chat',None)
     receipts=getattr(chat,'_screening_receipts',None)
     if isinstance(text,str) and isinstance(receipts,set) and len(receipts)<4096:
         receipts.add(screened_text_receipt(text))
@@ -513,7 +513,7 @@ def screened_export(value, session=None):
     receipts=None
     if session is not None:
         check_contract(session)
-        chat=getattr(session,'chat',None)
+        chat=session if getattr(session,'is_fn_chat_session',False) else getattr(session,'chat',None)
         receipts=getattr(chat,'_screening_receipts',None)
     require_safe_data(value,screening_receipts=receipts)
     return value

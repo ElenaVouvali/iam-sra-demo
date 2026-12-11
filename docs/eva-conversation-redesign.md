@@ -50,7 +50,7 @@ blanket past-participation gate is added.
 
 | FN direction | Implementation / checks |
 |---|---|
-| Warm free-text chat, fewer controls | `/chat`, one labelled multiline composer and Send. No indicator forms, counters, skip/unsure buttons or routine interpretation gates. Existing tool URL redirects to chat; `/legacy` preserves the old journey |
+| Warm free-text chat, fewer controls | `/chat`, one labelled multiline composer and Send. No indicator forms, counters, skip/unsure buttons or routine interpretation gates. Existing tool URL redirects to chat; the retired `/legacy` UI redirects to chat while shared legacy API capabilities remain available |
 | Gentle context and familiarity | Explicit answering capacity, optional broad area, profile scope, familiarity and healthcare awareness. Profession never chooses capacity. Organisation/technical objectives are distinct |
 | Selective depth, no examination | The opening establishes perspective, optional city, then citizen familiarity, organisation type or technical role. Qwen can then follow any respondent-raised concern; source-located objectives are soft interviewer guidance, not an eligible-question shortlist or compulsory traversal. Short/extended limits are engineering limits, not time guarantees |
 | Corrections/uncertainty/withdrawal | Original screened words are respondent-provided evidence, interpretations remain unreviewed. Targeted corrections preserve supersession; results are archived/invalidated. Natural commands handle pause, skip, back, finish and withdrawal; negated/quoted stop is not a command |
