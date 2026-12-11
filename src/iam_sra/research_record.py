@@ -1,0 +1,144 @@
+"""Versioned research representation. Never use as a browser response."""
+from copy import deepcopy
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from .fn_indicator_report import indicator_rows
+from .privacy import screened_export
+from .schemas import Strict
+
+SCHEMA_VERSION = 'iam-sraa-research-1.0.0'
+SCORING_POLICY = 'iam-sraa-scoring-1.0.0'
+
+
+class EvidenceReference(Strict):
+    id: str
+    text: str
+    objective_id: str | None
+    active: bool
+    revision: int
+    evidence_status: str
+    information_exposure_ids: list[str]
+
+
+class IndicatorRecord(Strict):
+    indicator_id: str
+    profile: str | None
+    status: Literal['not_explored', 'not_applicable', 'insufficient_evidence', 'unavailable',
+                    'provisional_model_assessment', 'reviewed_accepted', 'invalidated']
+    applicability: Literal['applicable', 'not_applicable', 'undetermined']
+    level: int | None = Field(ge=1, le=9)
+    statement_id: str | None
+    citations: list[dict[str, str]]
+    bank_version: str
+    source: dict
+    policy_version: str
+    evidence_revision: int
+    aggregation_eligible: bool
+    reason: str | None = None
+    statement_source: dict | None = None
+    comparison: dict | None = None
+
+    @model_validator(mode='after')
+    def valid_level(self):
+        assessed = self.status in {'provisional_model_assessment', 'reviewed_accepted'}
+        if assessed != (self.level is not None and self.statement_id is not None):
+            raise ValueError('Only assessed indicators carry registered levels.')
+        if not assessed and (self.level is not None or self.statement_id is not None):
+            raise ValueError('Unassessed indicators do not carry a score.')
+        if assessed and (not self.citations or not self.statement_source or self.applicability != 'applicable'):
+            raise ValueError('Each assessed indicator needs source provenance and applicable evidence.')
+        if self.aggregation_eligible and self.status != 'reviewed_accepted':
+            raise ValueError('Aggregation requires an independently reviewed assessment.')
+        return self
+
+
+class ResearchRecord(Strict):
+    schema_version: Literal[SCHEMA_VERSION]
+    session_id: str
+    classification: Literal['synthetic', 'unlabelled_not_verified']
+    profile: str | None
+    profile_assessment: dict | None
+    indicator_assessments: list[IndicatorRecord] = Field(min_length=15, max_length=15)
+    fn_coverage: dict
+    evidence_references: list[EvidenceReference]
+    information_exposures: list[dict]
+    participant_review: dict | None
+    assessment_scope: dict
+    model_provenance: dict
+    scoring_policy_version: Literal[SCORING_POLICY]
+    source_versions: dict
+    assessment_revision: int
+    aggregation_eligibility: dict
+    assessment_history: list[dict]
+    conversation: list[dict]
+    reviewer_feedback: dict | None
+    question_feedback: dict
+    metrics: list[dict]
+
+    @model_validator(mode='after')
+    def valid_references(self):
+        if len({r.indicator_id for r in self.indicator_assessments}) != 15:
+            raise ValueError('Indicator IDs must be unique.')
+        if len({r.id for r in self.evidence_references}) != len(self.evidence_references):
+            raise ValueError('Evidence IDs must be unique.')
+        active = {r.id: r.text for r in self.evidence_references if r.active}
+        citations = [c for row in self.indicator_assessments for c in row.citations]
+        if self.profile_assessment and self.profile_assessment.get('status') == 'suggested':
+            citations.extend(self.profile_assessment.get('citations', []))
+        if any(not c.get('quote') or c['quote'] not in active.get(c.get('evidence_id'), '') for c in citations):
+            raise ValueError('Current assessment citations must resolve to active original words.')
+        return self
+
+
+def research_record(chat):
+    if chat.withdrawn or not chat.architecture_v2:
+        raise ValueError('No architecture-v2 research record is available.')
+    result = chat.export()
+    record = ResearchRecord(
+        schema_version=SCHEMA_VERSION, session_id=chat.session_id, classification=result['classification'],
+        profile=chat.profile, profile_assessment=result['suggestion'], indicator_assessments=indicator_rows(chat),
+        fn_coverage=result['fn_interview'], evidence_references=[
+            {key: row[key] for key in EvidenceReference.model_fields} for row in chat.messages
+            if row['role'] == 'respondent' and row['evidence_status'] == 'respondent_provided'],
+        information_exposures=result['information_exposures'], participant_review=result['participant_review'],
+        assessment_scope={**result['context'], 'use_case': 'healthcare_drone_logistics'},
+        model_provenance={**result['model_provenance'], 'inference_configuration': result['inference_configuration']},
+        scoring_policy_version=SCORING_POLICY, source_versions=result['source_versions'], assessment_revision=chat.revision,
+        aggregation_eligibility={'eligible': False, 'reason': 'requires_independent_review_and_approved_policy'},
+        assessment_history=result['initial_results'], conversation=result['messages'],
+        reviewer_feedback=result['reviewer_feedback'], question_feedback=result['question_feedback'],
+        metrics=result['observable_metrics'])
+    return screened_export(record.model_dump(), chat)
+
+
+def participant_view(chat):
+    value = chat.view()
+    def public_scale(scale):
+        return {'anchors': [{key: row[key] for key in ('level', 'label', 'description')}
+                            for row in scale['anchors']]}
+    for message in value['messages']:
+        if 'scale' in message:
+            message['scale'] = public_scale(message['scale'])
+    if value['scale']:
+        value['scale'] = public_scale(value['scale'])
+    for name in ('suggestion', 'initial_suggestion'):
+        item = value[name]
+        value[name] = {key: item[key] for key in ('status', 'level', 'explanation', 'boundary') if key in item} if item else None
+    value['summary'] = [{'quote': row['quote']} for row in value['summary'] if 'quote' in row]
+    value['answer_processing'].pop('evidence_id', None)
+    for key in ('depth_selection', 'depth_history'):
+        value.pop(key, None)
+    if value['participant_review']:
+        value['participant_review'] = {key: value['participant_review'][key]
+                                        for key in ('text', 'status', 'preferred_level', 'reason_text')
+                                        if key in value['participant_review']}
+    value['conversation_ui'] = 'free_text'
+    return value
+
+
+def participant_export(chat):
+    return screened_export({'export_profile': 'participant_conversation', 'session_id': chat.session_id,
+                            'classification': 'synthetic' if chat.synthetic else 'unlabelled_not_verified',
+                            'conversation': participant_view(chat)}, chat)

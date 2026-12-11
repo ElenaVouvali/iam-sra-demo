@@ -77,6 +77,7 @@ class Reply(Strict):
     message: str = Field(min_length=1, max_length=700)
     proposed_action: Literal['ask_question', 'provide_information', 'record_concern',
                              'offer_comparison', 'propose_conclusion'] = 'ask_question'
+    general_information: str = Field(default='', max_length=400)
     act: Literal['continue', 'uncertain', 'skip', 'clarify', 'explanation_offer',
                  'correction', 'scope_change', 'finish'] = 'continue'
     # Optional annotations decode permissively, then are admitted individually
@@ -397,6 +398,9 @@ def validate_reply(raw, request):
                     if proposed.get('topic_intent') or intent_quote:optional_warnings.append('interpretation.topic_intent')
                     proposed['topic_intent']=None;proposed['topic_intent_quote']=''
                 decoded['interpretation']=proposed
+            info = decoded.get('general_information', '')
+            if (not request['fn'].get('natural_v2') or not isinstance(info, str) or len(info) > 400):
+                decoded.pop('general_information', None)
             summary=decoded.get('decision_summary')
             if isinstance(summary,str):decoded['justification']=summary[:240]
             if 'message' in decoded and (not isinstance(decoded['message'],str) or not 1<=len(decoded['message'])<=700):
@@ -527,7 +531,7 @@ def validate_reply(raw, request):
     # The full transport response was screened before reaching here. Recheck
     # only participant-visible text at this public validation boundary.
     try:
-        require_safe_data({'message': value.message, 'variants': value.variants,
+        require_safe_data({'message': value.message, 'general_information': value.general_information, 'variants': value.variants,
                            'topic': value.topic, 'respondent_intent': value.respondent_intent,
                            'question_goal': value.question_goal, 'justification': value.justification,
                            'considered_alternatives': value.considered_alternatives,
@@ -846,6 +850,8 @@ class ChatClient(ConversationClient):
                         info_schema.get('properties',{}).pop('information_request_quote',None)
                         if natural:
                             schema['properties'].pop('decision_summary', None)
+                            schema['properties']['general_information'] = {'type': 'string', 'maxLength': 400}
+                            schema['required'].append('general_information')
                             for key in ('question_purpose', 'boundary_goals'):
                                 info_schema['properties'].pop(key, None)
                     if interpret_answer:

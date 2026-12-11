@@ -632,7 +632,8 @@ class ChatSession:
         self._assistant(text,node['id'],'question')
         self.messages[-1]['source']={**deepcopy(self._rubric()['source']),
             'locator':node['source_locator'],'specification_version':self.fn.version,
-            'wording':'Qwen proposed; FN harness validated'}
+            'wording': ('Model wording checked by the controller' if self.architecture_v2 else
+                       'Qwen proposed; FN harness validated')}
         stage=self.fn.stage_for(self.profile,self.depth,node['id'])
         self.routing_events.append({'event':'model_led_question_accepted','objective_id':node['id'],
             'stage_id':stage['id'],'purpose':purpose[:180]})
@@ -946,6 +947,15 @@ class ChatSession:
         request = classify_information_request(
             text, interpretation, current_goal, retrieved=bool(retrieved), exposures=self.exposures)
         categories = request['categories']
+        if self.architecture_v2:
+            from .fn_information import v2_information_plan
+            special = v2_information_plan(text, result, self.context.get('city'), self.corpus)
+            if special is not None:
+                special_category, retrieved = special
+                categories = [special_category]
+                request = classify_information_request(text, interpretation, current_goal, exposures=self.exposures)
+                request['duplicate'] = any(e.get('request_quote') == request['request_quote'][:500]
+                                           and special_category in e.get('categories', []) for e in self.exposures)
         if not categories:
             return False
         if request['duplicate']:
@@ -961,6 +971,9 @@ class ChatSession:
         plans = select_information_responses(
             categories, retrieved, self.exposures, current_goal, current_question,
             self.context.get('city') or '', request_text=request['request_quote'])
+        if self.architecture_v2 and special is not None and special_category == 'general_model_information':
+            plans = [{'category': special_category, 'text': result['general_information'],
+                      'source_passage_used': False, 'repeated_category': False}]
         if not plans:
             return False
 
@@ -975,6 +988,10 @@ class ChatSession:
                 source_meta['locator'] = source_meta.get('locator', 'registered retrieved passage')
                 source_meta['status'] = source_meta.get('status', 'registered_retrieval')
                 exposure_kind = 'retrieved_source_information'
+            elif category == 'general_model_information':
+                source_meta = {'status': 'model_general_information_unverified',
+                               'locator': 'General explanation supplied during the interview'}
+                exposure_kind = 'general_model_information'
             elif category == 'drone_definition':
                 source_meta = {**source_record,
                     'locator':'SRAA Citizen interview example, drone explanation (registered FN wording)',
@@ -2067,7 +2084,7 @@ class ChatSession:
         # scope was incomplete, offer a separately labelled best-fit estimate
         # when active respondent evidence exists. This bounded recovery never
         # replaces a validated result and never invents a default level.
-        if (not self._has_model_score() and not (self.suggestion or {}).get('model_estimate')
+        if (not self.architecture_v2 and not self._has_model_score() and not (self.suggestion or {}).get('model_estimate')
                 and score_client and scale and originals and self.calls < self.limits['calls']):
             estimate_started=time.monotonic()
             estimate=self._best_fit_model_estimate(score_client,scale,originals,scope_ready)
@@ -2086,7 +2103,11 @@ class ChatSession:
                 self._last_decision['score_estimate_diagnostics']=deepcopy(
                     getattr(score_client,'last_estimate_diagnostics',{}))
         self._project_concerns()
-        self._indicator_report(indicator_client)
+        if self.architecture_v2:
+            from .fn_indicator_report import run_indicator_report
+            run_indicator_report(self, indicator_client)
+        else:
+            self._indicator_report(indicator_client)
         considered_ids = [m['id'] for m in originals]
         citation_ids = list(dict.fromkeys(c['evidence_id'] for c in self.suggestion.get('citations', [])))
         self._last_decision['assessment'] = {
@@ -2115,6 +2136,21 @@ class ChatSession:
         self._review_prompt()
 
     def _review_prompt(self):
+        if self.architecture_v2:
+            result = self.suggestion or {}
+            if self._has_model_score():
+                anchor = result['anchor']
+                code = {'citizen': 'CRL', 'organisational': 'ORL', 'technical': 'TRL'}[self.profile]
+                text = f"Provisional result · {code} {result['level']} — {anchor['label']}."
+                text += '\n\n' + result['explanation']
+                if result.get('boundary'):
+                    text += '\n\n' + result['boundary']
+                text += '\n\nDoes this reflect your situation? You can also suggest a different level from the scale.'
+            else:
+                text = 'There is not enough verified support for me to suggest a level from this interview.'
+                text += ' Is there anything you would like to add or correct? You can say “no changes” to finish.'
+            self._assistant(text, act='result_review')
+            return
         if not self._has_model_score():
             estimate=(self.suggestion or {}).get('model_estimate')
             if estimate:
@@ -2175,6 +2211,8 @@ class ChatSession:
                 return
             row=self._user(text,True,'additional_evidence')
             self.participant_review.setdefault('additional_evidence_ids',[]).append(row['id'])
+            if self.architecture_v2:
+                self.participant_review['status'] = 'pending_after_new_evidence'
             if not self.initial_results:
                 self.initial_results.append({'suggestion':deepcopy(self.suggestion),'indicator_results':deepcopy(self.indicator_results),
                     'reason':'Additional evidence after result; no automatic reassessment','revision':(self.suggestion or {}).get('revision')})
@@ -2233,7 +2271,8 @@ class ChatSession:
             self._assistant('There is no valid numeric model result to validate. You can leave a comment or write “no changes” to finish without a score.',act='assessment_gap')
             return
         row=self._user(text,False,'result_review')
-        estimate_only=bool((self.suggestion or {}).get('model_estimate')) and not self._has_model_score()
+        estimate_only=(not self.architecture_v2 and bool((self.suggestion or {}).get('model_estimate'))
+                       and not self._has_model_score())
         self.participant_review={'text':text,'response_id':row['id'],'choice':choice or 'comment',
             'validation':'agrees' if choice=='A' and self._has_model_score() else 'uncertain' if choice=='E' else 'pending_review',
             'status':'agreed' if choice=='A' and self._has_model_score() else 'pending_human_review',

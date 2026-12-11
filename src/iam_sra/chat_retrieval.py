@@ -67,13 +67,13 @@ def search_iamcc_knowledge(collection, query, *, city=None, topic=None, profile=
     query_terms = set(tokens(query)) - {'drone', 'drones', 'service', 'project', 'healthcare', 'iam'}
     passages = []
     for row in explanation_collection(collection)['passages']:
-        if not set(row.get('permitted_use', [])) & {'explanation', 'retrieval'}:
+        if not set(row.get('permitted_use', [])) & {'citizen_explanation', 'explanation'}:
             continue
         if city and str(row.get('city', '')).casefold() != city.casefold():
             continue
         if profile and row.get('profiles') and profile not in row['profiles']:
             continue
-        if topic and topic not in row.get('topic_ids', []):
+        if topic and topic != row.get('topic') and topic not in row.get('topic_ids', []):
             continue
         if not query_terms.intersection(tokens(row['search_text'])):
             continue

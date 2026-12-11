@@ -1,0 +1,14 @@
+{
+  "version": "iam-sraa-scoring-1.0.0",
+  "profile": {"basis": "registered FN interview example scales", "selection": "provisional semantic comparison", "missing_evidence": "abstain", "indicator_averaging": false},
+  "indicator": {"basis": "registered workbook v4 draft", "all_registered_rows_required": true, "selection": "semantic comparison of all nine statements when applicable with sufficient evidence", "missing_evidence": "unassessed"},
+  "participant_review": {"independent_validation": false, "automatic_reassessment": false, "preserve_original_revision": true},
+  "aggregation": {
+    "version": "d31-draft-aggregation-1.0.0",
+    "source": "D3.1 Section 2.5.1, draft local copy",
+    "mode": "disabled",
+    "scale_alignment": "unapproved",
+    "city_summary": false,
+    "methodological_status": "pending_fn_approval"
+  }
+}

@@ -325,3 +325,37 @@ def select_information_responses(categories, retrieved=None, exposures=(), goal=
         responses.append({'category':category,'text':answer,'source_passage_used':source_used,
                           'repeated_category':repeated})
     return responses
+
+
+def v2_information_plan(text, result, city, corpus):
+    """Resolve narrow sourcing exceptions for model-led question answering."""
+    request = information_request_text(text)
+    annotation = (result.get('interpretation') or {}).get('information_request_quote', '')
+    # The source span is resolved by Python, but it does not alone establish
+    # intent. Require a direct question or request within the screened answer.
+    if annotation and annotation in text and direct_information_request(annotation):
+        request = request or annotation
+    if not request or not direct_information_request(request):
+        return None
+    local = bool(re.search(r'\b(?:my city|in our area|operate here|already operating|currently operating)\b', request, re.I)
+                 or (city and re.search(r'\b'+re.escape(city)+r'\b', request, re.I)))
+    if local and re.search(r'\b(?:deliver\w*|operat\w*|service|trials?|routes?|flights?)\b', request, re.I):
+        return 'local_activity', None
+    if re.search(r'\b(?:IAM.CC|Living Lab|the project)\b', request, re.I):
+        from .chat_retrieval import search_iamcc_knowledge
+        matches = search_iamcc_knowledge(corpus, request)['passages']
+        if matches and len(matches[0].get('text', '')) <= 600:
+            passage = dict(matches[0])
+            passage['text'] = ('The registered project material describes the following in context. '
+                               'It does not establish a current local operation. ' + passage['text'])
+            return 'project_reference', passage
+        return 'unverified_project_information', None
+    answer = result.get('general_information', '')
+    if (answer and annotation and annotation in text and direct_information_request(annotation)
+            and not local and set(information_need_kinds(request)) <= {'clarify_current_question'}
+            and not re.search(r'what do you mean|why are you asking|this question', request, re.I)
+            and re.match(r'^(?:in general|generally|typically|it depends|for example)\b', answer, re.I)
+            and not re.search(r'\b(?:CRL|ORL|TRL|SRL|IAM.CC|approved|authorised|authorized|'
+                              r'currently operates|actual deployment|guarantees)\b|\d|https?://', answer, re.I)):
+        return 'general_model_information', None
+    return None
