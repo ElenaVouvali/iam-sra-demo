@@ -1,0 +1,91 @@
+{
+  "classification": "synthetic_software_evaluation",
+  "base_commit": "675e3e0b29dbab299c14caa336fe31531769a921",
+  "real_hosted_calls": 0,
+  "live_gpu_interviews": 0,
+  "baseline": {
+    "passed": 587,
+    "failed": 34
+  },
+  "refined": {
+    "passed": 607,
+    "failed": 33,
+    "new_failure_names": [],
+    "execution_scope": "broad suite before final source-span and wording-recovery changes"
+  },
+  "focused_acceptance": {
+    "passed": 47,
+    "failed": 0
+  },
+  "vue_components": {
+    "passed": 22,
+    "failed": 0
+  },
+  "production_build": "passed",
+  "browser": "passed_with_mock_inference_and_real_privacy_screening",
+  "flow_metrics": [
+    {
+      "flow": "citizen_short",
+      "provider": "scripted_mock",
+      "privacy_detector": "declared_synthetic_test_double",
+      "stage": "ended",
+      "respondent_messages": 33,
+      "ordinary_turn_calls": 27,
+      "transition_rejections": 0,
+      "transition_fallbacks": 0,
+      "status": "suggested",
+      "indicator_records": 15,
+      "test_wall_seconds": 3.198
+    },
+    {
+      "flow": "citizen_extended",
+      "provider": "scripted_mock",
+      "privacy_detector": "declared_synthetic_test_double",
+      "stage": "ended",
+      "respondent_messages": 44,
+      "ordinary_turn_calls": 38,
+      "transition_rejections": 0,
+      "transition_fallbacks": 0,
+      "status": "suggested",
+      "indicator_records": 15,
+      "test_wall_seconds": 2.999
+    },
+    {
+      "flow": "organisational",
+      "provider": "scripted_mock",
+      "privacy_detector": "declared_synthetic_test_double",
+      "stage": "ended",
+      "respondent_messages": 40,
+      "ordinary_turn_calls": 37,
+      "transition_rejections": 1,
+      "transition_fallbacks": 0,
+      "status": "abstained",
+      "indicator_records": 15,
+      "test_wall_seconds": 2.568
+    },
+    {
+      "flow": "technical",
+      "provider": "scripted_mock",
+      "privacy_detector": "declared_synthetic_test_double",
+      "stage": "ended",
+      "respondent_messages": 38,
+      "ordinary_turn_calls": 35,
+      "transition_rejections": 3,
+      "transition_fallbacks": 0,
+      "status": "abstained",
+      "indicator_records": 15,
+      "test_wall_seconds": 2.399
+    }
+  ],
+  "limitations": [
+    "Scripted provider outcomes do not establish semantic score validity or naturalness.",
+    "Golden fixtures deliberately traverse many objectives; their length is not a speed improvement.",
+    "Warm inference latency, real token use and provider costs were not measured.",
+    "Existing private corpus has no explicitly remote-authorised explanations.",
+    "A real-detector meeting-case export check failed intermittently and passed on isolated reruns."
+  ],
+  "format_version": 1,
+  "provenance": {
+    "code_commit": "9c41c33bec17e9a38d7ac9e646f739c487a40223"
+  }
+}
