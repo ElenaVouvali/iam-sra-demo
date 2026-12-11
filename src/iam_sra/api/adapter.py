@@ -148,12 +148,21 @@ class ControllerAdapter:
                 bank, corpus = load_bank(), self._collection
             chat = ChatSession(bank, depth, self.fixture or os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') == '1',
                                assisted, corpus, session_id=session_id)
-            chat.architecture_v2 = self.provider is not None or os.getenv('IAM_SRA_ARCHITECTURE_V2') == '1'
+            chat.architecture_v2 = (self.provider is not None or bool(os.getenv('IAM_SRA_SESSION_DB'))
+                                    or os.getenv('IAM_SRA_ARCHITECTURE_V2') == '1')
             if chat.architecture_v2:
                 chat.fn.strategy = 'model_led_fn'
                 chat.inference_configuration = {'fn_interview_strategy': chat.fn.strategy}
                 if self.provider is not None:
                     chat.model_provenance = {'provider': self.provider.name, 'model': self.provider.model}
+                elif os.getenv('IAM_LOCAL_MODEL'):
+                    chat.inference_configuration['model_alias'] = os.environ['IAM_LOCAL_MODEL']
+            if self.provider is not None:
+                banner = ('This is a fictional rehearsal. Use synthetic answers only. '
+                          'Screened synthetic replies are processed by an external model service.' if
+                          self.provider.name in {'openai', 'anthropic'} else
+                          'This is an offline rehearsal with simulated model responses. Use fictional answers only.')
+                chat.messages[0]['text'] += '\n\n' + banner
             return chat
         except PrivacyError as exc:
             raise APIError(exc.code, 503) from None
@@ -440,8 +449,10 @@ class ControllerAdapter:
     def present(self, engine, session_id, version):
         chat = chat_session(engine)
         if chat is not None:
+            from ..research_record import participant_view
+            view = participant_view(chat) if chat.architecture_v2 else chat.view()
             return screened_export({'id': session_id, 'version': version, 'state': 'chat',
-                'allowed_actions': self.allowed(engine), 'chat': chat.view()}, engine)
+                'allowed_actions': self.allowed(engine), 'chat': view}, engine)
         pending = engine.pending
         q = question(engine.current_question)
         if q and q.get('format') == 'selection':
@@ -473,6 +484,9 @@ class ControllerAdapter:
     def export(self, engine):
         chat = chat_session(engine)
         if chat is not None:
+            if chat.architecture_v2:
+                from ..research_record import participant_export
+                return participant_export(chat)
             return screened_export({'export_profile': 'browser_evidence', 'api_version': API_VERSION,
                 'session_id': engine.session_id, 'conversation': chat.export()}, engine)
         # Screen the engine's authoritative export first, then project its assessment

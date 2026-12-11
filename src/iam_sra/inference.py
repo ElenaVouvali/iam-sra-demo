@@ -1,5 +1,6 @@
 """Backend-only generation contract. Local Qwen retains its token and lease path."""
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
@@ -9,6 +10,15 @@ from typing import Protocol
 
 from .assessment import AssessmentError
 from .privacy import require_safe_data
+
+
+cancellation = ContextVar('inference_cancellation', default=None)
+
+
+def check_cancellation(deadline):
+    signal = cancellation.get()
+    if time.monotonic() >= deadline or (signal is not None and signal.is_set()):
+        raise AssessmentError('Model request timed out or was cancelled.', code='timeout')
 
 
 @dataclass(frozen=True)
@@ -66,6 +76,12 @@ class UsageBudget:
             self.window.append((now, amount))
             self.calls += 1
 
+    def snapshot(self):
+        with self.lock:
+            return {'attempted_calls': self.calls, 'reserved_test_tokens': self.reserved,
+                    'provider_input_tokens': self.input_tokens, 'provider_output_tokens': self.output_tokens,
+                    'test_token_limit': self.total}
+
     def record(self, generation):
         with self.lock:
             self.input_tokens += generation.input_tokens
@@ -84,9 +100,8 @@ class HostedProvider:
         amount = len(json.dumps([system, prompt, structure, tools], ensure_ascii=False).encode()) + max_tokens
         started = time.monotonic()
         for attempt in range(2):
+            check_cancellation(deadline)
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise AssessmentError('Model request timed out.', code='timeout')
             self.budget.reserve(amount)
             try:
                 generation = self._send(system, prompt, structure, tools, max_tokens, remaining)
@@ -101,15 +116,18 @@ class HostedProvider:
                     except (ValueError, TypeError):
                         delay = .5
                     if delay <= 2 and deadline - time.monotonic() > delay:
-                        time.sleep(delay)
+                        signal = cancellation.get()
+                        if signal is None:
+                            time.sleep(delay)
+                        else:
+                            signal.wait(delay)
                         continue
                 code = ('service_busy' if status == 429 else 'timeout' if 'Timeout' in type(exc).__name__
                         else 'transport')
                 raise AssessmentError('The model service request could not complete.', code=code) from None
             self.budget.record(generation)
             require_safe_data({'text': generation.text, 'tool_calls': list(generation.tool_calls)})
-            if time.monotonic() >= deadline:
-                raise AssessmentError('Model request timed out.', code='timeout')
+            check_cancellation(deadline)
             return Generation(generation.text, generation.input_tokens, generation.output_tokens,
                               generation.tool_calls, time.monotonic() - started)
         raise AssertionError('unreachable')
@@ -160,8 +178,7 @@ class MockProvider:
 
     def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline):
         require_safe_data({'system': system, 'prompt': prompt, 'schema': schema, 'tools': list(tools)})
-        if time.monotonic() >= deadline:
-            raise AssessmentError('Model request timed out.', code='timeout')
+        check_cancellation(deadline)
         if self.respond is None:
             raise AssessmentError('No synthetic mock script is configured.', code='transport')
         answer = self.respond(system, prompt, schema)
@@ -175,7 +192,10 @@ def make_provider():
     if name == 'local':
         return None  # ConversationClient uses the existing local adapter.
     if name == 'mock':
-        return MockProvider()
+        if os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') != '1':
+            raise ValueError('Mock inference requires synthetic-rehearsal configuration.')
+        from .mock_interviewer import demo_response
+        return MockProvider(demo_response)
     if name not in {'openai', 'anthropic'}:
         raise ValueError('Unsupported IAM_LLM_PROVIDER.')
     if os.getenv('IAM_SRA_HOSTED_SYNTHETIC_OPT_IN') != '1' or os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') != '1':

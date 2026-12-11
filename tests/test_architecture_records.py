@@ -1,0 +1,264 @@
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+import json
+from threading import Event, Lock
+import time
+from uuid import uuid4
+
+import pytest
+
+from iam_sra.aggregation import aggregate_indicator_results
+from iam_sra.api import create_app
+from iam_sra.api.adapter import ControllerAdapter
+from iam_sra.api.service import AssessmentService
+from iam_sra.api.session_repository import SessionRepository
+from iam_sra.assessment import AssessmentError
+from iam_sra.chat_session import ChatSession
+from iam_sra.fn_indicator_report import validate_batch
+from iam_sra.inference import MockProvider
+from iam_sra.research_record import research_record
+from iam_sra.settings import config
+from indicator_fixtures import bank
+from test_api_integration import Browser
+
+
+class SyntheticAdapter(ControllerAdapter):
+    def __init__(self, respond=None):
+        def wire(_system, payload, _schema):
+            request = json.loads(payload)
+            if 'indicators' in request:
+                return {'decisions': [{'indicator_id': item['indicator_id'], 'applicability': 'undetermined',
+                                       'evidence': [], 'reason': 'No scoped basis in this synthetic fixture.', 'match': None}
+                                      for item in request['indicators']]}
+            from fn_fixture import reply
+            fn = request['fn']
+            candidates = fn.get('eligible_next_objectives', [])
+            selected = candidates[0]['goal_id'] if candidates else None
+            answer = reply(request, kind='substantive')
+            interpretation = answer['interpretation']
+            interpretation.update(current_goal_addressed=True, next_goal_id=selected,
+                                  action='advance' if selected else 'conclude')
+            answer['message'] = ('What else would help you judge the proposed service?' if selected else 'Thank you.')
+            return answer
+        super().__init__(engine_factory=lambda: None, readiness=lambda: {'privacy': 'synthetic', 'corpus': 'synthetic'},
+                         provider=MockProvider(respond or wire))
+
+    def create_chat(self, depth='short', assisted=False, session_id=None):
+        chat = ChatSession(bank(), depth, True, assisted, session_id=session_id)
+        chat.architecture_v2 = True
+        chat.fn.strategy = 'model_led_fn'
+        chat.inference_configuration['fn_interview_strategy'] = chat.fn.strategy
+        chat.model_provenance = {'provider': 'mock', 'model': 'scripted'}
+        return chat
+
+
+
+def application(service):
+    return create_app({'TESTING': True, 'SECRET_KEY': 'test-only-fn-stable-browser-signing-secret'}, service=service)
+
+
+def new_service(tmp_path, adapter=None, **options):
+    return AssessmentService(adapter or SyntheticAdapter(), repository=SessionRepository(tmp_path/'interviews.sqlite'),
+                             capacity=64, workers=4, queue_size=64, **options)
+
+
+def wait_jobs(manager, jobs):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        with manager.lock:
+            if all(manager.jobs[j].status in {'completed', 'failed'} for j in jobs):
+                return
+        time.sleep(.01)
+    raise AssertionError('Jobs did not finish in the fixture deadline.')
+
+
+@pytest.mark.parametrize('count', [1, 5, 10, 50])
+def test_load_isolated_ordered_durable_browsers(tmp_path, count):
+    from fn_fixture import reply
+    overlap = Lock()
+    running, peak = 0, 0
+    def answer(system, payload, schema):
+        nonlocal running, peak
+        request = json.loads(payload)
+        with overlap:
+            running += 1
+            peak = max(peak, running)
+        try:
+            time.sleep(.12)
+            result = reply(request, kind='yes')
+            result['message'] = 'Before today, had you heard about healthcare drone deliveries?'
+            result['interpretation'].update(current_goal_addressed=True, next_goal_id='healthcare_awareness')
+            return result
+        finally:
+            with overlap:
+                running -= 1
+    adapter = SyntheticAdapter(answer)
+    service = new_service(tmp_path, adapter)
+    try:
+        app = application(service)
+        browsers = [Browser(app) for _ in range(count)]
+        for b in browsers:
+            b.new({'mode': 'chat'})
+            b.act('chat_message', {'text': 'I am a citizen.'})
+            b.act('chat_message', {'text': 'Coimbra'})
+        expected = {}
+        def submit(item):
+            n, browser = item
+            key = str(uuid4())
+            message = 'Yes. I know a drone is an aircraft without a pilot inside. My example number is ' + str(n) + '.'
+            response = browser.submit('chat_message', {'text': message}, request_id=key)
+            assert response.status_code == 202, response.json
+            return browser.view['id'], (message, key, browser.view['version']), response.json['job_id']
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            submitted = list(pool.map(submit, enumerate(browsers)))
+        expected = {sid: value for sid, value, _ in submitted}
+        jobs = [job for _, _, job in submitted]
+        wait_jobs(service, jobs)
+        cookie_values = [b.client.get_cookie('iam_sra_owner').value for b in browsers]
+        assert all(service.jobs[j].status == 'completed' for j in jobs)
+        assert 1 <= peak <= 4
+        if count > 4:
+            assert peak > 1
+        for b in browsers:
+            own = b.read()
+            assert [m['text'] for m in own['chat']['messages'] if m['role'] == 'respondent'] == [
+                'I am a citizen.', 'Coimbra', expected[own['id']][0]]
+        if count > 1:
+            denied = browsers[0].client.get('/v1/sessions/' + browsers[1].view['id'])
+            assert denied.status_code == 404
+    finally:
+        service.close()
+    restored = new_service(tmp_path, adapter)
+    try:
+        app = application(restored)
+        for sid, cookie in zip(expected, cookie_values):
+            client = app.test_client()
+            client.set_cookie('iam_sra_owner', cookie)
+            refreshed = client.get('/v1/sessions/'+sid)
+            assert refreshed.status_code == 200
+            assert expected[sid][0] in [m['text'] for m in refreshed.json['session']['chat']['messages']]
+        client = app.test_client()
+        client.set_cookie('iam_sra_owner', cookie_values[0])
+        sid = next(iter(expected))
+        answer_text, key, version = expected[sid]
+        csrf = client.get('/v1/capabilities').json['csrf_token']
+        duplicate = client.post('/v1/sessions/'+sid+'/actions', headers={'X-CSRF-Token': csrf},
+            json={'action': 'chat_message', 'data': {'text': answer_text}, 'expected_version': version,
+                  'request_id': key})
+        assert duplicate.status_code == 200 and duplicate.json['duplicate']
+    finally:
+        restored.close()
+
+
+def test_interrupted_job_recovers_screened_draft_and_rejects_late_commit(tmp_path):
+    started = Event()
+    release = Event()
+    adapter = SyntheticAdapter()
+    apply = adapter.apply
+    def blocked(engine, action, data, deadline):
+        if data.get('text') == 'Coimbra':
+            started.set()
+            assert release.wait(5)
+        return apply(engine, action, data, deadline)
+    adapter.apply = blocked
+    service = new_service(tmp_path, adapter)
+    try:
+        created = service.create('owner', 'chat')
+        sid = created['id']
+        def send(text):
+            current = service.read(sid, 'owner')
+            return service.submit(sid, 'owner', {'action': 'chat_message', 'data': {'text': text},
+                'expected_version': current['version'], 'request_id': str(uuid4())})[1]['job_id']
+        wait_jobs(service, [send('A')])
+        send('Coimbra')
+        assert started.wait(5)
+    finally:
+        service.close()
+        release.set()
+    resumed = new_service(tmp_path, adapter)
+    try:
+        current = resumed.read(sid, 'owner')
+        assert current['busy_job'] is None
+        assert current['retry_draft']['data']['text'] == 'Coimbra'
+        assert 'Coimbra' not in [m['text'] for m in current['chat']['messages']]
+        _, retry = resumed.submit(sid, 'owner', {'action': 'chat_message', 'data': {'text': 'Coimbra'},
+            'expected_version': current['version'], 'request_id': str(uuid4())})
+        wait_jobs(resumed, [retry['job_id']])
+        assert sum(m['text'] == 'Coimbra' for m in resumed.read(sid, 'owner')['chat']['messages']) == 1
+    finally:
+        resumed.close()
+
+
+def test_research_export_authorisation_and_deletion(tmp_path, monkeypatch):
+    token = 'external-research-token-for-the-test-only'
+    monkeypatch.setenv('IAM_SRA_RESEARCH_EXPORT_TOKEN', token)
+    service = new_service(tmp_path)
+    try:
+        browser = Browser(application(service))
+        sid = browser.new({'mode': 'chat'})['id']
+        browser.act('chat_message', {'text': 'A'})
+        browser.act('chat_message', {'text': 'Coimbra'})
+        url = f'/v1/research/sessions/{sid}/export'
+        assert browser.client.get(url).status_code == 404
+        research = browser.client.get(url, headers={'Authorization': 'Bearer '+token})
+        assert research.status_code == 200, research.json
+        assert len(research.json['indicator_assessments']) == 15
+        assert all(r['level'] is None for r in research.json['indicator_assessments'])
+        user_export = browser.client.get(f'/v1/sessions/{sid}/export')
+        assert b'indicator_assessments' not in user_export.data
+        browser.act('chat_message', {'text': 'withdraw'})
+        assert browser.client.get(url, headers={'Authorization': 'Bearer '+token}).status_code == 404
+        assert browser.client.get(f'/v1/sessions/{sid}/export').status_code == 404
+        assert service.repository.load(3600, 3600) == []
+    finally:
+        service.close()
+
+
+def test_indicator_batch_requires_exact_active_evidence_and_all_nine_statements():
+    fixture = bank()
+    scale = [r for r in fixture['statements'] if r['indicator_id'] == 'indicator-01' and r['profile'] == 'citizen']
+    scope = {'response_profile': 'citizen'}
+    cite = {'evidence_id': 'm4', 'quote': 'I explained the effect and gave a reason.'}
+    evidence = [{'evidence_id': 'm4', 'answer': cite['quote'], 'scope': scope,
+                 'active': True, 'evidence_status': 'respondent_provided'}]
+    match = {'assessments': [
+        {'statement_id': r['id'], 'status': 'supported' if r['level'] == 3 else 'insufficient',
+         'evidence': [cite] if r['level'] == 3 else []} for r in scale],
+        'selected_statement_id': scale[2]['id'], 'alternative_statement_id': scale[3]['id'],
+        'explanation': 'The respondent describes reasoning.', 'alternative_distinction': 'No discussion was reported.',
+        'material_conflict': False, 'selection_unclear': False, 'gap': ''}
+    wire = {'decisions': [{'indicator_id': 'indicator-01', 'applicability': 'applicable', 'evidence': [cite],
+                           'match': match, 'reason': 'The question concerned this indicator.'}]}
+    assert validate_batch(wire, {'indicator-01': scale}, evidence, scope)['indicator-01']['level'] == 3
+    with pytest.raises(AssessmentError):
+        validate_batch(wire, {'indicator-01': scale}, [{**evidence[0], 'active': False}], scope)
+    wire['decisions'][0]['evidence'] = [{'evidence_id':'m9','quote':'Invented.'}]
+    with pytest.raises(AssessmentError):
+        validate_batch(wire, {'indicator-01': scale}, evidence, scope)
+
+
+def test_aggregation_requires_review_and_explicit_scope_alignment():
+    profile_keys = {'citizen': ('CRL', (), 5), 'organisational': ('ORL', ('Health unit','Planning'), 4),
+                    'technical': ('TRL', ('Container', 'v1', 'Clinic route'), 7)}
+    cohort = ('Coimbra', 'healthcare', 'round-1', 'score-1', 'v4', 'a'*64, 'indicator-1', 'indicator-01')
+    samples = []
+    for profile, (code, parts, level) in profile_keys.items():
+        fields = {'citizen': (), 'organisational': ('organisation_or_unit', 'responsibilities'),
+                  'technical': ('technical_object', 'object_version', 'intended_environment')}[profile]
+        samples.append({'classification': 'synthetic', 'profile': profile, 'assessment_revision': 2,
+            'scoring_policy_version': 'score-1', 'assessment_scope': {'city':'Coimbra', 'use_case':'healthcare', **dict(zip(fields,parts))},
+            'aggregation_eligibility': {'eligible': True, 'assessment_round':'round-1', 'respondent_key':code, 'reviewed_revision':2},
+            'indicator_assessments': [{'profile':profile,'indicator_id':'indicator-01', 'policy_version':'indicator-1',
+                'status':'reviewed_accepted', 'aggregation_eligible':True, 'level':level, 'bank_version':'v4',
+                'source':{'sha256':'a'*64}}]})
+    policy = config('iam_sraa_scoring_policy_v1')['aggregation']
+    assert aggregate_indicator_results(samples, policy)['status'] == 'disabled'
+    policy.update(mode='synthetic_evaluation', scale_alignment='synthetic_same_threshold',
+                  scope_links=[{'id':'case', 'cohort':cohort, 'scopes':{v[0]:v[1] for v in profile_keys.values()}}])
+    assert aggregate_indicator_results(samples[:-1], policy)['cross_profile'] == []
+    assert aggregate_indicator_results(samples, policy)['cross_profile'][0]['draft_weakest_link'] == 4
+    invalid = deepcopy(samples)
+    invalid[1]['indicator_assessments'][0].update(status='insufficient_evidence', level=None)
+    out = aggregate_indicator_results(invalid, policy)
+    assert not out['cross_profile'] and any(row['counts']['unassessed'] == 1 for row in out['groups'])
+    assert aggregate_indicator_results(samples + [samples[0]], policy)['cross_profile'] == []

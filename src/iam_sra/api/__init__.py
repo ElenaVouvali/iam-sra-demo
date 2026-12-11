@@ -34,7 +34,8 @@ def create_app(config=None, *, service=None):
     if len(app.config['SECRET_KEY']) < 32:
         raise ValueError('IAM_SRA_API_SECRET must contain at least 32 characters.')
     from ..inference import make_provider
-    adapter = ControllerAdapter(provider=make_provider() if service is None else None)
+    provider = make_provider() if service is None else None
+    adapter = ControllerAdapter(provider=provider)
     if service is not None and not app.config['TESTING']:
         raise ValueError('Injected assessment services require explicit TESTING configuration.')
 
@@ -44,8 +45,19 @@ def create_app(config=None, *, service=None):
             raise ValueError(f'{name} is outside its supported bounds.')
         return value
 
+    database = os.getenv('IAM_SRA_SESSION_DB') if service is None else None
+    if database and not (config or {}).get('SECRET_KEY') and not os.getenv('IAM_SRA_API_SECRET'):
+        raise ValueError('Persistent sessions require a stable IAM_SRA_API_SECRET.')
+    if database:
+        from .session_repository import SessionRepository
+        repository = SessionRepository(database)
+    else:
+        repository = None
+    if provider and provider.name in {'openai', 'anthropic'} and len(os.getenv('IAM_SRA_SYNTHETIC_ACCESS_TOKEN', '')) < 32:
+        raise ValueError('Hosted synthetic testing requires a separate access token of at least 32 characters.')
     manager = service or AssessmentService(
-        adapter, capacity=setting('IAM_SRA_MAX_SESSIONS', 32, 1000),
+        adapter, capacity=setting('IAM_SRA_MAX_SESSIONS', 64 if provider or repository else 32, 1000),
+        repository=repository, workers=setting('IAM_SRA_INFERENCE_WORKERS', 4, 16) if provider else 1,
         queue_size=setting('IAM_SRA_QUEUE_SIZE', 8, 64),
         session_ttl=setting('IAM_SRA_SESSION_TTL', 3600, 86400),
         session_max_age=setting('IAM_SRA_SESSION_MAX_AGE', 14400, 86400),
@@ -72,6 +84,12 @@ def create_app(config=None, *, service=None):
     def boundary():
         if request.environ.get('wsgi.multiprocess'):
             raise APIError('deployment', 503)
+        if (provider and provider.name in {'openai', 'anthropic'} and not session.get('synthetic_access')
+                and request.endpoint not in {'export_research_session', 'hosted_usage'}):
+            expected = 'Bearer ' + os.environ['IAM_SRA_SYNTHETIC_ACCESS_TOKEN']
+            if not secrets.compare_digest(expected, request.headers.get('Authorization', '')):
+                raise APIError('csrf', 403)
+            session['synthetic_access'] = True
         if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             request_origin = request.headers.get('Origin')
             allowed = set(app.config['ALLOWED_ORIGINS']) | {request.host_url.rstrip('/')}
@@ -119,12 +137,18 @@ def create_app(config=None, *, service=None):
     def health():
         readiness = manager.adapter.readiness()
         return jsonify(api_version=API_VERSION, status='ready', components=readiness,
-                       deployment='single-process-in-memory', inference_lanes=1)
+                       deployment='single-process-sqlite' if manager.repository else 'single-process-in-memory',
+                       inference_lanes=manager.worker_count)
 
     @app.get('/v1/inference-status')
     def inference_status():
+        return jsonify(inference=inference_view())
+
+    def inference_view():
+        if adapter.provider is not None:
+            return {'mode': 'hosted' if adapter.provider.name != 'mock' else 'synthetic'}
         from ..model_lifecycle import public_status
-        return jsonify(inference=public_status())
+        return public_status()
 
     @app.get('/v1/capabilities')
     def capabilities():
@@ -135,8 +159,7 @@ def create_app(config=None, *, service=None):
             readiness = {'ready': True, 'components': manager.adapter.readiness()}
         except APIError as exc:
             readiness = {'ready': False, 'error': exc.public()}
-        from ..model_lifecycle import public_status
-        return jsonify(inference=public_status(), api_version=API_VERSION, application='IAM-SRA', assessment='IAM-SRA2',
+        return jsonify(inference=inference_view(), api_version=API_VERSION, application='IAM-SRA', assessment='IAM-SRA2',
                        tool_id='sra-assessment', mode='retrieval_grounded_conversation',
                        engine_version=engine_config('conversation')['version'],
                        synthetic_fixture=manager.adapter.fixture,
@@ -152,6 +175,8 @@ def create_app(config=None, *, service=None):
             options = SessionStart.model_validate(request.get_json())
         except (ValueError, TypeError):
             raise APIError('invalid_request') from None
+        if provider is not None and options.mode != 'chat':
+            raise APIError('invalid_action', 409)
         return jsonify(session=manager.create(owner(), **options.model_dump())), 201
 
     @app.get('/v1/dev/sessions/<sid>/trace')
@@ -192,6 +217,27 @@ def create_app(config=None, *, service=None):
                           separators=None if format == 'json' else (',', ':')) + '\n'
         response = Response(body, content_type='application/json' if format == 'json' else 'application/x-ndjson')
         response.headers['Content-Disposition'] = f'attachment; filename="iam-sra2.{format}"'
+        return response
+
+    def researcher():
+        token = os.getenv('IAM_SRA_RESEARCH_EXPORT_TOKEN', '')
+        supplied = request.headers.get('Authorization', '')
+        if len(token) < 32 or not secrets.compare_digest('Bearer ' + token, supplied):
+            raise APIError('not_found', 404)
+
+    @app.get('/v1/research/inference-usage')
+    def hosted_usage():
+        researcher()
+        budget = getattr(provider, 'budget', None)
+        if budget is None:
+            raise APIError('not_found', 404)
+        return jsonify(budget.snapshot())
+
+    @app.get('/v1/research/sessions/<sid>/export')
+    def export_research_session(sid):
+        researcher()
+        response = jsonify(manager.research_export(sid))
+        response.headers['Content-Disposition'] = 'attachment; filename="iam-sraa-research.json"'
         return response
 
     @app.delete('/v1/sessions/<sid>')

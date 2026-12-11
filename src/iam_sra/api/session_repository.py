@@ -1,0 +1,142 @@
+"""Versioned current-state storage for FN sessions, with no executable serialization."""
+from copy import deepcopy
+from hashlib import sha256
+import fcntl
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+from contextlib import contextmanager
+
+from ..fn_interview import FNInterview
+from ..settings import ROOT
+
+SNAPSHOT = 1
+SESSION_FIELDS = frozenset('''
+    edit_epoch model_provenance inference_configuration depth depth_selection depth_history
+    architecture_v2 synthetic assisted withdrawn profile context stage objective covered partial
+    review_step _paused_stage _paused_prompt messages annotations priorities priority_history exposures
+    preferences pending_comparison pending_explanation pending_correction visits revision calls
+    metrics failures routing_events concerns adaptive_wordings adaptive_probes information_needs_handled
+    failed_turn_id suggestion initial_results participant_review reviewer_feedback question_feedback
+    indicator_results concern_projection stop_reason
+'''.split())
+
+
+def owner_key(owner):
+    return sha256(owner.encode()).hexdigest()
+
+
+def encode(chat, *, generation, receipts, pending, preview, retry):
+    rubric = json.dumps(chat.source_scales, sort_keys=True, ensure_ascii=False)
+    bank = json.dumps(chat.bank, sort_keys=True, ensure_ascii=False)
+    return {
+        'schema_version': SNAPSHOT,
+        'state': {key: deepcopy(getattr(chat, key)) for key in SESSION_FIELDS},
+        'source_identity': {'rubrics': sha256(rubric.encode()).hexdigest(),
+                            'bank': sha256(bank.encode()).hexdigest(), 'corpus': chat.corpus_sha256},
+        'fn': {key: deepcopy(getattr(chat.fn, key)) for key in vars(FNInterview())},
+        'generation': generation, 'receipts': receipts,
+        'pending': pending, 'preview': preview, 'retry': retry,
+    }
+
+
+def restore(chat, body):
+    if body['schema_version'] != SNAPSHOT or set(body['state']) != SESSION_FIELDS:
+        raise ValueError('Unsupported persisted FN state.')
+    identity = encode(chat, generation=0, receipts={}, pending=None, preview=None, retry=None)['source_identity']
+    if identity != body['source_identity']:
+        raise ValueError('Registered sources differ from the stored FN session.')
+    if (chat.synthetic != body['state']['synthetic'] or chat.architecture_v2 != body['state']['architecture_v2']
+            or chat.model_provenance != body['state']['model_provenance']):
+        raise ValueError('Configured inference differs from the stored FN session.')
+    if (set(vars(chat.fn)) != set(body['fn']) or body['fn']['version'] != chat.fn.version
+            or body['fn']['strategy'] != chat.fn.strategy):
+        raise ValueError('Persisted FN progression uses another specification or strategy.')
+    if chat.inference_configuration != body['state']['inference_configuration']:
+        raise ValueError('Persisted FN session uses another inference configuration.')
+    for key in SESSION_FIELDS:
+        setattr(chat, key, body['state'][key])
+    for key, value in body['fn'].items():
+        setattr(chat.fn, key, value)
+    return chat
+
+
+class SessionRepository:
+    def __init__(self, path):
+        raw_path = Path(path).expanduser()
+        if raw_path.is_symlink():
+            raise ValueError('The session database must be a regular private file.')
+        self.path = raw_path.resolve()
+        if self.path.is_relative_to(ROOT / 'app') or self.path.is_relative_to(ROOT / 'references'):
+            raise ValueError('Keep the session database outside application assets and sources.')
+        self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(self.path, flags, 0o600)
+        try:
+            import stat
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('The session database must be owner-only (0600).')
+        finally:
+            os.close(fd)
+        with self._db() as db:
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version == 0:
+                db.executescript(Path(__file__).with_name('migrations').joinpath('001_fn_sessions.sql').read_text())
+            elif version != SNAPSHOT:
+                raise ValueError('Unsupported session database migration version.')
+
+    @contextmanager
+    def _db(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        try:
+            with db:
+                db.execute('PRAGMA secure_delete = ON')
+                yield db
+        finally:
+            db.close()
+
+    def save(self, sid, owner, created, version, body):
+        now = time.time()
+        with self._db() as db:
+            cursor = db.execute('''INSERT INTO fn_session (id, owner_hash, created_at, updated_at, touched_at, session_version, body)
+                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+                updated_at=excluded.updated_at, touched_at=excluded.touched_at,
+                session_version=excluded.session_version, body=excluded.body
+                WHERE fn_session.owner_hash=excluded.owner_hash AND fn_session.session_version < excluded.session_version''',
+                (sid, owner, created, now, now, version, json.dumps(body, ensure_ascii=False, allow_nan=False)))
+            if cursor.rowcount != 1:
+                raise ValueError('Persisted FN session version conflict.')
+
+    def acquire(self):
+        lock_path = self.path.with_suffix(self.path.suffix + '.lock')
+        self._lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.release()
+            raise ValueError('Another assessment service owns this session database.') from None
+
+    def release(self):
+        descriptor = getattr(self, '_lock_fd', None)
+        if descriptor is not None:
+            self._lock_fd = None
+            os.close(descriptor)
+
+    def touch(self, sid):
+        with self._db() as db:
+            db.execute('UPDATE fn_session SET touched_at=? WHERE id=?', (time.time(), sid))
+
+    def delete(self, sid):
+        with self._db() as db:
+            db.execute('DELETE FROM fn_session WHERE id=?', (sid,))
+
+    def load(self, ttl, max_age):
+        now = time.time()
+        with self._db() as db:
+            db.execute('DELETE FROM fn_session WHERE created_at<=? OR touched_at<=?', (now-max_age, now-ttl))
+            rows = db.execute('SELECT id, owner_hash, created_at, touched_at, session_version, body FROM fn_session').fetchall()
+        return [(sid, owner, created, touched, version, json.loads(body))
+                for sid, owner, created, touched, version, body in rows]

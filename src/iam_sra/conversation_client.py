@@ -25,7 +25,7 @@ class ConversationClient(LLMTransport):
         for attempt in range(2):
             self.last_metrics['generation_calls'] += 1
             result = self.provider.generate(system, prompt, schema=schema,
-                max_tokens=STAGE_LIMITS[stage], deadline=self._deadline)
+                max_tokens=STAGE_LIMITS[stage], deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             self.last_metrics['generated_tokens'] = self.last_metrics.get('generated_tokens', 0) + result.output_tokens
             self.last_metrics['prompt_tokens'] = self.last_metrics.get('prompt_tokens', 0) + result.input_tokens
             self.last_metrics['generation_http_seconds'] = self.last_metrics.get('generation_http_seconds', 0) + result.latency_seconds

@@ -12,7 +12,7 @@ const showIntroduction = computed(() => introduction.value && !sessionEnded.valu
  && introducedSession.value !== session.value?.id && !chat.value.messages.some((m) => m.role === 'respondent'))
 const conversationMessages = computed(() => chat.value?.messages.filter((m) => m.act !== 'introduction') || [])
 const choiceDisplay = computed(() => {
- const options = chat.value?.response_options || []
+ const options = chat.value?.conversation_ui === 'free_text' ? [] : chat.value?.response_options || []
  const message = conversationMessages.value.filter((m) => m.role === 'assistant').at(-1)
  if (!options.length || !message) return { options: [], questionId: null, prompt: '' }
  const inlineList = options.map((o, i) => `${i === options.length - 1 ? 'or ' : ''}${o.value}. ${o.label}`).join(', ')
@@ -131,7 +131,8 @@ onMounted(start)
   <p v-if="chat?.completion?.evidence_sufficiency === 'unassessed'" role="status">This interview ended without a readiness assessment.</p>
   <details class="sra-disclosure"><summary>Privacy, help and conversation options</summary>
    <p>Please avoid names, contact details and sensitive information. This AI-assisted research prototype screens messages before processing. Your words are self-reports; generated interpretations and results are provisional.</p>
-   <p>Progress and wording preferences are held temporarily in memory. Download a copy to keep them. Saving, cross-day resume and contact follow-up are unavailable. Nothing here enables training.</p>
+   <p v-if="chat?.retention === 'authorised_browser_until_expiry'">This browser can resume the saved interview until it expires. You can delete the conversation or download a copy. Nothing here enables training.</p>
+   <p v-else>Progress and wording preferences are held temporarily in memory. Download a copy to keep them. Saving, cross-day resume and contact follow-up are unavailable. Nothing here enables training.</p>
    <p>You can type “I don't know”, “skip this question”, “stop”, “simplify”, “go back”, “keep it short”, “more detail”, or ask to change topic. You do not need to remember commands; ordinary language is welcome. To see two alternative wordings, ask “show two ways of asking that”. English is the tested language.</p>
    <p v-if="chat?.assisted">Facilitator mode: type the respondent's own words. Do not supply answers for them. This assistance is recorded in the report.</p>
    <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
@@ -141,6 +142,10 @@ onMounted(start)
   <p v-if="boot.state.value === 'loading'" role="status">Opening the conversation…</p>
   <div v-if="boot.error.value" role="alert"><p>{{ boot.error.value.userMessage }}</p><button class="btn secondary" @click="start">Retry opening</button></div>
   <div v-if="operation.error.value" role="alert"><p>{{ operation.error.value.userMessage }} Earlier answers are retained.</p><button class="btn secondary" :disabled="working" @click="session?.retry_draft ? flow.retry() : flow.act('refresh')">{{ session?.retry_draft ? 'Retry this response' : 'Refresh conversation' }}</button></div>
+  <div v-if="session?.retry_draft && !operation.error.value && !working" role="status">
+   <p>The last reply was interrupted. You can retry the saved message or type a new one.</p>
+   <button class="btn secondary" @click="flow.retry()">Retry saved message</button>
+  </div>
   <ol v-if="chat" ref="conversationStart" tabindex="-1" class="messages" aria-label="Conversation">
    <li v-for="message in conversationMessages" :key="message.id" :class="message.role">
     <b>{{ message.role === 'assistant' ? 'AI assistant' : 'You' }}</b>
@@ -162,7 +167,7 @@ onMounted(start)
   <section v-if="chat?.pending_comparison" aria-label="Optional wording preference">
    <p v-for="(variant, index) in chat.pending_comparison.variants" :key="variant.response_id"><b>{{ index + 1 }}.</b> {{ variant.text }}</p>
   </section>
-  <section v-if="chat?.summary?.length" aria-label="Your evidence summary"><h2>A few points from your words</h2><p>These are selected original passages. Your full conversation remains above and in the download. Please correct anything missing or misunderstood.</p><blockquote v-for="item in chat.summary" :key="item.evidence_id">{{ item.quote }}</blockquote></section>
+  <section v-if="chat?.summary?.length" aria-label="Your evidence summary"><h2>A few points from your words</h2><p>These are selected original passages. Your full conversation remains above and in the download. Please correct anything missing or misunderstood.</p><blockquote v-for="(item, index) in chat.summary" :key="item.evidence_id || index">{{ item.quote }}</blockquote></section>
   <section v-if="chat?.initial_suggestion" aria-label="Initial provisional result"><h2>Initial result · review pending</h2><p>{{ chat.initial_suggestion.level ? `Initial provisional level ${chat.initial_suggestion.level}` : 'The initial result was an abstention.' }}</p><p>{{ chat.initial_suggestion.explanation }}</p><p>Additional information has been recorded separately. This has not been reassessed.</p></section>
   <section v-if="chat?.participant_review" aria-label="Your review"><h2>Your review</h2><p>{{ chat.participant_review.text }}</p><p>{{ chat.participant_review.status === 'agreed' ? 'You explicitly agreed with the provisional result.' : chat.participant_review.status === 'completed_without_numeric_result' ? 'Completed without a numeric result.' : 'Review pending. Your view and additional evidence are recorded separately; the initial result is unchanged.' }}</p></section>
   <div v-if="session?.preview" class="alert" data-testid="chat-cleaned-preview"><h2>Check the cleaned message</h2><p>Some private details were removed. Use this only if it still says what you meant.</p><p>{{ session.preview.fields.text }}</p><div class="row"><button class="btn secondary" :disabled="working" @click="confirmCleaned">Use cleaned message</button><button class="btn secondary" :disabled="working" @click="flow.act('discard_preview')">Return to editing</button></div></div>

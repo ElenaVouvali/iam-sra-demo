@@ -65,6 +65,7 @@ def schema_error(exc):
 class LLMTransport:
     def __init__(self,base_url=BASE_URL):
         self.base_url=base_url.rstrip('/')
+        self.model_alias = os.getenv('IAM_LOCAL_MODEL') or MODEL
         # CPU weight offloading may require longer bounded generation requests.
         timeout=os.getenv('IAM_MODEL_TIMEOUT_SECONDS')
         if timeout is not None:
@@ -129,7 +130,7 @@ class LLMTransport:
             remaining=self._deadline-time.monotonic()
             if remaining<=0:raise AssessmentError("Assessment time limit reached; no result saved.",code="timeout")
             attempt_start=time.monotonic()
-            tokenize_payload={"model":MODEL,"messages":messages,"add_generation_prompt":True,"chat_template_kwargs":{"enable_thinking":enabled}}
+            tokenize_payload={"model":self.model_alias,"messages":messages,"add_generation_prompt":True,"chat_template_kwargs":{"enable_thinking":enabled}}
             token_key=hashlib.sha256(json.dumps({'endpoint':self.base_url,
                 'model_revision':getattr(self,'last_settings',{}).get('model'),
                 'payload':tokenize_payload},sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
@@ -149,7 +150,7 @@ class LLMTransport:
             if count+limit>context_limit:
                 if hasattr(self,'last_diagnostics'):self.last_diagnostics.append({'stage':stage,'attempt':attempt,'prompt_tokens':count,'max_output_tokens':limit,'context_tokens':context_limit,'failure':'budget'})
                 raise AssessmentError("Full "+stage+" request exceeds context budget: "+str(count)+" prompt tokens + "+str(limit)+" reserved output tokens > "+str(context_limit)+". Instructions, proposal and evidence all contribute; evidence is never truncated.",code="budget")
-            payload={"model":MODEL,"messages":messages,"max_tokens":limit,"temperature":0.6 if enabled else 0.2,"top_p":0.95 if enabled else 0.8,"chat_template_kwargs":{"enable_thinking":enabled},"guided_json":guided_schema(schema),"guided_decoding_backend":BACKEND}
+            payload={"model":self.model_alias,"messages":messages,"max_tokens":limit,"temperature":0.6 if enabled else 0.2,"top_p":0.95 if enabled else 0.8,"chat_template_kwargs":{"enable_thinking":enabled},"guided_json":guided_schema(schema),"guided_decoding_backend":BACKEND}
             if enabled:payload['top_k']=20
             remaining=self._deadline-time.monotonic()
             if remaining<=0:raise AssessmentError('Assessment time limit reached; no result saved.',code='timeout')

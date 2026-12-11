@@ -284,3 +284,15 @@ test('compact profile clarification does not repeat candidates beside the cards'
   assert.ok(ui.text().includes('A profession alone does not select a perspective.'))
  } finally { ui.unmount() }
 })
+
+test('architecture v2 keeps the free-text composer during role selection', async () => {
+ const data = snapshot()
+ data.chat.conversation_ui = 'free_text'
+ const ui = await mount(data)
+ try {
+  await ui.click(ui.button('Continue to the conversation'))
+  assert.ok(ui.byId('chat-message'))
+  assert.equal(ui.all().filter((node) => node.props.type === 'radio').length, 0)
+  assert.ok(ui.text().includes('Which point of view would you like to use?'))
+ } finally { ui.unmount() }
+})

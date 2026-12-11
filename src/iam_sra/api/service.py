@@ -1,4 +1,4 @@
-"""Bounded, single-process session/job service; one managed inference lane.
+"""Bounded, single-process session service with isolated candidate jobs.
 
 The existing clients acquire the global non-reentrant LLM transport lock. This
 module never acquires it. Candidate controllers are private copies: expired,
@@ -69,12 +69,13 @@ class Job:
     # Safe process-local diagnostic for operator tests/traces. Never included
     # in JobView or any participant-facing API response.
     diagnostic: dict | None = None
+    cancelled: threading.Event = field(default_factory=threading.Event)
 
 
 class AssessmentService:
     def __init__(self, adapter=None, *, capacity=32, queue_size=8, session_ttl=3600,
                  session_max_age=14400, job_timeout=600, result_ttl=300,
-                 result_capacity=128, clock=time.monotonic):
+                 result_capacity=128, clock=time.monotonic, repository=None, workers=1):
         self.adapter = adapter or ControllerAdapter()
         self.capacity = capacity
         self.session_ttl = session_ttl
@@ -89,10 +90,86 @@ class AssessmentService:
         self.lock = threading.RLock()
         self.queue = Queue(maxsize=queue_size)
         self.stopped = threading.Event()
-        self.worker = threading.Thread(target=self._work, name='iam-sra-inference', daemon=True)
+        self.repository = repository
+        if not 1 <= workers <= 16:
+            raise ValueError('Inference workers must be between 1 and 16.')
+        self.storage_failed = False
+        self.worker_count = workers
+        if self.repository:
+            self.repository.acquire()
+            try:
+                self._restore_sessions()
+            except Exception:
+                self.repository.release()
+                raise
+        self.workers = [threading.Thread(target=self._work, name=f'iam-sra-inference-{n}', daemon=True)
+                        for n in range(workers)]
+        self.worker = self.workers[0]
         self.sweeper = threading.Thread(target=self._sweep, name='iam-sra-expiry', daemon=True)
-        self.worker.start()
+        for worker in self.workers:
+            worker.start()
         self.sweeper.start()
+
+    def _restore_sessions(self):
+        from .session_repository import restore
+        now, wall = self.clock(), time.time()
+        for sid, owner, created, touched, version, body in self.repository.load(self.session_ttl, self.session_max_age):
+            state = body['state']
+            engine = restore(self.adapter.create_chat(state['depth'], state['assisted'], sid), body)
+            pending = body['pending']
+            if pending:
+                version += 1
+            view = self.adapter.present(engine, sid, version)
+            record = Record(sid, owner, engine, now-max(0, wall-created), now-max(0, wall-touched), view,
+                            version=version, generation=body['generation']+bool(pending),
+                            preview=None if pending else body['preview'], retry=pending or body['retry'],
+                            receipts=OrderedDict(body['receipts']))
+            if record.preview:
+                record.preview['binding'] = tuple(record.preview['binding'])
+            self.records[sid] = record
+            if pending:
+                self._persist(record)
+
+    def _persist(self, record):
+        if not self.repository:
+            return
+        from .session_repository import encode
+        job = self.jobs.get(record.busy)
+        pending = {'action': job.action, 'data': job.data} if job else None
+        # Receipts retain only hashes and job IDs on disk, never old response views.
+        receipts = [(key, (digest, (202, {'job_id': response[1]['job_id']})
+                     if 'job_id' in response[1] else (200, {'restored_receipt': True})))
+                    for key, (digest, response) in record.receipts.items()]
+        if record.engine.withdrawn:
+            self._storage_call(self.repository.delete, record.id)
+        else:
+            body = encode(record.engine, generation=record.generation, receipts=receipts,
+                          pending=pending, preview=record.preview, retry=record.retry)
+            self._storage_call(self.repository.save, record.id, record.owner,
+                               time.time()-(self.clock()-record.created), record.version, body)
+
+    def _storage_call(self, operation, *args):
+        if self.storage_failed:
+            raise APIError('storage_unavailable', 503)
+        try:
+            return operation(*args)
+        except (sqlite3.Error, ValueError, OSError):
+            self.storage_failed = True
+            raise APIError('storage_unavailable', 503) from None
+
+    def _set_retention_notice(self, engine):
+        chat = chat_session(engine)
+        if self.repository and chat and chat.messages and chat.messages[0]['act'] == 'introduction':
+            text = chat.messages[0]['text']
+            chat.messages[0]['text'] = text.replace(
+                'Progress is held temporarily in memory; download a copy if you want to keep it. '
+                'Contact follow-up and cross-day resume are unavailable.',
+                'This browser can resume your saved interview until it expires. '
+                'You can download a copy or delete your conversation. Contact follow-up is unavailable.')
+
+    def _owner_key(self, owner):
+        from .session_repository import owner_key
+        return owner_key(owner) if self.repository else owner
 
     def close(self):
         self.stopped.set()
@@ -103,6 +180,8 @@ class AssessmentService:
             for job in self.jobs.values():
                 job.data = {}
                 job.candidate = None
+            if self.repository:
+                self.repository.release()
         # The transport's external deadline bounds requests. A stuck external
         # call cannot be killed safely in a thread; its lane stays occupied and
         # its result is fenced out until the process is shut down.
@@ -110,7 +189,10 @@ class AssessmentService:
     def _sweep(self):
         while not self.stopped.wait(.5):
             with self.lock:
-                self._prune()
+                try:
+                    self._prune()
+                except APIError:
+                    self.storage_failed = True
 
     def _invalidate(self, record):
         record.generation += 1
@@ -124,14 +206,19 @@ class AssessmentService:
                 job.finished = self.clock()
                 job.data = {}
                 job.candidate = None
+                job.cancelled.set()
             record.busy = None
 
     def _prune(self):
+        if self.storage_failed:
+            raise APIError('storage_unavailable', 503)
         now = self.clock()
         for sid, record in list(self.records.items()):
             if now - record.touched >= self.session_ttl or now - record.created >= self.session_max_age:
                 self._invalidate(record)
                 self.expired[sid] = (record.owner, now)
+                if self.repository:
+                    self._storage_call(self.repository.delete, sid)
                 del self.records[sid]
         while len(self.expired) > self.capacity * 2:
             self.expired.popitem(last=False)
@@ -141,6 +228,7 @@ class AssessmentService:
         for job in list(self.jobs.values()):
             if job.status in {'queued', 'running'} and now >= job.deadline:
                 job.status = 'failed'
+                job.cancelled.set()
                 job.error = APIError('timeout', 504).public()
                 job.diagnostic = _job_diagnostic('job_deadline','timeout','timeout')
                 job.finished = now
@@ -152,6 +240,9 @@ class AssessmentService:
                     job.version = record.version
                     record.view['version'] = record.version
                     record.preview = None
+                    if job.action == 'chat_message':
+                        record.retry = {'action': job.action, 'data': job.data}
+                    self._persist(record)
                 job.data = {}
                 job.candidate = None
             if job.finished is not None and now - job.finished >= self.result_ttl:
@@ -162,27 +253,37 @@ class AssessmentService:
 
     def _record(self, sid, owner):
         self._prune()
+        owner = self._owner_key(owner)
         record = self.records.get(sid)
         if not record or record.owner != owner:
             if sid in self.expired and self.expired[sid][0] == owner:
                 raise APIError('session_expired', 410)
             raise APIError('not_found', 404)
-        record.touched = self.clock()
+        now = self.clock()
+        if self.repository and now - record.touched >= min(10, self.session_ttl / 4):
+            self._storage_call(self.repository.touch, sid)
+            record.touched = now
+        elif not self.repository:
+            record.touched = now
         return record
 
     def create(self, owner, mode='legacy', depth='short', assisted=False):
         # Readiness and privacy work take place outside the store lock. Chat uses
         # its own controller and never constructs a legacy composite session.
+        if self.repository and mode != 'chat':
+            raise APIError('invalid_action', 409)
         sid = str(uuid4())
         engine = (self.adapter.create_chat(depth, assisted, sid) if mode == 'chat'
                   else self.adapter.create())
+        self._set_retention_notice(engine)
         view = self.adapter.present(engine, sid, 0)
         with self.lock:
             self._prune()
             if len(self.records) >= self.capacity:
                 raise APIError('capacity', 503)
             now = self.clock()
-            record = Record(sid, owner, engine, now, now, view)
+            record = Record(sid, self._owner_key(owner), engine, now, now, view)
+            self._persist(record)
             self.records[sid] = record
             return self._view(record)
 
@@ -190,7 +291,7 @@ class AssessmentService:
         with self.lock:
             self._prune()
             return [{'id': record.id, 'version': record.version, 'state': record.view['state'], 'mode': 'chat' if chat_session(record.engine) is not None else 'legacy'}
-                    for record in self.records.values() if record.owner == owner]
+                    for record in self.records.values() if record.owner == self._owner_key(owner)]
 
     def developer_trace(self, sid):
         """Return only the safe, non-participant trace for a dev-authorised caller."""
@@ -218,6 +319,8 @@ class AssessmentService:
                          'fields': deepcopy(record.preview['data']),
                          'message': 'Private details were removed. Confirm this cleaned text only if it still says what you meant.'},
                      retry_draft=deepcopy(record.retry))
+        if self.repository and 'chat' in value:
+            value['chat']['retention'] = 'authorised_browser_until_expiry'
         if record.busy:
             value['allowed_actions'] = ['reset']
         elif record.preview:
@@ -250,6 +353,7 @@ class AssessmentService:
         record.receipts[key] = (fingerprint, deepcopy(result))
         while len(record.receipts) > 128:
             record.receipts.popitem(last=False)
+        self._persist(record)
         return result
 
     def submit(self, sid, owner, raw):
@@ -271,6 +375,7 @@ class AssessmentService:
                 record.preview = None
                 record.version += 1
                 submission_version = record.version
+                self._persist(record)
             chat=chat_session(record.engine)
             city_answer=bool(chat and chat.objective=='area')
         cleaned, changed = self.adapter.prepare(action, data, city_answer=city_answer)
@@ -282,7 +387,7 @@ class AssessmentService:
                 if previous != fingerprint:
                     raise APIError('duplicate_conflict', 409)
                 previous_job = response[1].get('job_id')
-                if previous_job and previous_job not in self.jobs:
+                if response[1].get('restored_receipt') or (previous_job and previous_job not in self.jobs):
                     return 200, {'session': self._view(record), 'duplicate': True, 'result_expired': True}
                 return deepcopy(response)
             if submission_version != record.version:
@@ -327,6 +432,7 @@ class AssessmentService:
         old_chat = chat_session(record.engine)
         engine = (self.adapter.create_chat(old_chat.depth, old_chat.assisted, sid)
                   if old_chat is not None else self.adapter.create())
+        self._set_retention_notice(engine)
         new_view = self.adapter.present(engine, sid, 0)
         with self.lock:
             record = self._record(sid, owner)
@@ -338,8 +444,7 @@ class AssessmentService:
             return self._receipt(record, key, fingerprint, (200, {'session': self._view(record)}))
 
     def _enqueue(self, record, action, cleaned, key, fingerprint):
-        # Reserve before changing the revision. The queue has one controlled
-        # worker; the HTTP threads never take the engine's LLM transport lock.
+        # Reserve before changing the revision. Only a worker calls inference.
         if self.queue.full():
             raise APIError('queue_full', 429)
         if action in {'back', 'edit_answer', 'edit_context', 'correct_interpretation', 'indicator_edit', 'indicator_back', 'indicator_correct', 'select_indicators', 'start_assessment', 'indicator_scope', 'indicator_add_information', 'indicator_link','indicator_case'}:
@@ -381,7 +486,12 @@ class AssessmentService:
                 returned = None
                 phase = 'controller_action'
                 try:
-                    returned = self.adapter.apply(candidate, job.action, data, job.deadline)
+                    from ..inference import cancellation
+                    token = cancellation.set(job.cancelled)
+                    try:
+                        returned = self.adapter.apply(candidate, job.action, data, job.deadline)
+                    finally:
+                        cancellation.reset(token)
                     phase = 'response_view_export'
                     view = self.adapter.present(candidate, job.session_id, job.version + 1)
                 except APIError as exc:
@@ -402,7 +512,7 @@ class AssessmentService:
                     diagnostic['privacy_field_paths']=[p for p in paths
                         if re.fullmatch(r'[A-Za-z0-9_.\[\]-]{1,160}',p)]
                 except AssessmentError as exc:
-                    failure = APIError(exc.code if exc.code in {'timeout','gpu_unavailable'} else 'model_failure', 503)
+                    failure = APIError(exc.code if exc.code in {'timeout','gpu_unavailable','service_busy'} else 'model_failure', 503)
                     diagnostic=_job_diagnostic(phase,'assessment_error',exc.code)
                 except Exception:
                     # No exception repr, traceback, model text or server address
@@ -446,9 +556,13 @@ class AssessmentService:
                         record.view['returned_text'] = returned
                         record.retry = None
                         job.status = 'completed'
+                    self._persist(record)
                     job.version = record.version
                     job.finished = self.clock()
                     job.data, job.candidate = {}, None
+            except APIError:
+                # A failed durable write fences subsequent reads and jobs out.
+                continue
             finally:
                 self.queue.task_done()
 
@@ -456,7 +570,7 @@ class AssessmentService:
         with self.lock:
             self._prune()
             job = self.jobs.get(jid)
-            if not job or job.owner != owner:
+            if not job or job.owner != self._owner_key(owner):
                 raise APIError('not_found', 404)
             record = self._record(job.session_id, owner)
             # A timeout remains observable as a failure; correction/reset results
@@ -474,6 +588,8 @@ class AssessmentService:
             record = self._record(sid, owner)
             if record.busy:
                 raise APIError('session_busy', 409)
+            if getattr(record.engine, 'withdrawn', False):
+                raise APIError('not_found', 404)
             if chat_session(record.engine) is None and record.engine.state != 'final':
                 raise APIError('invalid_action', 409)
             candidate, generation, version = deepcopy(record.engine), record.generation, record.version
@@ -486,6 +602,24 @@ class AssessmentService:
         with self.lock:
             record = self._record(sid, owner)
             if record.generation != generation or record.version != version or record.busy:
+                raise APIError('stale_action', 409)
+        return value
+
+    def research_export(self, sid):
+        from ..research_record import research_record
+        with self.lock:
+            self._prune()
+            record = self.records.get(sid)
+            chat = chat_session(record.engine) if record else None
+            if chat is None or chat.withdrawn or not chat.architecture_v2:
+                raise APIError('not_found', 404)
+            if record.busy:
+                raise APIError('session_busy', 409)
+            candidate, version = deepcopy(chat), record.version
+        value = research_record(candidate)
+        with self.lock:
+            self._prune()
+            if self.records.get(sid) is not record or record.version != version or record.busy:
                 raise APIError('stale_action', 409)
         return value
 
@@ -556,5 +690,7 @@ class AssessmentService:
             if record.version != expected_version:
                 raise APIError('stale_action', 409)
             self._invalidate(record)
-            self.expired[sid] = (owner, self.clock())
+            if self.repository:
+                self._storage_call(self.repository.delete, sid)
+            self.expired[sid] = (self._owner_key(owner), self.clock())
             del self.records[sid]

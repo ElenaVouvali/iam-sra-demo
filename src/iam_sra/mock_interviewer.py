@@ -1,0 +1,38 @@
+"""Small labelled synthetic rehearsal script for an offline browser demonstration."""
+import json
+
+from .fn_interview import FNInterview
+
+
+def demo_response(_system, payload, _schema):
+    """Drive the real harness through valid wire shapes without semantic scoring."""
+    user = json.loads(payload)
+    if 'indicators' in user:
+        return {'decisions': [
+            {'indicator_id': item['indicator_id'], 'applicability': 'undetermined', 'evidence': [],
+             'match': None, 'reason': 'Offline synthetic rehearsal leaves this indicator unassessed.'}
+            for item in user['indicators']]}
+    if 'anchors' in user:
+        return {'selected_anchor_id': None, 'boundary_direction': None, 'citations': [],
+                'explanation': 'The offline rehearsal does not make a semantic readiness judgment.',
+                'boundary': None, 'material_conflict': False, 'evidence_incomplete': True,
+                'consistency_check': 'consistent', 'consistency_evidence_ids': []}
+    fn = user.get('fn', {})
+    if not user.get('answer'):
+        return {'message': user.get('last_question') or 'Which point would you like to clarify?'}
+    answer = user['answer']
+    goal = fn['evidence_goal']
+    eligible = fn.get('eligible_next_objectives', [])
+    target = eligible[0]['goal_id'] if eligible else None
+    node = FNInterview().current(user['profile'], user['depth'], target)
+    return {
+        'message': node['canonical_question'] if node else 'Thank you for sharing your views.',
+        'general_information': '',
+        'interpretation': {
+            'action': 'advance' if target else 'conclude', 'answer_kind': 'uncertain',
+            'current_goal_addressed': True, 'answer_quote': answer,
+            'coverage': [{'goal': goal, 'evidence_id': user['current_answer_id'],
+                          'quote': answer, 'status': 'unknown', 'answer_kind': 'uncertain'}],
+            'next_goal_id': target,
+        },
+    }
