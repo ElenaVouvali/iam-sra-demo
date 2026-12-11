@@ -16,3 +16,23 @@ def test_rag_is_profile_contextual_bounded_and_provenance_preserving():
 def test_rag_unavailable_is_not_a_permission_or_interview_stop():
     result=retrieve_chat_context(None,'citizen','short','nesting birds and wildlife')
     assert result=={'guidance':[],'passages':[],'status':'corpus_unavailable'}
+
+
+def test_chat_retrieval_abstains_when_lexical_rank_has_no_overlap(monkeypatch):
+    import iam_sra.chat_retrieval as retrieval
+    monkeypatch.setattr(retrieval,'explanation_collection',lambda _: {'passages':[
+        {'id':'p1','search_text':'measured residential noise and aircraft sound'}]})
+    result=retrieve_chat_context({'fixture':True},None,'short','Coimbra hospital participation',limit=2)
+    assert result['passages']==[]
+    assert result['status']=='no_applicable_source'
+
+
+def test_chat_retrieval_keeps_a_lexically_relevant_registered_passage(monkeypatch):
+    import iam_sra.chat_retrieval as retrieval
+    passage={'id':'p1','search_text':'measured residential noise and aircraft sound',
+        'source_status':'registered','source':{'document':'FN source','locator':'p. 1','sha256':'a'*64},
+        'permitted_use':['explanation']}
+    monkeypatch.setattr(retrieval,'explanation_collection',lambda _: {'passages':[passage]})
+    result=retrieve_chat_context({'fixture':True},None,'short','residential noise measurement',limit=2)
+    assert [row['id'] for row in result['passages']]==['p1']
+    assert result['passages'][0]['source']['sha256']=='a'*64

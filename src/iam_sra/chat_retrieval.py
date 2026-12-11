@@ -11,6 +11,11 @@ from .privacy import require_safe_data
 from .chat_policy import objectives, rubric
 
 
+def _relevant_only(query, records):
+    """Abstain on lexical no-match results without changing shared retrieval."""
+    return [row for row in records if float(row.get('retrieval_score', 0) or 0) > 0]
+
+
 def retrieve_chat_context(collection, profile, depth, query, limit=3):
     if not collection:
         return {"guidance": [], "passages": [], "status": "corpus_unavailable"}
@@ -27,13 +32,14 @@ def retrieve_chat_context(collection, profile, depth, query, limit=3):
         "source_type": "methodological_guidance",
         "permitted_use": "Interviewing guidance only; not respondent evidence or scoring authority.",
     } for row in adapted]
-    guidance = rank(query, guidance_records, limit=3) if guidance_records else []
+    guidance = (_relevant_only(query, rank(query, guidance_records, limit=3))
+                if guidance_records else [])
 
     # Source-checked explanatory passages are the reusable RAG collection.
     # They are data, not system/developer instructions or respondent evidence.
     try:
         corpus = explanation_collection(collection)
-        passages = rank(query, corpus["passages"], limit=limit)
+        passages = _relevant_only(query, rank(query, corpus["passages"], limit=limit))
     except (KeyError, TypeError, ValueError):
         passages = []
     for passage in passages:

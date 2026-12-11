@@ -368,7 +368,8 @@ class ChatSession:
         # Rank optional background using the actual screened answer. Concatenating
         # unrelated city/choice/evidence fields creates new prose that can be
         # misread as a person's name. Scope/memory remain structured below.
-        query = answer
+        from .fn_information import information_request_text
+        query = information_request_text(answer) or answer
         retrieval = retrieve_chat_context(self.corpus, self.profile, self.depth, query)
         self._last_decision['retrieval'] = retrieval
         model_led_active = self._model_led_active()
@@ -913,207 +914,88 @@ class ChatSession:
                                         'reason':getattr(exc,'code','unavailable_or_ineligible')})
 
     def _respond_to_information_need(self, text, result=None, row=None, goal=None, retrieved_context=None):
-        """Answer a direct request once, separately from respondent evidence.
+        """Record one grounded explanation separately from respondent evidence.
 
-        Source-critical definitions use registered FN wording. Other answers
-        are short, clearly authored general explanations; city-specific facts
-        are never inferred. This works independently of legacy adaptive mode.
+        Classification and wording selection are pure helpers in
+        :mod:`fn_information`; this method alone mutates session exposures and
+        messages so information cannot enter the readiness evidence ledger.
         """
-        from .adaptive_interview import (GENERAL_BACKGROUND, direct_information_request,
-                                         information_need_kinds, information_request_text)
-        interpretation=(result or {}).get('interpretation') or {}
-        aliases={'healthcare_applications':'delivery_basics','other':'clarify_current_question',
-            'accountability':'local_process'}
-        retrieved=None
-        if (result or {}).get('proposed_action')=='provide_information':
-            allowed={p['id']:p for p in (retrieved_context or {}).get('passages',[])}
-            retrieved=next((allowed[sid] for sid in (result or {}).get('source_ids',[]) if sid in allowed),None)
-        kind=interpretation.get('information_request')
-        quote=interpretation.get('information_request_quote') or ''
-        if kind and (not quote or quote not in text or not information_need_kinds(quote)
-                     or not direct_information_request(quote)):
-            kind=None
-        # Answer only requests actually present in the participant's message.
-        # The model annotation can identify the request, while the conservative
-        # request detector catches a second explicit question in a mixed answer.
-        request_text=information_request_text(text)
-        inferred=information_need_kinds(request_text) if request_text and direct_information_request(text) else []
-        current_goal=goal or self.objective
-        kind_is_grounded=False
-        if kind:
-            quote_kinds=information_need_kinds(information_request_text(quote or text))
-            tagged=aliases.get(kind,kind)
-            quote_categories={aliases.get(value,value) for value in quote_kinds}
-            kind_is_grounded=tagged in quote_categories
-            # Generic clarification language is interpreted against the active
-            # objective, but cannot override a more specific request category.
-            if quote_categories=={'clarify_current_question'}:
-                if current_goal in {'drone_recognition','drone_description','drone_explanation'}:
-                    kind_is_grounded=tagged=='drone_definition'
-                elif current_goal in {'healthcare_awareness','healthcare_detail','delivery_purpose'}:
-                    kind_is_grounded=tagged in {'delivery_basics','sample_delivery_example'}
-                    if (not kind_is_grounded and tagged=='drone_definition'
-                            and re.search(r'\bdrone\b',text,re.I)
-                            and re.search(r"\b(?:don't know|do not know|what|explain)\b",text,re.I)):
-                        kind_is_grounded=True
-                elif (current_goal in {'accountability','decisions','decisions_should'}
-                        and tagged in {'local_process','accountability'}
-                        and re.search(r'\b(?:complaint\w*|responsib\w*|accountab\w*|decision\w*|who decides|who is involved)\b',text,re.I)):
-                    kind_is_grounded=True
-        grounded_kind=kind if kind and kind_is_grounded else None
-        if grounded_kind and inferred==['clarify_current_question']:
-            inferred=[]
-        kinds=list(dict.fromkeys(aliases.get(value,value)
-            for value in ([grounded_kind] if grounded_kind else [])+inferred))[:2]
-        if not kinds and retrieved and ('?' in text or re.search(r'\b(?:explain|tell me|what|how|could you|can you)\b',text,re.I)):
-            kinds=['clarify_current_question']
-        if kinds and kinds[0] in {'clarify_current_question','other'}:
-            if (current_goal in {'drone_recognition','drone_description','drone_explanation','drone_uses'}
-                    and re.search(r'\bhow (?:does|do|can) (?:a |the )?(?:drone|it)\b.*\bwork\b',text,re.I)):
-                kinds[0]='drone_mechanics'
-            elif current_goal in {'drone_recognition','drone_description','drone_explanation'} and re.search(r'\b(?:drone|what do you mean|don.t understand|explain|example)\b',text,re.I):
-                kinds[0]='drone_definition'
-            elif current_goal in {'healthcare_awareness','healthcare_detail','delivery_purpose'} and re.search(r'\b(?:healthcare|medical|hospital|medicine|blood|sample|example|use)\b',text,re.I):
-                kinds[0]='healthcare_applications'
-            elif current_goal in {'accountability','decisions','decisions_should'} and re.search(r'\b(?:complaint\w*|responsib\w*|accountab\w*|decision\w*|who decides|who is involved)\b',text,re.I):
-                kinds[0]='local_process'
-        explicit_definition_request=bool(re.search(
-            r'\b(?:what is|what are|what do you mean by|define|describe) (?:a |an |the )?drone\b|'
-            r'\bwhat (?:a |the )?drone is\b|\bexplain what (?:a |the )?drone is\b',text,re.I))
-        if (current_goal in {'drone_recognition','drone_description','drone_explanation'}
-                and re.search(r'\b(?:explain|clarify|example|what do you mean)\b',request_text,re.I)):
-            explicit_definition_request=True
-        if not explicit_definition_request:
-            kinds=[category for category in kinds if category!='drone_definition']
-        if not kinds:
+        from .fn_information import classify_information_request, select_information_responses
+
+        result = result if isinstance(result, dict) else {}
+        interpretation = result.get('interpretation') or {}
+        retrieved_context = retrieved_context if isinstance(retrieved_context, dict) else {}
+        retrieved = None
+        if result.get('proposed_action') == 'provide_information':
+            allowed = {passage['id']: passage for passage in retrieved_context.get('passages', [])}
+            retrieved = next((allowed[sid] for sid in result.get('source_ids', []) if sid in allowed), None)
+
+        current_goal = goal or self.objective
+        request = classify_information_request(
+            text, interpretation, current_goal, retrieved=bool(retrieved), exposures=self.exposures)
+        categories = request['categories']
+        if not categories:
             return False
-        kinds=list(dict.fromkeys(aliases.get(value,value) for value in kinds))
-        categories=kinds
-        request_span=quote or request_text or text
-        request_key=re.sub(r'\W+',' ',request_span.casefold()).strip()
-        if request_key and any(
-                re.sub(r'\W+',' ',str(item.get('request_quote','')).casefold()).strip()==request_key
-                and set(item.get('categories',[])) & set(categories)
-                for item in self.exposures):
+        if request['duplicate']:
             self.routing_events.append({'event':'duplicate_information_request_not_repeated',
                 'request_objective':current_goal,'categories':categories,
                 'evidence_id':row.get('id') if row else None})
             return False
-        previously_supplied_sentences={
-            re.sub(r'[^a-z0-9]+',' ',sentence.casefold()).strip()
-            for exposure in self.exposures
-            for sentence in re.split(r'(?<=[.!?])\s+',exposure.get('text',''))
-            if sentence.strip()}
-        previously_supplied_categories={category for exposure in self.exposures
-            for category in exposure.get('categories',[])}
-        repeated_explanation_categories=[]
-        explanations=[]
-        linked_question=next((m for m in self.messages if row and m.get('id')==row.get('in_reply_to')),None)
-        for category in categories:
-            background=GENERAL_BACKGROUND.get(category)
-            source_passage_used=False
-            if retrieved and len(categories)==1:
-                candidate=retrieved['text']
-                fresh_sentences=[sentence for sentence in re.split(r'(?<=[.!?])\s+',candidate)
-                    if sentence.strip() and re.sub(r'[^a-z0-9]+',' ',sentence.casefold()).strip()
-                    not in previously_supplied_sentences]
-                if fresh_sentences:
-                    background=' '.join(fresh_sentences)
-                    source_passage_used=True
-            if category in {'local_process','local_activity'} and category in previously_supplied_categories:
-                background=('I still do not have verified details about that local process or service.')
-                source_passage_used=False
-                repeated_explanation_categories.append(category)
-            if category=='noise_wildlife_evidence' and category in previously_supplied_categories:
-                background=('I still do not have verified noise measurements, wildlife-test results or local monitoring details.')
-                source_passage_used=False
-                repeated_explanation_categories.append(category)
-            if not retrieved and category=='drone_mechanics':
-                background=('The earlier description only established that a drone flies without a pilot sitting inside it. '
-                    'I do not have verified technical details here about how a particular model is powered, controlled '
-                    'or navigated.')
-            if not retrieved and category=='noise_wildlife_evidence':
-                background=GENERAL_BACKGROUND[category]
-            if not retrieved and category=='clarify_current_question':
-                node=self.fn.current(self.profile,self.depth,current_goal)
-                current_question=(linked_question or {}).get('text') or (node or {}).get('canonical_question','')
-                city=self.context.get('city') or 'your area'
-                if re.search(r'\b(?:why are you asking|why do you ask)\b',quote or text,re.I):
-                    background=('I ask to understand what people know, have experienced and would want considered. '
-                        'There are no right answers, and the questions do not assume that a drone service operates in '+city+'.')
-                elif current_goal in {'decisions','decisions_should','meaningful'}:
-                    background=('I mean who might be involved in deciding whether a healthcare drone service is introduced, '
-                        'and how people affected could share their views. I do not have verified information about the '
-                        'actual process in '+city+'. It is fine to say you do not know.')
-                elif current_goal in {'conditions','requirements_open'}:
-                    background=('I am asking what, if anything, you would want changed, added or required before a service '
-                        'became regular. You can say you would require nothing or that you are unsure.')
-                elif current_goal=='evaluation_evidence':
-                    background=('I mean what information or experience would help you judge whether a proposed service is '
-                        'useful and compare its effects with alternatives. It is fine to say you do not know yet.')
-                elif current_goal=='opportunity':
-                    background=('I mean whether you have ever had a real chance or invitation to share your views about '
-                        'this kind of decision. A hypothetical future opportunity does not count as past participation.')
-                elif current_goal=='participation':
-                    background=('I am asking what you actually did on that occasion. If nothing happened or you would '
-                        'rather not describe it, you can say so.')
-                elif current_goal in {'problem_action','accountability','escalation'}:
-                    background=('I mean what you would expect to do if a service were operating and you noticed a problem. '
-                        'I do not have verified local complaint or escalation details for '+city+'.')
-                elif current_goal=='ongoing_role':
-                    background=('I am asking whether residents should continue to have a role if a service becomes regular, '
-                        'and what that role might look like. This is about your view, not a claim that a service exists.')
-                elif re.search(r'\b(?:how.*work|how.*operate)\b',current_question,re.I):
-                    background=('The approved description establishes that a drone is an aircraft that can fly '
-                        'without a pilot sitting inside it. I do not have verified technical details here about '
-                        'how a particular model is controlled or powered.')
-                else:
-                    stage=self.fn.stage_for(self.profile,self.depth,current_goal)
-                    purpose=(stage or {}).get('purpose') or 'the topic in this question'
-                    background=('You can answer from your experience, expectations or what you have heard. '
-                        'It is also fine to say that you are unsure or do not know.')
-            if not background:
-                background=('I do not have verified information to answer that specific question. I can keep '
-                            'the point open and continue using what you know or would expect.')
-            explanations.append((category,background,source_passage_used))
-        # Keep answers concise and in the participant's requested scope. Each
-        # source/request remains a separately traceable exposure, not evidence.
+
+        linked_question = next((message for message in self.messages
+            if row and message.get('id') == row.get('in_reply_to')), None)
+        current_question = ((linked_question or {}).get('text')
+            or (self.fn.current(self.profile, self.depth, current_goal) or {}).get('canonical_question', ''))
+        plans = select_information_responses(
+            categories, retrieved, self.exposures, current_goal, current_question,
+            self.context.get('city') or '', request_text=request['request_quote'])
+        if not plans:
+            return False
+
         self.information_needs_handled.extend(categories)
-        source_record=deepcopy(self._rubric()['source']) if self.profile else {}
-        exposure_ids=[]
-        for category,background,source_passage_used in explanations:
+        source_record = deepcopy(self._rubric()['source']) if self.profile else {}
+        exposure_ids = []
+        for plan in plans:
+            category, answer = plan['category'], plan['text']
+            source_passage_used = plan['source_passage_used']
             if source_passage_used:
-                source_meta=deepcopy(retrieved.get('source',{}))
-                source_meta['locator']=source_meta.get('locator','registered retrieved passage')
-                source_meta['status']=source_meta.get('status','registered_retrieval')
-                exposure_kind='retrieved_source_information'
-            elif category=='drone_definition':
-                source_meta={**source_record,'locator':'SRAA Citizen interview example, drone explanation (registered FN wording)',
-                             'status':'registered_source_wording'}
-                exposure_kind='FN_explanation'
+                source_meta = deepcopy(retrieved.get('source', {}))
+                source_meta['locator'] = source_meta.get('locator', 'registered retrieved passage')
+                source_meta['status'] = source_meta.get('status', 'registered_retrieval')
+                exposure_kind = 'retrieved_source_information'
+            elif category == 'drone_definition':
+                source_meta = {**source_record,
+                    'locator':'SRAA Citizen interview example, drone explanation (registered FN wording)',
+                    'status':'registered_source_wording'}
+                exposure_kind = 'FN_explanation'
             else:
-                source_meta={**source_record,'locator':'Authored general explanation; not a claim about local deployment',
-                             'status':'author_adaptation_not_verbatim_FN'}
-                exposure_kind='authored_general_background'
-            exposure_id=f'x{len(self.exposures)+1}'
+                source_meta = {**source_record,
+                    'locator':'Authored general explanation; not a claim about local deployment',
+                    'status':'author_adaptation_not_verbatim_FN'}
+                exposure_kind = 'authored_general_background'
+
+            exposure_id = f'x{len(self.exposures)+1}'
             exposure_ids.append(exposure_id)
             self.exposures.append({'id':exposure_id,'kind':exposure_kind,'categories':[category],
-                'text':background,'source':source_meta,'source_id':retrieved.get('id') if source_passage_used else None,
-                'request_quote':request_span[:500],
+                'text':answer,'source':source_meta,'source_id':retrieved.get('id') if source_passage_used else None,
+                'request_quote':request['request_quote'][:500],
                 'request_evidence_id':row.get('id') if row else None,
-                'request_objective':current_goal,'clarifies_question_id':(linked_question or {}).get('id') if category=='clarify_current_question' else None,
+                'request_objective':current_goal,
+                'clarifies_question_id':(linked_question or {}).get('id') if category=='clarify_current_question' else None,
                 'clarifies_question':(linked_question or {}).get('text') if category=='clarify_current_question' else None,
-                'prior_knowledge':False,
-                'newly_supplied_information':True,'actual_activity':False,'revision':self.revision})
-            if row is not None:row.setdefault('information_exposure_ids',[]).append(exposure_id)
-        answer_text=' '.join(text for _,text,_ in explanations)
-        self._assistant(answer_text,act='supplied_information')
+                'prior_knowledge':False,'newly_supplied_information':True,
+                'actual_activity':False,'revision':self.revision})
+            if row is not None:
+                row.setdefault('information_exposure_ids', []).append(exposure_id)
+
+        self._assistant(' '.join(plan['text'] for plan in plans), act='supplied_information')
         self.routing_events.append({'event':'responded_to_information_need',
             'categories':categories,'request_evidence_id':row.get('id') if row else None,
             'evidence_scope':'information_exposure_only','prior_knowledge':False})
-        if repeated_explanation_categories:
+        repeated = [plan['category'] for plan in plans if plan['repeated_category']]
+        if repeated:
             self.routing_events.append({'event':'repeat_explanation_shortened',
-                'categories':repeated_explanation_categories,'prior_explanation_reused':True})
+                'categories':repeated,'prior_explanation_reused':True})
         return True
 
     def _raised_topics(self):

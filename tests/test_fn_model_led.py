@@ -704,6 +704,42 @@ def test_direct_information_requests_are_separated_from_service_conditions():
     assert 'drone_definition' not in kinds
 
 
+def test_extracted_information_helpers_answer_requests_without_reclassifying_conditions():
+    from iam_sra.fn_information import classify_information_request,select_information_responses
+    asked='Could you explain how healthcare drones might deliver blood samples?'
+    classified=classify_information_request(asked,goal='healthcare_awareness')
+    assert 'sample_delivery_example' in classified['categories']
+    explanation=select_information_responses(classified['categories'],goal='healthcare_awareness',
+        request_text=classified['request_quote'])
+    assert 'clinic' in explanation[0]['text'] and 'laboratory' in explanation[0]['text']
+    condition='What information should the city publish about the service?'
+    assert not classify_information_request(condition)['categories']
+
+
+def test_information_helpers_bound_local_claims_and_preserve_exposure_history():
+    from iam_sra.fn_information import classify_information_request,select_information_responses
+    question='Is this healthcare drone service already operating in Coimbra?'
+    classified=classify_information_request(question,goal='healthcare_awareness')
+    assert 'local_activity' in classified['categories']
+    answer=select_information_responses(classified['categories'],city='Coimbra',
+        request_text=classified['request_quote'])[0]['text']
+    assert 'do not have verified information' in answer
+    assert 'operates in Coimbra' not in answer
+    exposures=[{'request_quote':classified['request_quote'],'categories':['local_activity']}]
+    assert classify_information_request(question,goal='healthcare_awareness',exposures=exposures)['duplicate']
+
+
+def test_model_led_and_controller_prompts_are_explicit_and_versioned():
+    from iam_sra.chat_client import (FN_SYSTEM,MODEL_LED_FN_SYSTEM,FN_SYSTEM_VERSION,
+        MODEL_LED_FN_SYSTEM_VERSION)
+    assert 'Python selects the next objective and canonical question' in FN_SYSTEM
+    assert 'propose the next objective and question' in MODEL_LED_FN_SYSTEM
+    assert 'Python validates' in MODEL_LED_FN_SYSTEM
+    assert 'Never calculate CRL, ORL or TRL during an interview turn' in MODEL_LED_FN_SYSTEM
+    assert FN_SYSTEM_VERSION != MODEL_LED_FN_SYSTEM_VERSION
+    assert 'Python supplies the next canonical question' not in MODEL_LED_FN_SYSTEM
+
+
 def test_retrieved_explanation_does_not_repeat_a_previously_supplied_drone_definition(monkeypatch):
     s=_start(monkeypatch);s.profile='citizen';s.depth='short';s.stage='conversation'
     s.context['city']='Coimbra';s.objective='healthcare_awareness'
