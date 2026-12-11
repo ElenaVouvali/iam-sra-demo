@@ -173,6 +173,7 @@ class ChatSession:
         self.depth = depth
         self.depth_selection = None
         self.depth_history = []
+        self.architecture_v2 = False
         self.synthetic = synthetic
         self.assisted = assisted
         self.corpus = deepcopy(corpus)
@@ -370,11 +371,22 @@ class ChatSession:
         # misread as a person's name. Scope/memory remain structured below.
         from .fn_information import information_request_text
         query = information_request_text(answer) or answer
-        retrieval = retrieve_chat_context(self.corpus, self.profile, self.depth, query)
+        if self.architecture_v2:
+            from .chat_retrieval import search_iamcc_knowledge
+            retrieval = (search_iamcc_knowledge(self.corpus, query, profile=self.profile)
+                         if information_request_text(answer) else {'passages': [], 'guidance': [], 'status': 'not_requested'})
+            # Keep registered project excerpts on the server. They can support
+            # screened local answers without being sent to hosted inference.
+            if self.model_provenance.get('provider') in {'openai', 'anthropic'}:
+                retrieval = {'passages': [], 'guidance': [], 'status': 'server_only'}
+        else:
+            retrieval = retrieve_chat_context(self.corpus, self.profile, self.depth, query)
         self._last_decision['retrieval'] = retrieval
         model_led_active = self._model_led_active()
         fn_snapshot=self.fn.snapshot(self.profile,self.depth,self.objective,self.context,self.concerns,
                                      model_led_active=model_led_active)
+        if self.architecture_v2:
+            fn_snapshot['natural_v2'] = True
         if model_led_active:
             self._last_decision['eligible_next_objectives']=deepcopy(fn_snapshot.get('eligible_next_objectives',[]))
         return {'answer': answer, 'profile': self.profile, 'context': self.context,
@@ -1967,7 +1979,7 @@ class ChatSession:
             self.suggestion['scoring_outcome']='not_run_operational_limit'
         if score_client and scale and scope_ready and originals and self.calls + 4 <= self.limits['calls']:
             from .model_spec import thinking_enabled
-            if not thinking_enabled() and sum(len(m['text']) for m in originals) > 5000:
+            if not getattr(score_client, 'provider', None) and not thinking_enabled() and sum(len(m['text']) for m in originals) > 5000:
                 self.suggestion['gaps'] = ['Complete original evidence exceeds this bounded judgment request. No evidence was silently omitted.']
             else:
                 payload = {'profile': self.profile, 'scope': self.context, 'anchors': scale['anchors'],

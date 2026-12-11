@@ -1,0 +1,3 @@
+# Optional backend SDKs. Install separately from GPU runtime and offline CI.
+openai>=2,<3
+anthropic>=0.84,<1

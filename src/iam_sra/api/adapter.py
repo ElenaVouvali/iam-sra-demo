@@ -78,9 +78,10 @@ def estimate(value):
 
 
 class ControllerAdapter:
-    def __init__(self, engine_factory=None, clients_factory=None, readiness=None):
+    def __init__(self, engine_factory=None, clients_factory=None, readiness=None, provider=None):
         self.engine_factory = engine_factory or ConversationSession
         self.clients_factory = clients_factory
+        self.provider = provider
         self.readiness_override = readiness
         self.fixture = engine_factory is not None
         self._collection = None
@@ -145,8 +146,15 @@ class ControllerAdapter:
                 corpus = getattr(fixture_engine, 'collection', self._collection)
             else:
                 bank, corpus = load_bank(), self._collection
-            return ChatSession(bank, depth, self.fixture or os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') == '1',
+            chat = ChatSession(bank, depth, self.fixture or os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL') == '1',
                                assisted, corpus, session_id=session_id)
+            chat.architecture_v2 = self.provider is not None or os.getenv('IAM_SRA_ARCHITECTURE_V2') == '1'
+            if chat.architecture_v2:
+                chat.fn.strategy = 'model_led_fn'
+                chat.inference_configuration = {'fn_interview_strategy': chat.fn.strategy}
+                if self.provider is not None:
+                    chat.model_provenance = {'provider': self.provider.name, 'model': self.provider.model}
+            return chat
         except PrivacyError as exc:
             raise APIError(exc.code, 503) from None
         except (ValueError, OSError, KeyError, AssessmentError):
@@ -327,7 +335,10 @@ class ControllerAdapter:
             from ..chat_client import ChatClient
             from ..indicator_client import IndicatorClient
             from ..chat_score import ChatScoreClient
-            clients = {'chat': ChatClient(), 'indicator': IndicatorClient(), 'chat_score': ChatScoreClient()}
+            if self.provider is not None and not engine.synthetic:
+                raise APIError('invalid_action', 409)
+            clients = {'chat': ChatClient(provider=self.provider), 'indicator': IndicatorClient(provider=self.provider),
+                       'chat_score': ChatScoreClient(provider=self.provider)}
         elif self.clients_factory:
             clients = self.clients_factory(engine)
         else:

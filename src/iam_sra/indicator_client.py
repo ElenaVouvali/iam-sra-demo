@@ -8,7 +8,7 @@ from pydantic import Field
 from .schemas import Strict
 from .assessment import AssessmentError
 from .conversation_client import ConversationClient
-from .llm_client import _LOCK, STAGE_LIMITS
+from .llm_client import STAGE_LIMITS
 from .privacy import require_safe_data
 
 POLICY = 'indicator-matching-draft-2.0.1'
@@ -156,7 +156,7 @@ class IndicatorClient(ConversationClient):
                    'criterion': indicator['assessment_criteria'][profile]['text'],
                    'scope': planning_scope(scope), 'question': question, 'answer': answer, 'interpretation_feedback': feedback,
                    'follow_up_candidates': [{k: q[k] for k in ('id','text','purpose','ask_when')} for q in candidates]}
-        with _LOCK:
+        with self.inference_lock():
             self._start()
             with httpx.Client(trust_env=False) as http:
                 schema=Reading.model_json_schema()
@@ -232,7 +232,7 @@ class IndicatorClient(ConversationClient):
                 raise AssessmentError('Statement IDs must be the trusted assessment keys.', code='evidence')
             value['assessments'] = [dict(statement_id=key, **assessments[key]) for key in ids]
             return validate_match(value, statements, evidence, scope, evidence_contract)
-        with _LOCK:
+        with self.inference_lock():
             self._start()
             with httpx.Client(trust_env=False) as http:
                 return self._request(http, 'indicator_match', system, payload, schema,

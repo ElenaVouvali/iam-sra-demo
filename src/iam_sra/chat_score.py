@@ -7,7 +7,7 @@ from pydantic import Field
 from typing import Literal
 from .schemas import Strict
 from .conversation_client import ConversationClient
-from .llm_client import _LOCK, STAGE_LIMITS
+from .llm_client import STAGE_LIMITS
 from .assessment import AssessmentError
 from .privacy import require_safe_data
 from .chat_policy import POLICY
@@ -406,7 +406,7 @@ class ChatScoreClient(ConversationClient):
             validated=validate_profile_match(candidate, payload)
             self.last_score_diagnostics['citation_quote_resolved_ids']=validated.pop('_citation_quote_resolved_ids',[])
             return validated
-        with _LOCK,httpx.Client(trust_env=False) as client:
+        with self.inference_lock(),httpx.Client(trust_env=False) as client:
             return self._request(client,'chat_profile_match',system,compact_score_request(payload),
                 profile_match_schema(payload),checked_match,
                 retry_hint=('Return every required field. Reconcile your explanation and boundary with every active answer. If any claim contradicts an answer, revise the judgment/rationale or return consistency_check=contradiction with its evidence-N references; do not ignore that answer. Keep explanation to 1,200 characters or fewer and boundary to 1,000 characters or fewer, with complete sentences. For a non-null selection, choose boundary_direction as higher or lower; it must identify the immediately adjacent registered anchor. Boundary prose must discuss only that immediate neighbour and must not name or number any scale level or anchor. Do not refer to a more distant level (for example, do not call level 7 the next level when the selected anchor is level 5). Explain the specific capability difference and how the cited respondent evidence does or does not demonstrate it; an anchor heading alone is not a boundary explanation. Do not include IDs, names, places or quotations in prose. Provide no more than four citations; each evidence_id must be selected from the supplied evidence-N values. Citations contain evidence_id only; Python resolves each to the exact original answer. For abstention only, selection, direction and boundary may be null; explanation must state the concrete missing or contradictory evidence.'))
@@ -461,7 +461,7 @@ class ChatScoreClient(ConversationClient):
             self.last_estimate_diagnostics={'anchor_id':anchor['id'],'evidence_ids':[r['evidence_id'] for r in resolved]}
             return {'anchor_id':anchor['id'],'anchor_label':anchor.get('label',''),
                     'level':anchor['level'],'citations':resolved}
-        with _LOCK,httpx.Client(trust_env=False) as client:
+        with self.inference_lock(),httpx.Client(trust_env=False) as client:
             result=self._request(client,'chat_profile_estimate',system,compact,
                 profile_estimate_schema(payload),validate,
                 retry_hint='Choose a registered anchor and cite active evidence-N references, or return null and no references only when no usable profile evidence exists.')

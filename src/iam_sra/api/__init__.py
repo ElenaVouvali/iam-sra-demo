@@ -33,7 +33,8 @@ def create_app(config=None, *, service=None):
         app.config.update(config)
     if len(app.config['SECRET_KEY']) < 32:
         raise ValueError('IAM_SRA_API_SECRET must contain at least 32 characters.')
-    adapter = ControllerAdapter()
+    from ..inference import make_provider
+    adapter = ControllerAdapter(provider=make_provider() if service is None else None)
     if service is not None and not app.config['TESTING']:
         raise ValueError('Injected assessment services require explicit TESTING configuration.')
 

@@ -7,6 +7,46 @@ from .settings import config
 from .model_spec import thinking_enabled,context_tokens,reasoning_tokens
 
 class ConversationClient(LLMTransport):
+    def __init__(self, *args, provider=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.provider = provider
+
+    def inference_lock(self):
+        from contextlib import nullcontext
+        from .llm_client import _LOCK
+        return _LOCK if self.provider is None else nullcontext()
+
+    def _provider_request(self, stage, system, user, schema, validator):
+        import json
+        from pydantic import ValidationError
+        from .llm_client import schema_error
+        from .privacy import require_safe_data
+        prompt = json.dumps(user, ensure_ascii=False, separators=(',', ':'))
+        for attempt in range(2):
+            self.last_metrics['generation_calls'] += 1
+            result = self.provider.generate(system, prompt, schema=schema,
+                max_tokens=STAGE_LIMITS[stage], deadline=self._deadline)
+            self.last_metrics['generated_tokens'] = self.last_metrics.get('generated_tokens', 0) + result.output_tokens
+            self.last_metrics['prompt_tokens'] = self.last_metrics.get('prompt_tokens', 0) + result.input_tokens
+            self.last_metrics['generation_http_seconds'] = self.last_metrics.get('generation_http_seconds', 0) + result.latency_seconds
+            try:
+                wire = json.loads(result.text)
+                require_safe_data(wire)
+                validated = validator(result.text)
+            except (ValidationError, ValueError) as exc:
+                error = schema_error(exc)
+            except AssessmentError as exc:
+                from .privacy import PrivacyError
+                if isinstance(exc, PrivacyError):
+                    raise
+                error = exc
+            else:
+                self.last_diagnostics.append({'stage': stage, 'attempt': attempt, 'schema_pass': True})
+                return validated
+            self.last_diagnostics.append({'stage': stage, 'attempt': attempt, 'failure': error.code})
+            system += '\nReturn a fresh response matching the schema, using only eligible IDs and exact evidence.'
+        raise error
+
     def _start(self):
         self.last_diagnostics=[];self.last_trace=[]
         self.last_anchor_facts={};self.last_metrics={'generation_calls':0,'tokenize_calls':0,'cache_hits':0,'tokenize_cache_hits':0}
@@ -18,6 +58,11 @@ class ConversationClient(LLMTransport):
             'request_timeout_seconds':self.request_timeout,'screened_requests':True,
             'stage_output_limits':dict(STAGE_LIMITS),'maximum_attempts_per_call':2,
             'model':config('model'),'expected_deployment':{'dtype':'half','engine':'V0','attention':'XFORMERS','tensor_parallel_size':1,'max_num_seqs':1}}
+
+        if self.provider is not None:
+            self.last_settings = {'provider': self.provider.name, 'model': self.provider.model,
+                                  'screened_requests': True, 'reasoning_retention': 'discarded'}
+            return
 
         if config('model').get('quantization'):
             self.last_settings['expected_deployment'].update(quantization=config('model')['quantization'], cpu_offload_gb=0)
@@ -63,7 +108,9 @@ class ConversationClient(LLMTransport):
         before=self.last_metrics['generation_calls'];offset=len(self.last_diagnostics)
         trace_offset=len(self.last_trace)
         try:
-            result=super()._request(client,stage,system,user,schema,validator,retry_hint=retry_hint)
+            result = (self._provider_request(stage, system, user, schema, validator)
+                      if self.provider is not None else
+                      super()._request(client,stage,system,user,schema,validator,retry_hint=retry_hint))
             # Validators may convert passage IDs into source text or otherwise
             # transform the wire format. Cache the accepted response, not the
             # transformed model, so cache hits can run the same validator.
