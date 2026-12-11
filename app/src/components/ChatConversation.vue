@@ -179,7 +179,7 @@ onMounted(start)
     </label>
     <div class="row"><button class="btn accent" type="button" :disabled="working || !selectedChoice" @click="sendChoice">Send answer</button></div>
   </fieldset>
-  <form v-if="chat && !ended && !session.preview && !responseOptions.length" class="composer" @submit.prevent="send">
+  <form v-if="chat && !ended && !session.preview" class="composer" @submit.prevent="send">
    <label for="chat-message">Your message</label><textarea id="chat-message" v-model="draft" class="input" rows="4" maxlength="1800" aria-describedby="chat-hint" />
    <p id="chat-hint" class="t-small">Write in your own words or ask a question. Enter adds a new line; use Send when ready.</p>
    <button class="btn accent" :disabled="working || !draft.trim()">Send</button>

@@ -195,6 +195,7 @@ class HostedProvider:
                                               'schema': schema, 'strict': True}}
             if tools:
                 options['tools'] = [{'type': 'function', **tool} for tool in tools]
+                options['include'] = ['reasoning.encrypted_content']
             reply = client.responses.create(model=self.model, instructions=system, input=list(history) if history else prompt,
                                             max_output_tokens=maximum, store=False, **options)
             if reply.status != 'completed':

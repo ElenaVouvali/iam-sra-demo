@@ -73,7 +73,7 @@ test('full introduction is separate until Continue, without submitting an answer
   assert.ok(!ui.text().includes(intro)); assert.ok(ui.text().includes('Which point of view'))
   assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 3)
   assert.ok(ui.all().some((n) => n.type === 'fieldset' && n.props['data-testid'] === 'chat-answer-options'))
-  assert.equal(ui.byId('chat-message'), undefined)
+  assert.ok(ui.byId('chat-message'))
   assert.ok(ui.text().includes('Leave feedback on this question'))
   assert.equal(ui.calls.length, 0); assert.ok(ui.all().find((n) => n.type === 'ol').focused)
  } finally { ui.unmount() }
@@ -97,18 +97,18 @@ for (const [name, options] of [
  try {
   assert.ok(!ui.button('Continue to the conversation'))
   assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, options.length)
-  assert.equal(ui.byId('chat-message'), undefined)
+  assert.ok(ui.byId('chat-message'))
   const value = options.at(-1).value
   ui.all().find((n) => n.props.type === 'radio' && n.props.value === value).props.onChange()
   await Vue.nextTick(); await ui.click(ui.button('Send answer')); assert.equal(ui.calls[0].data.text, value)
  } finally { ui.unmount() }
 })
-test('multiple-choice questions show only selectable answers and no free-text composer', async () => {
+test('multiple-choice shortcuts preserve the free-text composer', async () => {
  const ui = await mount(snapshot(roles, true))
  try {
-  assert.equal(ui.byId('chat-message'), undefined)
+  assert.ok(ui.byId('chat-message'))
   assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 3)
-  assert.equal(ui.all().filter((n) => n.type === 'form').length, 0)
+  assert.equal(ui.all().filter((n) => n.type === 'form').length, 1)
   assert.equal(ui.text().includes('Optional answer suggestions'), false)
   assert.ok(ui.text().includes('Choose one answer'))
   ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'A').props.onChange(); await Vue.nextTick()

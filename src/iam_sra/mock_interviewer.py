@@ -20,6 +20,13 @@ def demo_response(_system, payload, _schema):
                 'boundary': None, 'material_conflict': False, 'evidence_incomplete': True,
                 'consistency_check': 'consistent', 'consistency_evidence_ids': []}
     if _schema and 'reply' in _schema.get('properties', {}):
+        if 'drone' in user.get('answer', '').lower() and ('explain' in user['answer'].lower() or 'what is' in user['answer'].lower()):
+            text = ('A drone is an aircraft that can fly without a pilot sitting inside it. '
+                    'Drones can have different sizes and can be used for many different purposes.')
+            return {'reply': text, 'action': 'respond', 'next_goal_id': None, 'coverage': [],
+                    'topics': [], 'priorities': None, 'context_facts': [],
+                    'information_exposures': [{'text':text, 'category':'drone_definition',
+                                               'request_quote':user['answer'], 'source_ids':[]}]}
         fn = user['fn']
         target = next((r['goal_id'] for r in fn['eligible_next_objectives']
                        if r['goal_id'] != fn['evidence_goal']), None)

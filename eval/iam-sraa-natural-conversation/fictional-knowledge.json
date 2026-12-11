@@ -1,0 +1,23 @@
+{
+  "schema_version": "iam-shareable-knowledge-1",
+  "passages": [
+    {
+      "id": "fictional-coimbra-discussion",
+      "text": "In this fictional project scenario, a public discussion about medical deliveries is planned in Coimbra. No operating delivery service or authorisation is established by this scenario.",
+      "search_text": "Coimbra medical deliveries project discussion plans planned activities",
+      "city": "Coimbra",
+      "topic": "participation",
+      "profiles": ["citizen", "organisational", "technical"],
+      "source": {
+        "document": "Fictional demonstration background",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "version": "fictional-1",
+        "locator": "Scenario paragraph 1",
+        "source_status": "fictional_plan"
+      },
+      "permitted_use": ["citizen_explanation"],
+      "remote_processing_allowed": true,
+      "data_sharing_allowed": true
+    }
+  ]
+}
