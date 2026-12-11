@@ -1,0 +1,389 @@
+{
+  "$defs": {
+    "EvidenceReference": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "objective_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Objective Id"
+        },
+        "active": {
+          "title": "Active",
+          "type": "boolean"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "evidence_status": {
+          "title": "Evidence Status",
+          "type": "string"
+        },
+        "information_exposure_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Information Exposure Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "objective_id",
+        "active",
+        "revision",
+        "evidence_status",
+        "information_exposure_ids"
+      ],
+      "title": "EvidenceReference",
+      "type": "object"
+    },
+    "IndicatorRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "indicator_id": {
+          "title": "Indicator Id",
+          "type": "string"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Profile"
+        },
+        "status": {
+          "enum": [
+            "not_explored",
+            "not_applicable",
+            "insufficient_evidence",
+            "unavailable",
+            "provisional_model_assessment",
+            "reviewed_accepted",
+            "invalidated"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "applicability": {
+          "enum": [
+            "applicable",
+            "not_applicable",
+            "undetermined"
+          ],
+          "title": "Applicability",
+          "type": "string"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "maximum": 9,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Level"
+        },
+        "statement_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Statement Id"
+        },
+        "citations": {
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Citations",
+          "type": "array"
+        },
+        "bank_version": {
+          "title": "Bank Version",
+          "type": "string"
+        },
+        "source": {
+          "additionalProperties": true,
+          "title": "Source",
+          "type": "object"
+        },
+        "policy_version": {
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "evidence_revision": {
+          "title": "Evidence Revision",
+          "type": "integer"
+        },
+        "aggregation_eligible": {
+          "title": "Aggregation Eligible",
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "statement_source": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statement Source"
+        },
+        "comparison": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comparison"
+        }
+      },
+      "required": [
+        "indicator_id",
+        "profile",
+        "status",
+        "applicability",
+        "level",
+        "statement_id",
+        "citations",
+        "bank_version",
+        "source",
+        "policy_version",
+        "evidence_revision",
+        "aggregation_eligible"
+      ],
+      "title": "IndicatorRecord",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "iam-sraa-research-1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "classification": {
+      "enum": [
+        "synthetic",
+        "unlabelled_not_verified"
+      ],
+      "title": "Classification",
+      "type": "string"
+    },
+    "profile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Profile"
+    },
+    "profile_assessment": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Profile Assessment"
+    },
+    "indicator_assessments": {
+      "items": {
+        "$ref": "#/$defs/IndicatorRecord"
+      },
+      "maxItems": 15,
+      "minItems": 15,
+      "title": "Indicator Assessments",
+      "type": "array"
+    },
+    "fn_coverage": {
+      "additionalProperties": true,
+      "title": "Fn Coverage",
+      "type": "object"
+    },
+    "evidence_references": {
+      "items": {
+        "$ref": "#/$defs/EvidenceReference"
+      },
+      "title": "Evidence References",
+      "type": "array"
+    },
+    "information_exposures": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Information Exposures",
+      "type": "array"
+    },
+    "participant_review": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Participant Review"
+    },
+    "assessment_scope": {
+      "additionalProperties": true,
+      "title": "Assessment Scope",
+      "type": "object"
+    },
+    "model_provenance": {
+      "additionalProperties": true,
+      "title": "Model Provenance",
+      "type": "object"
+    },
+    "scoring_policy_version": {
+      "const": "iam-sraa-scoring-1.0.0",
+      "title": "Scoring Policy Version",
+      "type": "string"
+    },
+    "source_versions": {
+      "additionalProperties": true,
+      "title": "Source Versions",
+      "type": "object"
+    },
+    "assessment_revision": {
+      "title": "Assessment Revision",
+      "type": "integer"
+    },
+    "aggregation_eligibility": {
+      "additionalProperties": true,
+      "title": "Aggregation Eligibility",
+      "type": "object"
+    },
+    "assessment_history": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Assessment History",
+      "type": "array"
+    },
+    "conversation": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Conversation",
+      "type": "array"
+    },
+    "reviewer_feedback": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Reviewer Feedback"
+    },
+    "question_feedback": {
+      "additionalProperties": true,
+      "title": "Question Feedback",
+      "type": "object"
+    },
+    "metrics": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Metrics",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "session_id",
+    "classification",
+    "profile",
+    "profile_assessment",
+    "indicator_assessments",
+    "fn_coverage",
+    "evidence_references",
+    "information_exposures",
+    "participant_review",
+    "assessment_scope",
+    "model_provenance",
+    "scoring_policy_version",
+    "source_versions",
+    "assessment_revision",
+    "aggregation_eligibility",
+    "assessment_history",
+    "conversation",
+    "reviewer_feedback",
+    "question_feedback",
+    "metrics"
+  ],
+  "title": "ResearchRecord",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

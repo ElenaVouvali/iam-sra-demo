@@ -280,3 +280,8 @@ def test_research_schema_meta_match_is_exact_and_structural(monkeypatch):
         require_safe_data({'scoring_policy_version': 'other person text'})
     with pytest.raises(PrivacyError):
         require_safe_data({'text': 'iam-sraa-scoring-1.0.0'})
+    require_safe_data({'conversation': [{'id': 'm17'}, {'in_reply_to': 'm17'}]})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'conversation': [{'text': 'm17'}]})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'conversation': [{'id': 'arbitrary text'}]})

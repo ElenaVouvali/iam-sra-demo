@@ -1,0 +1,342 @@
+{
+  "schema_version": "iam-sraa-research-1.0.0",
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "classification": "synthetic",
+  "profile": "citizen",
+  "profile_assessment": {
+    "status": "abstained",
+    "level": null,
+    "explanation": "The synthetic interview ended before enough evidence was available."
+  },
+  "indicator_assessments": [
+    {
+      "indicator_id": "indicator-01",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-02",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-03",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-04",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-05",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-06",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-07",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-08",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-09",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-10",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-11",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-12",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-13",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-14",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    },
+    {
+      "indicator_id": "indicator-15",
+      "profile": "citizen",
+      "status": "not_explored",
+      "applicability": "undetermined",
+      "level": null,
+      "statement_id": null,
+      "citations": [],
+      "bank_version": "fn-v4-1.0.0",
+      "source": {
+        "document": "synthetic-readiness.xlsx",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy_version": "fn-indicator-batch-v1.0.0",
+      "evidence_revision": 1,
+      "aggregation_eligible": false,
+      "reason": null,
+      "statement_source": null,
+      "comparison": null
+    }
+  ],
+  "fn_coverage": {
+    "stages": [],
+    "coverage_is_readiness": false
+  },
+  "evidence_references": [],
+  "information_exposures": [],
+  "participant_review": null,
+  "assessment_scope": {
+    "city": "Coimbra",
+    "use_case": "healthcare_drone_logistics"
+  },
+  "model_provenance": {
+    "provider": "mock",
+    "model": "scripted"
+  },
+  "scoring_policy_version": "iam-sraa-scoring-1.0.0",
+  "source_versions": {
+    "bank_version": "fn-v4-1.0.0"
+  },
+  "assessment_revision": 1,
+  "aggregation_eligibility": {
+    "eligible": false,
+    "reason": "synthetic_incomplete_example"
+  },
+  "assessment_history": [],
+  "conversation": [],
+  "reviewer_feedback": null,
+  "question_feedback": {},
+  "metrics": []
+}

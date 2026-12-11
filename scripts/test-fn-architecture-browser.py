@@ -64,8 +64,14 @@ with TemporaryDirectory(prefix='iam-sraa-browser-') as runtime:
                                     cwd='app', env=browser_env, timeout=110)
             if result.returncode == 0:
                 manager = app.extensions['iam_sra']
+                from iam_sra.privacy import PrivacyError
                 for sid, row in manager.records.items():
-                    record = manager.research_export(sid)
+                    try:
+                        record = manager.research_export(sid)
+                    except PrivacyError as exc:
+                        print('Research export screening fields:',
+                              sorted({finding.get('field_path', 'root') for finding in exc.findings}))
+                        raise SystemExit(1) from None
                     assert row.engine.stage == 'ended'
                     assert len(record['indicator_assessments']) == 15
                 print('Screened synthetic research record check passed.', flush=True)

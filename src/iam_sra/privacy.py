@@ -390,6 +390,7 @@ def require_safe_data(value, *, screening_receipts=None):
             # prose containing the same token remains screened.
             chat_reference_container = (
                 path.startswith(('root.chat.','root.conversation.','root.assessment.'))
+                or re.fullmatch(r'root\.conversation\[\d+\]\.(?:id|in_reply_to)',path) is not None
                 or re.match(r'root(?:\.user)?\.(?:turns|originals|original_context|answered_questions|citations)\[\d+\]\.',path) is not None
                 or re.fullmatch(r'root(?:\.user)?\.(?:current_answer_id|priority_evidence_id|(?:evidence_ids|omitted_context_ids)\[\d+\])',path) is not None
                 # FN stage-ledger evidence references are assembled by the
