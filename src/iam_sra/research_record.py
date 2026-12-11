@@ -96,9 +96,19 @@ def research_record(chat):
     if chat.withdrawn or not chat.architecture_v2:
         raise ValueError('No architecture-v2 research record is available.')
     result = chat.export()
+    indicators = indicator_rows(chat)
+    bank_statements = {row['id']: row for row in chat.bank['statements']}
+    for item in indicators:
+        if item['level'] is None:
+            continue
+        statement = bank_statements.get(item['statement_id'])
+        if (not statement or item['indicator_id'] != statement['indicator_id'] or chat.profile != statement['profile']
+                or item['level'] != statement['level'] or item['statement_source'] != statement['source']
+                or item['source'] != chat.bank['source'] or item['bank_version'] != chat.bank['bank_version']):
+            raise ValueError('The current indicator result is inconsistent with the registered scale.')
     record = ResearchRecord(
         schema_version=SCHEMA_VERSION, session_id=chat.session_id, classification=result['classification'],
-        profile=chat.profile, profile_assessment=result['suggestion'], indicator_assessments=indicator_rows(chat),
+        profile=chat.profile, profile_assessment=result['suggestion'], indicator_assessments=indicators,
         fn_coverage=result['fn_interview'], evidence_references=[
             {key: row[key] for key in EvidenceReference.model_fields} for row in chat.messages
             if row['role'] == 'respondent' and row['evidence_status'] == 'respondent_provided'],

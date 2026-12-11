@@ -32,7 +32,11 @@ def validate_batch(raw, scales, evidence, scope):
     batch = Batch.model_validate_json(raw) if isinstance(raw, str) else Batch.model_validate(raw)
     if len(batch.decisions) != len(scales) or {d.indicator_id for d in batch.decisions} != set(scales):
         raise AssessmentError('Return one decision for each supplied indicator.', code='evidence')
-    originals = {row['evidence_id']: row['answer'] for row in evidence}
+    originals = {row['evidence_id']: row['answer'] for row in evidence
+                 if row.get('active') and row.get('evidence_status') == 'respondent_provided'
+                 and row.get('scope') == scope}
+    if len(originals) != len(evidence):
+        raise AssessmentError('Indicator evidence must be active, distinct and in scope.', code='evidence')
     rows = {}
     for decision in batch.decisions:
         cites = [cite.model_dump() for cite in decision.evidence]

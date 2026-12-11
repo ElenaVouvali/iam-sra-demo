@@ -262,3 +262,21 @@ def test_aggregation_requires_review_and_explicit_scope_alignment():
     out = aggregate_indicator_results(invalid, policy)
     assert not out['cross_profile'] and any(row['counts']['unassessed'] == 1 for row in out['groups'])
     assert aggregate_indicator_results(samples + [samples[0]], policy)['cross_profile'] == []
+
+
+def test_research_schema_meta_match_is_exact_and_structural(monkeypatch):
+    from iam_sra.privacy import Finding, PrivacyError, require_safe_data
+    class Recognizer:
+        def analyze(self, *, text, **kwargs):
+            return [Finding('PERSON', 0, len(text))]
+    monkeypatch.setattr('iam_sra.privacy.detector', lambda: Recognizer())
+    require_safe_data({'schema_version': 'iam-sraa-research-1.0.0',
+                       'scoring_policy_version': 'iam-sraa-scoring-1.0.0'})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'schema_version': 'other person text'})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'text': 'iam-sraa-research-1.0.0'})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'scoring_policy_version': 'other person text'})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'text': 'iam-sraa-scoring-1.0.0'})

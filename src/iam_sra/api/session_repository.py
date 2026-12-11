@@ -105,7 +105,7 @@ class SessionRepository:
                 VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                 updated_at=excluded.updated_at, touched_at=excluded.touched_at,
                 session_version=excluded.session_version, body=excluded.body
-                WHERE fn_session.owner_hash=excluded.owner_hash AND fn_session.session_version < excluded.session_version''',
+                WHERE fn_session.owner_hash=excluded.owner_hash AND fn_session.session_version = excluded.session_version - 1''',
                 (sid, owner, created, now, now, version, json.dumps(body, ensure_ascii=False, allow_nan=False)))
             if cursor.rowcount != 1:
                 raise ValueError('Persisted FN session version conflict.')

@@ -26,5 +26,40 @@ export const flows = {
     await send('continue', 'Welcome back')
     const answers = await page.$$eval('.messages .respondent', nodes => nodes.map(n => n.textContent))
     expect(answers.filter(x => x.includes('Coimbra')).length === 1, 'Refresh duplicated an earlier answer')
+    async function sendAndWait(text) {
+      const current = await page.$$eval('.messages li', (nodes) => nodes.length)
+      await page.waitForFunction(() => document.querySelector('#chat-message')?.value === '')
+      await page.$eval('#chat-message', (el, message) => {
+        el.value = message
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      }, text)
+      await page.click('.composer button')
+      await page.waitForFunction((previous) => document.querySelectorAll('.messages li').length > previous + 1, {}, current)
+    }
+    await sendAndWait('Could you explain what a drone is?')
+    expect(await page.$eval('.messages', el => el.textContent.includes('without a pilot sitting inside it')),
+      'The registered explanation was not shown')
+    for (let n = 0; n < 32; n++) {
+      if (await page.$eval('.messages', el => el.textContent.includes('not enough verified support'))) break
+      await sendAndWait('I am not sure.')
+    }
+    expect(await page.$eval('.messages', el => el.textContent.includes('not enough verified support')),
+      'The scripted interview did not reach review')
+    await sendAndWait('no changes')
+    await page.waitForSelector('#reviewer-feedback')
+    const downloaded = page.waitForResponse(response => response.url().includes('/export?format=json'), { timeout: 10000 })
+    await page.$eval('details:has(button)', () => {
+      for (const section of document.querySelectorAll('details')) {
+        if (section.querySelector('summary')?.textContent === 'Download a copy') section.open = true
+      }
+    })
+    await clickText(page, 'button', 'Download JSON')
+    const response = await downloaded
+    expect(response.status() === 200, 'The browser download request failed')
+    // This Firefox BiDi version cannot read network response bodies through
+    // Puppeteer. Read the owner-authorised, idempotent export in the page.
+    const exported = await page.evaluate(async (url) => (await fetch(url)).json(), response.url())
+    expect(exported.export_profile === 'participant_conversation' && !exported.indicator_assessments,
+      'The browser export should contain participant information only')
   }
 }

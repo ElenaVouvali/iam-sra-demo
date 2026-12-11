@@ -152,7 +152,9 @@ class ControllerAdapter:
                                     or os.getenv('IAM_SRA_ARCHITECTURE_V2') == '1')
             if chat.architecture_v2:
                 chat.fn.strategy = 'model_led_fn'
-                chat.inference_configuration = {'fn_interview_strategy': chat.fn.strategy}
+                chat.inference_configuration = {**(chat.inference_configuration if self.provider is None else {}),
+                                                'fn_interview_strategy': chat.fn.strategy,
+                                                'interviewer_prompt': 'fn-interviewer-v2.0.0'}
                 if self.provider is not None:
                     chat.model_provenance = {'provider': self.provider.name, 'model': self.provider.model}
                 elif os.getenv('IAM_LOCAL_MODEL'):

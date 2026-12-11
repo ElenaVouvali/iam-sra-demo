@@ -47,7 +47,10 @@ def aggregate_indicator_results(records, policy):
             if status == 'not_applicable':
                 count['out_of_scope'] += 1
                 continue
-            if status in {'not_explored', 'insufficient_evidence', 'invalidated', 'unavailable'}:
+            if status == 'unavailable':
+                count['missing'] += 1
+                continue
+            if status in {'not_explored', 'insufficient_evidence', 'invalidated'}:
                 count['unassessed'] += 1
                 continue
             level = row.get('level')
@@ -70,7 +73,7 @@ def aggregate_indicator_results(records, policy):
     for key, counts in sorted(groups.items()):
         values = levels[key]
         count = counts['record_count']
-        stats = {k: counts[k] for k in ('eligible', 'unassessed', 'out_of_scope', 'ineligible', 'duplicates')}
+        stats = {k: counts[k] for k in ('eligible', 'missing', 'unassessed', 'out_of_scope', 'ineligible', 'duplicates')}
         rows.append({**dict(zip(names, key)), 'record_count': count, 'counts': stats,
                      'proportions': {k: n/count for k,n in stats.items()},
                      'median': median(values) if values else None,

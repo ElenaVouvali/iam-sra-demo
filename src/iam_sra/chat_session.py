@@ -546,6 +546,7 @@ class ChatSession:
             self._last_decision['latency_seconds'] = round(self._last_decision.get('latency_seconds',0)+elapsed,3)
             self.metrics.append({'generation_calls': observed, 'wall_seconds': elapsed,
                                  'tokenize_calls':metrics.get('tokenize_calls'),
+                                 'prompt_tokens':metrics.get('prompt_tokens'),
                                  'generated_tokens':metrics.get('generated_tokens'),
                                  'reasoning_characters':metrics.get('reasoning_characters',0),
                                  'reasoning_enabled':getattr(client,'last_settings',{}).get('enable_thinking',False),

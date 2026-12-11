@@ -3,6 +3,7 @@ from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
+import math
 import os
 from threading import Lock
 import time
@@ -54,9 +55,12 @@ def strict_schema(value):
 
 class UsageBudget:
     """Process-wide rolling reservations and cumulative ceiling, including retries."""
-    def __init__(self, rpm, tpm, total):
+    def __init__(self, rpm, tpm, total, prices=None):
         if min(rpm, tpm, total) <= 0:
             raise ValueError('Hosted inference needs positive request and token limits.')
+        if prices and any(not math.isfinite(price) or price < 0 for price in prices):
+            raise ValueError('Hosted cost estimates need finite nonnegative prices.')
+        self.prices = prices
         self.rpm, self.tpm, self.total = rpm, tpm, total
         self.window = deque()
         self.reserved = 0
@@ -78,9 +82,15 @@ class UsageBudget:
 
     def snapshot(self):
         with self.lock:
+            now = time.monotonic()
+            recent = [amount for started, amount in self.window if now-started < 60]
             return {'attempted_calls': self.calls, 'reserved_test_tokens': self.reserved,
                     'provider_input_tokens': self.input_tokens, 'provider_output_tokens': self.output_tokens,
-                    'test_token_limit': self.total}
+                    'test_token_limit': self.total,
+                    'attempts_last_minute': len(recent), 'reserved_tokens_last_minute': sum(recent),
+                    'requests_per_minute_limit': self.rpm, 'tokens_per_minute_limit': self.tpm,
+                    'estimated_usage_usd': (sum(t*p for t,p in zip(
+                        (self.input_tokens, self.output_tokens), self.prices))/1_000_000 if self.prices else None)}
 
     def record(self, generation):
         with self.lock:
@@ -203,8 +213,13 @@ def make_provider():
     model = os.environ.get(f'IAM_{name.upper()}_MODEL')
     if not model or not os.environ.get(f'{name.upper()}_API_KEY'):
         raise ValueError('Configure the backend API key and model identifier.')
+    price_input = os.getenv('IAM_LLM_INPUT_USD_PER_MILLION_TOKENS')
+    price_output = os.getenv('IAM_LLM_OUTPUT_USD_PER_MILLION_TOKENS')
+    if bool(price_input) != bool(price_output):
+        raise ValueError('Set both hosted usage-estimate prices or neither.')
+    prices = (float(price_input), float(price_output)) if price_input and price_output else None
     budget = UsageBudget(int(os.getenv('IAM_LLM_RPM', '10')), int(os.getenv('IAM_LLM_TPM', '120000')),
-                         int(os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0')))
+                         int(os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0')), prices=prices)
     if name == 'openai':
         from openai import OpenAI
         sdk = OpenAI(max_retries=0)

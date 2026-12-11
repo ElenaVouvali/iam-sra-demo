@@ -145,8 +145,9 @@ def create_app(config=None, *, service=None):
         return jsonify(inference=inference_view())
 
     def inference_view():
-        if adapter.provider is not None:
-            return {'mode': 'hosted' if adapter.provider.name != 'mock' else 'synthetic'}
+        configured_provider = getattr(manager.adapter, 'provider', None)
+        if configured_provider is not None:
+            return {'mode': 'hosted' if configured_provider.name != 'mock' else 'synthetic'}
         from ..model_lifecycle import public_status
         return public_status()
 
