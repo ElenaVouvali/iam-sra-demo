@@ -7,8 +7,6 @@ from .fn_interview import FNInterview
 def demo_response(_system, payload, _schema):
     """Drive the real harness through valid wire shapes without semantic scoring."""
     user = json.loads(payload)
-    if 'eligible_state' in user:
-        user = {**user['conversation'], 'fn': user['eligible_state']}
     if 'indicators' in user:
         return {'decisions': [
             {'indicator_id': item['indicator_id'], 'applicability': 'undetermined', 'evidence': [],

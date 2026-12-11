@@ -24,6 +24,7 @@ class NaturalTurn(Strict):
     reply: str = Field(min_length=1, max_length=2200)
     action: Literal['respond', 'ask', 'conclude']
     next_goal_id: str | None
+    scope_disposition: Literal['within_remit', 'outside_remit'] | None = None
     coverage: list[GoalEvidence] = Field(max_length=6)
     topics: list[TopicEvidence] = Field(max_length=12)
     priorities: list[TopicEvidence] | None = Field(max_length=8)
@@ -45,6 +46,11 @@ def validate_turn(raw, request, sources):
         if (entry.goal not in allowed or (applicable and entry.goal not in applicable) or not entry.quote
                 or entry.quote not in originals.get(entry.evidence_id, '')):
             raise AssessmentError('Coverage requires an allowed goal and exact active respondent evidence.', code='evidence')
+    if turn.scope_disposition is not None:
+        if request['profile'] != 'organisational' or not any(
+                entry.goal in {'remit', 'outside_remit'} and entry.evidence_id == request['current_answer_id']
+                for entry in turn.coverage):
+            raise AssessmentError('Remit disposition requires exact organisational scope evidence.', code='evidence')
     for item in turn.topics + (turn.priorities or []):
         if item.quote not in request['answer']:
             raise AssessmentError('Topics and priorities require exact current respondent words.', code='evidence')
@@ -155,6 +161,13 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
     # Store metrics before a possible scoring call resets a shared client.
     chat.metrics.append({'stage': 'natural_turn', 'wall_seconds': time.monotonic()-started,
                          **deepcopy(client.last_metrics)})
+    if turn.get('scope_disposition') == 'outside_remit':
+        chat.context['scope_status'] = 'outside_remit'
+        chat.partial = True
+        chat.stop_reason = 'outside_organisation_remit'
+        chat._assistant(turn['reply'], act='scope_clarification')
+        chat._report(indicator_client, score_client)
+        return
     # Recompute after committing evidence. A valid interpretation can make a
     # formerly eligible objective covered or make conclusion admissible.
     request['fn'] = chat.fn.snapshot(chat.profile, chat.depth, chat.objective, chat.context, chat.concerns,
@@ -168,10 +181,11 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
         try:
             before = client.last_metrics.get('generation_calls', 0)
             turn = client.repair_natural_turn(request, turn, error)
-            chat.calls += client.last_metrics.get('generation_calls', 0) - before
             error = transition_error(turn, request)
         except (AssessmentError, ValueError):
             error = 'repair_failed'
+        finally:
+            chat.calls += client.last_metrics.get('generation_calls', 0) - before
         if error:
             chat.routing_events.append({'event': 'natural_transition_fallback', 'reason': error})
             eligible = chat.fn.model_led_next_objectives(chat.profile, chat.depth, chat.concerns, chat.objective)
@@ -196,5 +210,7 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
         chat._assistant(turn['reply'], target, 'question')
     else:
         chat._assistant(turn['reply'], act='supplied_information' if turn['information_exposures'] else 'acknowledgement')
+    if turn['action'] != 'conclude':
+        chat.messages[-1]['model_generated'] = True
     chat.routing_events.append({'event': 'natural_turn_accepted', 'action': turn['action'],
                                 'target': turn['next_goal_id']})

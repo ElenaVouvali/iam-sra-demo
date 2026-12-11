@@ -232,7 +232,10 @@ def create_app(config=None, *, service=None):
         budget = getattr(provider, 'budget', None)
         if budget is None:
             raise APIError('not_found', 404)
-        return jsonify(budget.snapshot())
+        return jsonify({**budget.snapshot(), 'provider': provider.name, 'model': provider.model,
+                        'usage_mode': getattr(provider, 'usage_mode', 'synthetic_private'),
+                        'complimentary_allowance_verified': False,
+                        'billing_notice': 'Local limits do not establish provider-wide free allowance. Tool charges may apply.'})
 
     @app.get('/v1/research/sessions/<sid>/export')
     def export_research_session(sid):

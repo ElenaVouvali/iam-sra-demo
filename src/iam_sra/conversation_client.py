@@ -164,18 +164,20 @@ class ConversationClient(LLMTransport):
         payload.pop('indicator_ids', None)
         payload.pop('priority_context', None)
         payload['information_history'] = request.get('information_history', [])
-        if getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic':
+        if (getattr(self.provider, 'name', '') in {'openai', 'anthropic'}
+                or getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic'):
             # Controller-authored reference questions and source explanations
             # may contain private FN excerpts. Share only source-free model text
             # and fictional participant answers, plus authored goal metadata.
-            payload['last_question'] = request['fn'].get('purpose', '')
+            if not request.get('last_question_model_generated'):
+                payload['last_question'] = request['fn'].get('purpose', '')
             payload['recent_dialogue'] = [row for row in payload.get('recent_dialogue', [])
-                                          if row.get('role') == 'respondent']
+                                          if row.get('role') == 'respondent' or row.get('model_generated')]
             payload['answered_questions'] = []
             payload['previous_questions'] = []
-            payload['information_history'] = []
+            payload['information_history'] = [row for row in payload['information_history'] if row.get('model_generated')]
         self._natural_request = payload
-        require_safe_data(payload)
+        require_safe_data({'user': payload})
         if self.provider is None:
             # Local vLLM preserves its structured-output and lease protocol.
             # No native tool-call extension is assumed for the pinned server.
@@ -189,7 +191,7 @@ class ConversationClient(LLMTransport):
             reply = self.provider_generate(
                 self._natural_system, prompt, schema=NaturalTurn.model_json_schema(),
                 tools=(TOOL,) if round_number == 0 else (), history=history,
-                max_tokens=STAGE_LIMITS['chat_turn'], deadline=self._deadline)
+                max_tokens=STAGE_LIMITS['chat_turn'], deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             self._natural_metrics(reply)
             if not reply.tool_calls:
                 return validate_turn(reply.text, request, self.knowledge_sources)
@@ -227,10 +229,10 @@ class ConversationClient(LLMTransport):
         from .natural_turn import NaturalTurn, validate_turn
         from .privacy import require_safe_data
         import json
-        prompt = {'conversation': self._natural_request, 'previous_reply': turn['reply'],
-                  'rejected_transition': reason, 'eligible_state': request['fn'],
+        prompt = {**self._natural_request, 'fn': request['fn'], 'previous_reply': turn['reply'],
+                  'rejected_transition': reason,
                   'instruction': 'Keep the substance, choose an eligible next objective or respond without advancing.'}
-        require_safe_data(prompt)
+        require_safe_data({'user': prompt})
         if self.provider is None:
             with self.inference_lock(), httpx.Client(trust_env=False) as http:
                 repaired = self._request(http, 'chat_turn', self._natural_system, prompt,
@@ -238,7 +240,7 @@ class ConversationClient(LLMTransport):
         else:
             self.last_metrics['generation_calls'] += 1
             result = self.provider_generate(self._natural_system, json.dumps(prompt),
-                schema=NaturalTurn.model_json_schema(), max_tokens=STAGE_LIMITS['chat_turn'], deadline=self._deadline)
+                schema=NaturalTurn.model_json_schema(), max_tokens=STAGE_LIMITS['chat_turn'], deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             if result.tool_calls:
                 raise AssessmentError('No tool is permitted during transition repair.', code='schema')
             self._natural_metrics(result)

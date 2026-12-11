@@ -63,10 +63,10 @@ class UsageBudget:
             raise ValueError('Hosted inference needs positive request and token limits.')
         if prices and any(not math.isfinite(price) or price < 0 for price in prices):
             raise ValueError('Hosted cost estimates need finite nonnegative prices.')
-        if min(max_requests, interview_requests, max_output, daily_tokens or total) <= 0:
+        if min(max_requests, interview_requests, max_output, (total if daily_tokens is None else daily_tokens)) <= 0:
             raise ValueError('All hosted limits must be positive.')
         self.max_requests, self.interview_requests, self.max_output = max_requests, interview_requests, max_output
-        self.daily_tokens, self.journal = daily_tokens or total, journal
+        self.daily_tokens, self.journal = (total if daily_tokens is None else daily_tokens), journal
         self.interview_calls = {}
         self.day = time.strftime('%Y-%m-%d', time.gmtime())
         self.day_tokens = 0
@@ -139,6 +139,39 @@ class UsageBudget:
             self.output_tokens += generation.output_tokens
 
 
+def screen_generation_request(system, prompt, schema, tools, history):
+    """Screen semantic content, preserving the existing controller-ID boundary.
+
+    SDK-issued call IDs and encrypted reasoning are opaque transport fields,
+    never respondent evidence or persistent diagnostics. All message content,
+    tool arguments and returned source text still pass mandatory screening.
+    """
+    require_safe_data({'system': system, 'user': prompt, 'schema': schema,
+        'tool_definitions': [{'name': tool['name'], 'description': tool['description'],
+                              'schema': tool['parameters']} for tool in tools]})
+    for item in history:
+        if 'content' in item:
+            content = item['content']
+            if isinstance(content, str):
+                require_safe_data({'user': content})
+            else:
+                for block in content:
+                    if block.get('type') == 'tool_use':
+                        require_safe_data(block['input'])
+                    elif block.get('type') == 'tool_result':
+                        require_safe_data(block['content'])
+                    elif 'text' in block:
+                        require_safe_data(block['text'])
+                    else:
+                        require_safe_data(block)
+        elif item.get('type') == 'function_call':
+            require_safe_data(item['arguments'])
+        elif item.get('type') == 'function_call_output':
+            require_safe_data(item['output'])
+        elif item.get('type') != 'reasoning':
+            require_safe_data(item)
+
+
 class HostedProvider:
     def __init__(self, name, model, sdk, budget):
         self.name, self.model, self.sdk, self.budget = name, model, sdk, budget
@@ -146,7 +179,7 @@ class HostedProvider:
     def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline, history=()):
         if not 1 <= max_tokens <= self.budget.max_output:
             raise AssessmentError('Output allowance exceeds the configured limit.', code='budget')
-        require_safe_data({'system': system, 'prompt': prompt, 'schema': schema, 'tools': list(tools)})
+        screen_generation_request(system, prompt, schema, tools, history)
         structure = strict_schema(schema) if schema is not None else None
         # Reserve conservatively by UTF-8 bytes plus the output allowance. Usage
         # returned by the SDK is measured separately for evaluation.
@@ -194,7 +227,9 @@ class HostedProvider:
                 options['text'] = {'format': {'type': 'json_schema', 'name': 'iam_sraa',
                                               'schema': schema, 'strict': True}}
             if tools:
-                options['tools'] = [{'type': 'function', **tool} for tool in tools]
+                options['tools'] = [{'type': 'function', 'name': tool['name'],
+                                     'description': tool['description'], 'strict': True,
+                                     'parameters': strict_schema(tool['parameters'])} for tool in tools]
                 options['include'] = ['reasoning.encrypted_content']
             reply = client.responses.create(model=self.model, instructions=system, input=list(history) if history else prompt,
                                             max_output_tokens=maximum, store=False, **options)
@@ -234,7 +269,7 @@ class MockProvider:
         self.respond = respond
 
     def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline, history=()):
-        require_safe_data({'system': system, 'prompt': prompt, 'schema': schema, 'tools': list(tools)})
+        screen_generation_request(system, prompt, schema, tools, history)
         check_cancellation(deadline)
         if self.respond is None:
             raise AssessmentError('No synthetic mock script is configured.', code='transport')

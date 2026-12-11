@@ -389,11 +389,12 @@ class ChatSession:
                 'indicator_ids': [r['id'] for r in self.bank['indicators']],
                 'original_context': list(reversed(selected)), 'priority_context': deepcopy(priority), 'current_answer_id': current_id, 'omitted_context_ids': [m['id'] for m in self.active_evidence() if m['id'] not in ids],
                 'previous_questions': previous_questions, 'last_question':last_question.get('text'),
+                'last_question_model_generated': last_question.get('model_generated', False),
                 'answered_questions':exchanges[-4:],
                 'validation_context':[{'id':row['id'],'text':row['text']} for row in originals],
                 'comparison': comparison,
-                'information_history': [{'text': e['text'], 'categories': e.get('categories', [])} for e in self.exposures[-5:]],
-                'recent_dialogue': [{k: m[k] for k in ('role','text')} for m in self.messages[-8:]]}
+                'information_history': [{'text': e.get('text', e.get('explanation', '')), 'categories': e.get('categories', []), 'model_generated': e.get('kind') in {'general_model_information', 'retrieved_source_information'}} for e in self.exposures[-5:]],
+                'recent_dialogue': [{**{k: m[k] for k in ('role','text')}, 'model_generated': m.get('model_generated', False)} for m in self.messages[-8:]]}
 
     def _model_led_active(self):
         if self.fn.strategy != 'model_led_fn' or not self.profile:

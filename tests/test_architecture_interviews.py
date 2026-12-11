@@ -26,8 +26,6 @@ def test_four_interviews_through_real_clients_with_mock_generation(flow):
     calls = []
     def fixture(system, payload, schema):
         value = json.loads(payload)
-        if 'eligible_state' in value:
-            value = {**value['conversation'], 'fn': value['eligible_state']}
         if 'anchors' in value:
             calls.append('profile')
             assert len(value['anchors']) == 9

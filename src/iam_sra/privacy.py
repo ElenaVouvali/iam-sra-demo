@@ -403,6 +403,13 @@ def require_safe_data(value, *, screening_receipts=None):
                 or re.fullmatch(r'root(?:\.choices\[\d+\]\.message\.content)?\.interpretation\.coverage\[\d+\]\.evidence_id',path) is not None
                 or re.fullmatch(r'root(?:\.choices\[\d+\]\.message\.content)?\.citations\[\d+\]\.evidence_id',path) is not None
                 or re.fullmatch(r'root\.coverage\[\d+\]\.evidence_id',path) is not None
+                # Research export copies the already validated profile result.
+                # Only its bounded controller evidence-reference arrays qualify.
+                or re.fullmatch(r'root\.profile_assessment\.(?:considered|supporting)_evidence_ids\[\d+\]',path) is not None
+                or re.fullmatch(r'root\.fn_coverage\.stages\[\d+\]\.goals\[\d+\]\.evidence_ids\[\d+\]',path) is not None
+                or re.fullmatch(r'root\.evidence_references\[\d+\]\.id',path) is not None
+                or re.fullmatch(r'root\.metrics\[\d+\]\.(?:considered|supporting)_evidence_ids\[\d+\]',path) is not None
+                or re.fullmatch(r'root\.(?:profile_assessment|indicator_assessments\[\d+\])\.citations\[\d+\]\.evidence_id',path) is not None
             )
             generated_chat_message_reference = (
                 re.fullmatch(r'm[1-9]\d{0,5}',item) is not None and chat_reference_container

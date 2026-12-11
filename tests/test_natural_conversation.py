@@ -158,7 +158,7 @@ def test_invalid_transition_preserves_evidence_and_repairs_once():
     def script(_system, payload, schema):
         request = json.loads(payload)
         count.append(request)
-        if 'eligible_state' in request:
+        if 'rejected_transition' in request:
             return response('I understand. We can stay with noise for now.')
         return response('Have you completed operational drone tests?', action='ask', next_goal_id='routine_operation',
                         coverage=[{'goal':'open_priorities','quote':'Noise is my concern.',
@@ -296,7 +296,8 @@ def test_complimentary_configuration_does_not_silently_change_model(monkeypatch,
         make_provider()
 
 
-def test_shared_model_payload_omits_private_excerpts_and_scoring(monkeypatch):
+@pytest.mark.parametrize('mode', ['complimentary_synthetic', 'synthetic_private'])
+def test_shared_model_payload_omits_private_excerpts_and_scoring(monkeypatch, mode):
     from iam_sra.chat_score import ChatScoreClient
     from fn_fixture import reply
     captured = []
@@ -306,7 +307,8 @@ def test_shared_model_payload_omits_private_excerpts_and_scoring(monkeypatch):
         assert 'PRIVATE EXPLANATION' not in payload
         return response('I cannot verify a local project from the available material.')
     provider = MockProvider(script)
-    provider.usage_mode = 'complimentary_synthetic'
+    provider.usage_mode = mode
+    provider.name = 'openai'
     s = session()
     s._assistant('PRIVATE FN REFERENCE SENTENCE', s.objective, 'question')
     s.exposures.append({'id':'x1','text':'PRIVATE EXPLANATION','categories':['project'],
@@ -319,3 +321,50 @@ def test_shared_model_payload_omits_private_excerpts_and_scoring(monkeypatch):
     with pytest.raises(AssessmentError, match='not approved'):
         scorer._request(None,'chat_profile_match','Compare.',{'private':'Private source content'}, {}, lambda x:x)
     assert len(captured) == 1
+
+
+def test_tool_schema_is_structural_but_continuation_content_is_screened():
+    from iam_sra.knowledge_tool import TOOL
+    from iam_sra.privacy import PrivacyError
+    provider = MockProvider(lambda *_: response())
+    provider.generate('Interview neutrally.', 'A fictional question.', schema=NaturalTurn.model_json_schema(),
+                      tools=(TOOL,), max_tokens=300, deadline=time.monotonic()+10)
+    with pytest.raises(PrivacyError):
+        provider.generate('Interview neutrally.', 'A fictional question.', tools=(TOOL,),
+                          history=({'role':'user','content':'Email me at alice@example.com'},),
+                          max_tokens=300, deadline=time.monotonic()+10)
+
+
+def test_outside_remit_is_evidence_bound_and_ends_without_scope_invention(monkeypatch):
+    s = session()
+    s.profile = 'organisational'
+    s.objective = 'remit'
+    answer = 'We have no responsibility for healthcare logistics or drone services.'
+    def script(_system, payload, _schema):
+        request = json.loads(payload)
+        return response('I will keep those activities outside the assessment.', scope_disposition='outside_remit',
+            coverage=[{'goal':'remit', 'evidence_id':request['current_answer_id'], 'quote':answer,
+                       'status':'explored','answer_kind':'no'}])
+    reports = []
+    monkeypatch.setattr(s, '_report', lambda *_: reports.append(True))
+    s.send(answer, ChatClient(provider=MockProvider(script)))
+    assert reports and s.partial and s.context['scope_status'] == 'outside_remit'
+    assert s.stop_reason == 'outside_organisation_remit'
+
+
+def test_research_profile_evidence_id_is_structural_not_an_answer_exemption(monkeypatch):
+    from iam_sra.privacy import Finding, PrivacyError, require_safe_data
+    class Recognizer:
+        def analyze(self, *, text, **kwargs):
+            return [Finding('PERSON', 0, len(text))]
+    monkeypatch.setattr('iam_sra.privacy.detector', lambda: Recognizer())
+    require_safe_data({'profile_assessment': {'considered_evidence_ids': ['m17']},
+                       'metrics': [{'considered_evidence_ids': ['m17']}]})
+    require_safe_data({'fn_coverage': {'stages': [{'goals': [{'evidence_ids': ['m17']}]}]},
+                       'evidence_references': [{'id': 'm17'}]})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'fn_coverage': {'stages': [{'goals': [{'quote': 'm17'}]}]}})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'profile_assessment': {'text': 'm17'}})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'profile_assessment': {'considered_evidence_ids': ['alice@example.com']}})
