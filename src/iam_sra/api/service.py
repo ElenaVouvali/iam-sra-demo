@@ -293,6 +293,18 @@ class AssessmentService:
             return [{'id': record.id, 'version': record.version, 'state': record.view['state'], 'mode': 'chat' if chat_session(record.engine) is not None else 'legacy'}
                     for record in self.records.values() if record.owner == self._owner_key(owner)]
 
+    def record_api_attempt(self,sid,owner,reason):
+        """Owner-scoped pre-turn metadata only; bounded and lost on restart."""
+        from ..execution_trace import enabled
+        with self.lock:
+            try:record=self._record(sid,owner)
+            except APIError:return
+            chat=chat_session(record.engine)
+            if chat is None or chat.withdrawn or not enabled(chat):return
+            attempts=getattr(record,'api_attempts',[])[-31:]
+            attempts.append({'reason':reason,'outcome':'failed','utc':time.time()})
+            record.api_attempts=attempts
+
     def developer_trace(self, sid, owner=None):
         """Developer credential AND the participant owner cookie are required."""
         from ..execution_trace import SCHEMA
@@ -311,9 +323,17 @@ class AssessmentService:
                     for event in turn['events']:
                         event['data']={}
                         event['content_status']='not_collected'
+            from ..execution_trace import screen_artifact
+            for turn in turns:
+                for event in turn['events']:
+                    if event['data']:
+                        try:screen_artifact(event['data'],chat)
+                        except PrivacyError:event.update(data={},content_status='withheld_privacy')
             return {'session_id':sid,'trace_schema':SCHEMA,'turns':turns,
-                    'notes':deepcopy(getattr(chat,'developer_notes',{})),
-                    'legacy_available':bool(chat.decision_traces)}
+                    'notes':deepcopy(getattr(chat,'developer_notes',{})),'api_attempts':deepcopy(getattr(record,'api_attempts',[])),
+                    'legacy_available':bool(chat.decision_traces),
+                    'legacy_metadata':{'accepted_questions':None, 'state_after':{'stage':chat.stage,'objective':chat.objective},'status':'not_instrumented' if not turns else 'events_authoritative'},
+                    'concern_projection':{'status':(chat.concern_projection or {}).get('status','unknown')}}
 
     def developer_note(self,sid,owner,body):
         from ..execution_trace import Note

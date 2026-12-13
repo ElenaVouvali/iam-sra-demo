@@ -20,6 +20,7 @@ class EvidenceReference(Strict):
     revision: int
     evidence_status: str
     information_exposure_ids: list[str]
+    interpretations: list[dict] = Field(default_factory=list)
 
 
 class IndicatorRecord(Strict):
@@ -110,7 +111,8 @@ def research_record(chat):
         schema_version=SCHEMA_VERSION, session_id=chat.session_id, classification=result['classification'],
         profile=chat.profile, profile_assessment=result['suggestion'], indicator_assessments=indicators,
         fn_coverage=result['fn_interview'], evidence_references=[
-            {key: row[key] for key in EvidenceReference.model_fields} for row in chat.messages
+            {**{key: row[key] for key in EvidenceReference.model_fields if key!='interpretations'},
+             'interpretations':[deepcopy(a) for a in chat.annotations if a['evidence_id']==row['id']]} for row in chat.messages
             if row['role'] == 'respondent' and row['evidence_status'] == 'respondent_provided'],
         information_exposures=result['information_exposures'], participant_review=result['participant_review'],
         assessment_scope={**result['context'], 'use_case': 'healthcare_drone_logistics'},

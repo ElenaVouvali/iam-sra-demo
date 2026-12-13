@@ -40,6 +40,14 @@
           },
           "title": "Information Exposure Ids",
           "type": "array"
+        },
+        "interpretations": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Interpretations",
+          "type": "array"
         }
       },
       "required": [
@@ -384,6 +392,5 @@
     "metrics"
   ],
   "title": "ResearchRecord",
-  "type": "object",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "type": "object"
 }

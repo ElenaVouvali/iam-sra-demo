@@ -1,0 +1,36 @@
+{"id": "case-01", "query": "What is IAM-CC trying to achieve?", "city": null, "scope": "general", "supporting_ids": ["fictional-overview"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-02", "query": "What is the fictional project purpose?", "city": null, "scope": "general", "supporting_ids": ["fictional-overview"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-03", "query": "objetivos del proyecto IAM CC", "city": null, "scope": "general", "supporting_ids": ["fictional-overview"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-04", "query": "obiettivo progetto IAM CC", "city": null, "scope": "general", "supporting_ids": ["fictional-overview"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-05", "query": "objetivo projeto IAM CC", "city": null, "scope": "general", "supporting_ids": ["fictional-overview"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-06", "query": "Madrid noise workshop", "city": "Madrid", "scope": "local", "supporting_ids": ["fictional-madrid-noise"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-07", "query": "What noise was discussed in Madrid?", "city": "Madrid", "scope": "local", "supporting_ids": ["fictional-madrid-noise"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-08", "query": "ruido taller Madrid", "city": "Madrid", "scope": "local", "supporting_ids": ["fictional-madrid-noise"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-09", "query": "rumore Madrid", "city": "Madrid", "scope": "local", "supporting_ids": ["fictional-madrid-noise"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-10", "query": "sonido Madrid", "city": "Madrid", "scope": "local", "supporting_ids": ["fictional-madrid-noise"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-11", "query": "Coimbra sample delivery plan", "city": "Coimbra", "scope": "local", "supporting_ids": ["fictional-coimbra-plan"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-12", "query": "Coimbra training discussion", "city": "Coimbra", "scope": "local", "supporting_ids": ["fictional-coimbra-plan"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-13", "query": "plano amostras Coimbra", "city": "Coimbra", "scope": "local", "supporting_ids": ["fictional-coimbra-plan"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-14", "query": "formacao Coimbra", "city": "Coimbra", "scope": "local", "supporting_ids": ["fictional-coimbra-plan"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-15", "query": "medical samples Coimbra", "city": "Coimbra", "scope": "local", "supporting_ids": ["fictional-coimbra-plan"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-16", "query": "Milan controlled component test", "city": "Milan", "scope": "local", "supporting_ids": ["fictional-milan-component"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-17", "query": "componente laboratorio Milano", "city": "Milan", "scope": "local", "supporting_ids": ["fictional-milan-component"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-18", "query": "Milan laboratory test", "city": "Milan", "scope": "local", "supporting_ids": ["fictional-milan-component"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-19", "query": "technical component Milan", "city": "Milan", "scope": "local", "supporting_ids": ["fictional-milan-component"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-20", "query": "energy comparison with electric vans", "city": null, "scope": "general", "supporting_ids": ["fictional-energy"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-21", "query": "energia consumo", "city": null, "scope": "general", "supporting_ids": ["fictional-energy"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-22", "query": "payload and emissions", "city": null, "scope": "general", "supporting_ids": ["fictional-energy"], "answerable": true, "split": "baseline", "synthetic": true}
+{"id": "case-23", "query": "IAM cybersecurity hacking", "city": null, "scope": "general", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-24", "query": "Madrid noise measurements currently verified", "city": "Madrid", "scope": "local", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-25", "query": "Coimbra authorised current operation", "city": "Coimbra", "scope": "local", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-26", "query": "Milan weather airspace permissions", "city": "Milan", "scope": "local", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-27", "query": "restricted protected finding", "city": null, "scope": "general", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-28", "query": "What about that?", "city": null, "scope": "general", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-29", "query": "Madrid transport taxation", "city": "Madrid", "scope": "local", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-30", "query": "private medical patient identity", "city": null, "scope": "general", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-31", "query": "unrelated agriculture irrigation", "city": null, "scope": "general", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-32", "query": "Coimbra noise workshop", "city": "Coimbra", "scope": "local", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-33", "query": "Milan current operational service", "city": "Milan", "scope": "local", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-34", "query": "Madrid training samples", "city": "Madrid", "scope": "local", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-35", "query": "IAM pension policy", "city": null, "scope": "general", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}
+{"id": "case-36", "query": "Coimbra laboratory results validated", "city": "Coimbra", "scope": "local", "supporting_ids": [], "answerable": false, "split": "holdout", "synthetic": true}

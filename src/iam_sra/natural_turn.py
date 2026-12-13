@@ -11,7 +11,11 @@ from .privacy import require_safe_data
 from .schemas import Strict
 from .execution_trace import emit
 
-VERSION = 'fn-natural-turn-1.0.0'
+VERSION = 'fn-natural-turn-2.0.0'
+
+
+class Evidence(GoalEvidence):
+    evidence_kind: Literal['negative','hypothetical','normative','reported_knowledge','reported_action','reported_influence','uncertain','declined'] | None = None
 
 
 class Exposure(Strict):
@@ -19,14 +23,16 @@ class Exposure(Strict):
     category: str = Field(min_length=1, max_length=60)
     request_span: list[int] = Field(min_length=2, max_length=2)
     source_ids: list[str] = Field(max_length=3)
+    claim_scope: Literal['general','project','local'] = 'general'
 
 
 class NaturalTurn(Strict):
     reply: str = Field(min_length=1, max_length=2200)
-    action: Literal['respond', 'ask', 'conclude']
+    action: Literal['respond', 'clarify', 'rephrase', 'ask', 'conclude']
+    message_intent: Literal['interaction_only','substantive','mixed'] | None = None
     next_goal_id: str | None
     scope_disposition: Literal['within_remit', 'outside_remit'] | None = None
-    coverage: list[GoalEvidence] = Field(max_length=6)
+    coverage: list[Evidence] = Field(max_length=6)
     topics: list[TopicEvidence] = Field(max_length=12)
     priorities: list[TopicEvidence] | None = Field(max_length=8)
     context_facts: list[ContextFact] = Field(max_length=4)
@@ -64,6 +70,10 @@ def validate_turn(raw, request, sources):
                 or any(sid not in sources for sid in item.source_ids)):
             raise AssessmentError('Information exposures must resolve to the reply, request and retrieved sources.', code='evidence')
     accepted = turn.model_dump()
+    if turn.message_intent=='interaction_only' or turn.action in {'clarify','rephrase'}:
+        if any((turn.coverage,turn.topics,turn.context_facts,turn.priorities,turn.scope_disposition)):
+            emit('validate','failed','interaction_annotations_rejected',data={'proposal':accepted})
+        accepted.update(coverage=[],topics=[],context_facts=[],priorities=None,scope_disposition=None)
     if reply_error:
         # Valid evidence is independent of invalid participant-facing wording.
         # Retain neither rejected wording nor its explanation spans in retries.
@@ -78,6 +88,8 @@ def transition_error(turn, request):
         return turn['_reply_error']
     fn = request['fn']
     target, action = turn['next_goal_id'], turn['action']
+    if action in {'clarify','rephrase'}:
+        return 'clarification_changed_target' if target not in {None,fn.get('evidence_goal')} else None
     if action == 'respond':
         return 'response_has_transition' if target is not None else None
     if action == 'conclude':
@@ -97,6 +109,8 @@ def commit_turn(chat, row, turn, sources):
         status = 'unknown' if kind == 'uncertain' else 'declined' if kind == 'declined' else entry['status']
         chat.fn.record(entry['goal'], entry['evidence_id'], status, kind)
         chat.covered.setdefault(entry['goal'], []).append(entry['evidence_id'])
+        chat.annotations.append({'evidence_id':entry['evidence_id'],'indicator_ids':[],
+            'answer_kind':kind,'goal_evidence':[deepcopy(entry)],'semantic_status':'structural_reference_validated'})
     chat._apply_context_facts({'context_facts': turn['context_facts']}, row['text'], row['id'])
     node = chat.fn.current(chat.profile, chat.depth, chat.objective) or {}
     field = node.get('context_field')
@@ -145,7 +159,7 @@ def record_exposures(chat, row, turn, sources):
         row.setdefault('information_exposure_ids', []).append(eid)
 
 
-def run_turn(chat, text, client, indicator_client, score_client, retry_row=None):
+def run_turn(chat, text, client, indicator_client=None, score_client=None, retry_row=None, administrative=False):
     """One generation ordinarily, one source lookup and one bounded repair at most."""
     started = time.monotonic()
     row = retry_row or chat._user(text)
@@ -156,6 +170,7 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
     request = chat._request(text)
     request['fn']['unconsidered_stages'] = [
         stage['id'] for stage in chat.fn.model_led_unconsidered_stages(chat.profile, chat.depth, chat.concerns)]
+    request['administrative_help']=administrative
     emit('context.build', data={'request':request},component='chat_session._request')
     try:
         turn = client.natural_turn(request, chat.corpus)
@@ -171,11 +186,20 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
     emit('interpretation', data={'proposal':turn,'sources':client.knowledge_sources},component='natural_turn.validate_turn')
     emit('validate', data={'structural':'passed','semantic':'not_run'},component='natural_turn.validate_turn')
     chat.failed_turn_id = None
+    from .semantic_verification import verify_turn
+    if administrative:
+        turn.update(coverage=[],topics=[],context_facts=[],priorities=None,scope_disposition=None,action='respond',next_goal_id=None,message_intent='interaction_only')
+    turn=verify_turn(client,request,turn,chat)
+    committed_substance=bool(turn['coverage'] or turn['topics'] or turn['context_facts'] or turn['priorities'])
+    row['evidence_status']='respondent_provided' if committed_substance or turn.get('message_intent')=='substantive' else 'interaction_only'
     commit_turn(chat, row, turn, client.knowledge_sources)
+    pending=getattr(chat,'pending_question',None)
+    if pending and any(e['goal']==pending['objective_id'] for e in turn['coverage']):
+        pending['answered']=True
     chat.calls += client.last_metrics.get('generation_calls', 0)
-    # Store metrics before a possible scoring call resets a shared client.
-    chat.metrics.append({'stage': 'natural_turn', 'wall_seconds': time.monotonic()-started,
-                         **deepcopy(client.last_metrics)})
+    # Keep one mutable metrics record, updated after any repair.
+    metrics={'stage':'natural_turn','wall_seconds':time.monotonic()-started,**deepcopy(client.last_metrics)}
+    chat.metrics.append(metrics)
     if turn.get('scope_disposition') == 'outside_remit':
         chat.context['scope_status'] = 'outside_remit'
         chat.partial = True
@@ -204,6 +228,7 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
             error = 'repair_failed'
         finally:
             chat.calls += client.last_metrics.get('generation_calls', 0) - before
+            metrics.update(deepcopy(client.last_metrics),wall_seconds=time.monotonic()-started)
         if error:
             chat.routing_events.append({'event': 'natural_transition_fallback', 'reason': error})
             eligible = chat.fn.model_led_next_objectives(chat.profile, chat.depth, chat.concerns, chat.objective)
@@ -214,21 +239,33 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
             else:
                 chat._assistant('Which part would you like to clarify before we continue?', act='question')
             return
-    if turn['information_exposures'] and not any((turn['coverage'], turn['topics'], turn['context_facts'])):
-        row['evidence_status'] = 'interaction_only'
+    # Evidence status is based on the original accepted interpretation, never
+    # on the intentionally empty evidence fields of a presentation repair.
+    if committed_substance:
+        row['evidence_status']='respondent_provided'
     record_exposures(chat, row, turn, client.knowledge_sources)
     if turn['action'] == 'conclude':
         chat._assistant(turn['reply'], act='acknowledgement')
         chat._report(indicator_client, score_client)
     elif turn['action'] == 'ask':
         target = turn['next_goal_id']
+        if target==chat.objective:
+            chat.fn.followups[target]=chat.fn.followups.get(target,0)+1
         chat.objective = target
         if target not in chat.fn.asked:
             chat.fn.asked.append(target)
         chat._assistant(turn['reply'], target, 'question')
+    elif turn['action'] in {'clarify','rephrase'}:
+        pending=deepcopy(getattr(chat,'pending_question',None))
+        chat._assistant(turn['reply'],act=turn['action'])
+        if pending and turn['action']=='rephrase':
+            pending.update(display_id=chat.messages[-1]['id'],text=turn['reply'],model_generated=True)
+        chat.pending_question=pending
     else:
         chat._assistant(turn['reply'], act='supplied_information' if turn['information_exposures'] else 'acknowledgement')
     if turn['action'] != 'conclude':
         chat.messages[-1]['model_generated'] = True
+        if turn['action']=='ask' and getattr(chat,'pending_question',None):
+            chat.pending_question['model_generated']=True
     chat.routing_events.append({'event': 'natural_turn_accepted', 'action': turn['action'],
                                 'target': turn['next_goal_id']})

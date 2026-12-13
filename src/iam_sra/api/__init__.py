@@ -55,6 +55,8 @@ def create_app(config=None, *, service=None):
         repository = None
     if provider and provider.name in {'openai', 'anthropic'} and len(os.getenv('IAM_SRA_SYNTHETIC_ACCESS_TOKEN', '')) < 32:
         raise ValueError('Hosted synthetic testing requires a separate access token of at least 32 characters.')
+    if os.getenv('IAM_CHAT_DEV_TRACE_TOKEN') and os.getenv('IAM_CHAT_DEV_TRACE_TOKEN')==os.getenv('IAM_SRA_SYNTHETIC_ACCESS_TOKEN'):
+        raise ValueError('Developer and interview access credentials must differ.')
     manager = service or AssessmentService(
         adapter, capacity=setting('IAM_SRA_MAX_SESSIONS', 64 if provider or repository else 32, 1000),
         repository=repository, workers=setting('IAM_SRA_INFERENCE_WORKERS', 4, 16) if provider else 1,
@@ -114,6 +116,8 @@ def create_app(config=None, *, service=None):
 
     @app.errorhandler(APIError)
     def public_error(exc):
+        sid=(request.view_args or {}).get('sid')
+        if sid and session.get('owner'):manager.record_api_attempt(sid,session['owner'],exc.code)
         response = jsonify(api_version=API_VERSION, error=exc.public())
         if exc.code in {'capacity', 'queue_full'}:
             response.headers['Retry-After'] = '5'
@@ -182,7 +186,7 @@ def create_app(config=None, *, service=None):
 
     def developer():
         token=os.getenv('IAM_CHAT_DEV_TRACE_TOKEN','')
-        if (os.getenv('IAM_CHAT_ENV')!='development' or os.getenv('IAM_CHAT_DEV_TRACE_ENABLED')!='1'
+        if (not (app.testing or os.getenv('IAM_CHAT_ENV')=='development') or os.getenv('IAM_CHAT_DEV_TRACE_ENABLED')!='1'
                 or len(token)<32):raise APIError('not_found',404)
         if not secrets.compare_digest('Bearer '+token,request.headers.get('Authorization','')):
             raise APIError('csrf',403)

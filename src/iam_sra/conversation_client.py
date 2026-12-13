@@ -27,12 +27,13 @@ class ConversationClient(LLMTransport):
         from .inference import screen_generation_request
         screen_generation_request(system,prompt,kwargs.get('schema'),kwargs.get('tools',()),kwargs.get('history',()))
         emit('provider.request', data={'system':system,'user':prompt,'schema':kwargs.get('schema'),
-             'tools':kwargs.get('tools',()),'model':self.provider.model,'provider':self.provider.name,
+             'tools':kwargs.get('tools',()),'history':kwargs.get('history',()),'model':self.provider.model,'provider':self.provider.name,
              'output_limit':kwargs.get('max_tokens'),'system_sha256':digest(system)},model_generations=1)
         try:
             result=self.provider.generate(*args, **kwargs)
             emit('provider.response',data={'text':result.text,'tool_calls':result.tool_calls,
-                 'seconds':time.monotonic()-started,'input_tokens':result.input_tokens,'output_tokens':result.output_tokens},
+                 'seconds':time.monotonic()-started,'resolved_model':getattr(result,'resolved_model',None),
+                 'response_id':getattr(result,'response_id',None),'input_tokens':result.input_tokens,'output_tokens':result.output_tokens},
                  provider_input_tokens=result.input_tokens,provider_output_tokens=result.output_tokens)
             return result
         except Exception as exc:
@@ -52,7 +53,7 @@ class ConversationClient(LLMTransport):
         for attempt in range(2):
             self.last_metrics['generation_calls'] += 1
             result = self.provider_generate(system, prompt, schema=schema,
-                max_tokens=STAGE_LIMITS[stage], deadline=min(self._deadline, time.monotonic() + self.request_timeout))
+                max_tokens=self.hosted_output_limit(stage), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             self.last_metrics['generated_tokens'] = self.last_metrics.get('generated_tokens', 0) + result.output_tokens
             self.last_metrics['prompt_tokens'] = self.last_metrics.get('prompt_tokens', 0) + result.input_tokens
             self.last_metrics['generation_http_seconds'] = self.last_metrics.get('generation_http_seconds', 0) + result.latency_seconds
@@ -69,6 +70,10 @@ class ConversationClient(LLMTransport):
                 error = exc
             else:
                 self.last_diagnostics.append({'stage': stage, 'attempt': attempt, 'schema_pass': True})
+                if stage in {'chat_profile_match','fn_indicator_batch'}:
+                    from .semantic_verification import audit_assessment
+                    validated=audit_assessment(self,stage,user,validated)
+                emit('assessment.indicator.result' if stage=='fn_indicator_batch' else 'assessment.profile.result' if stage=='chat_profile_match' else 'validate',data={'stage':stage,'accepted':validated})
                 return validated
             self.last_diagnostics.append({'stage': stage, 'attempt': attempt, 'failure': error.code})
             system += '\nReturn a fresh response matching the schema, using only eligible IDs and exact evidence.'
@@ -106,6 +111,7 @@ class ConversationClient(LLMTransport):
         require_safe_data({'system':system,'user':user,'schema':schema})
         if (self.provider is not None and self.provider.name in {'openai', 'anthropic'}
                 and stage != 'chat_turn' and not getattr(self, 'remote_scoring_allowed', False)):
+            emit('assessment.indicator' if stage=='fn_indicator_batch' else 'assessment.profile','unavailable','source_permission',data={'stage':stage})
             raise AssessmentError('Private assessment sources are not approved for data-sharing traffic.', code='source_permission')
         from .interpretation import digest
         started=time.monotonic()
@@ -161,6 +167,22 @@ class ConversationClient(LLMTransport):
             self.last_settings.setdefault('request_metrics',[]).append({'request_id':request_id,'stage':stage,'model_calls':self.last_metrics['generation_calls']-before,
                 'retries':sum(d.get('attempt',0)>0 for d in self.last_diagnostics[offset:]),'cache_hit':False,'latency_seconds':round(time.monotonic()-started,4)})
 
+    def hosted_output_limit(self,stage):
+        import os
+        fallback={'chat_turn':2400,'chat_profile_match':2000}.get(stage,STAGE_LIMITS[stage])
+        cap=getattr(getattr(self.provider,'budget',None),'max_output',STAGE_LIMITS[stage])
+        value=int(os.getenv('IAM_HOSTED_'+stage.upper()+'_MAX_OUTPUT',str(min(fallback,cap))))
+        if not 200<=value<=8192 or value>cap:
+            raise AssessmentError('Invalid hosted output allowance.',code='budget')
+        return value
+
+    def natural_output_limit(self):
+        import os
+        if self.provider is None:return STAGE_LIMITS['chat_turn']
+        if os.getenv('IAM_HOSTED_TURN_MAX_OUTPUT'):
+            return int(os.environ['IAM_HOSTED_TURN_MAX_OUTPUT'])
+        return self.hosted_output_limit('chat_turn')
+
     def natural_turn(self, request, collection=None):
         """One natural generation with optional bounded knowledge continuation."""
         from copy import deepcopy
@@ -189,6 +211,10 @@ class ConversationClient(LLMTransport):
             # and fictional participant answers, plus authored goal metadata.
             if not request.get('last_question_model_generated'):
                 payload['last_question'] = request['fn'].get('purpose', '')
+            pending=payload.get('pending_question')
+            if pending and not pending.get('model_generated'):
+                pending['text']=request['fn'].get('purpose','Please clarify the current administrative choice.')
+                pending['text_status']='purpose_only_exact_wording_not_cleared'
             payload['recent_dialogue'] = [row for row in payload.get('recent_dialogue', [])
                                           if row.get('role') == 'respondent' or row.get('model_generated')]
             payload['answered_questions'] = []
@@ -211,7 +237,7 @@ class ConversationClient(LLMTransport):
             reply = self.provider_generate(
                 self._natural_system, prompt, schema=NaturalTurn.model_json_schema(),
                 tools=(TOOL,) if round_number == 0 else (), history=history,
-                max_tokens=STAGE_LIMITS['chat_turn'], deadline=min(self._deadline, time.monotonic() + self.request_timeout))
+                max_tokens=self.natural_output_limit(), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             self._natural_metrics(reply)
             if not reply.tool_calls:
                 return validate_turn(reply.text, request, self.knowledge_sources)
@@ -223,7 +249,8 @@ class ConversationClient(LLMTransport):
             try:
                 result = search_tool(collection, call['arguments'],
                     remote=self.provider.name in {'openai', 'anthropic'},
-                    shared=getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic')
+                    shared=getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic',
+                    trusted_scope={**request.get('context',{}),'profile':request.get('profile')}, original_question=request['answer'])
             except (ValueError, TypeError):
                 result = {'status': 'invalid_arguments', 'passages': []}
             emit('retrieval.result',data={'arguments':call['arguments'],'result':result},retrievals=1)
@@ -265,7 +292,7 @@ class ConversationClient(LLMTransport):
         else:
             self.last_metrics['generation_calls'] += 1
             result = self.provider_generate(self._natural_system, json.dumps(prompt),
-                schema=NaturalTurn.model_json_schema(), max_tokens=STAGE_LIMITS['chat_turn'], deadline=min(self._deadline, time.monotonic() + self.request_timeout))
+                schema=NaturalTurn.model_json_schema(), max_tokens=self.natural_output_limit(), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             if result.tool_calls:
                 raise AssessmentError('No tool is permitted during transition repair.', code='schema')
             self._natural_metrics(result)

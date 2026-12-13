@@ -1,0 +1,113 @@
+{
+  "schema_version": "iam-shareable-knowledge-1",
+  "passages": [
+    {
+      "id": "fictional-overview",
+      "city": null,
+      "text": "Fictional project background explores societal readiness for healthcare deliveries.",
+      "search_text": "IAM-CC. Project purpose objective achieve societal readiness. objetivos. progetto. obiettivo. projeto. objetivo.",
+      "source": {
+        "document": "fictional-evaluation-only",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "locator": "fictional-overview",
+        "version": "fictional-1",
+        "source_status": "fictional_background"
+      },
+      "permitted_use": [
+        "citizen_explanation"
+      ],
+      "remote_processing_allowed": true,
+      "data_sharing_allowed": true
+    },
+    {
+      "id": "fictional-madrid-noise",
+      "city": "Madrid",
+      "text": "A fictional Madrid workshop discussed possible noise tests. It did not establish current noise measurements or an operating delivery service.",
+      "search_text": "madrid noise acoustic workshop consultation ruido sonido taller rumore oficina",
+      "source": {
+        "document": "fictional-evaluation-only",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "locator": "fictional-madrid-noise",
+        "version": "fictional-1",
+        "source_status": "fictional_workshop"
+      },
+      "permitted_use": [
+        "citizen_explanation"
+      ],
+      "remote_processing_allowed": true,
+      "data_sharing_allowed": true
+    },
+    {
+      "id": "fictional-coimbra-plan",
+      "city": "Coimbra",
+      "text": "A fictional Coimbra plan proposes a discussion about medical sample deliveries and training. It is not an operating service.",
+      "search_text": "Coimbra medical sample delivery plan. Healthcare training and laboratory discussion.",
+      "source": {
+        "document": "fictional-evaluation-only",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "locator": "fictional-coimbra-plan",
+        "version": "fictional-1",
+        "source_status": "fictional_plan"
+      },
+      "permitted_use": [
+        "citizen_explanation"
+      ],
+      "remote_processing_allowed": true,
+      "data_sharing_allowed": true
+    },
+    {
+      "id": "fictional-milan-component",
+      "city": "Milan",
+      "text": "A fictional component was tested in a controlled laboratory in Milan. This does not demonstrate a complete drone service.",
+      "search_text": "milan milano component laboratory controlled test technical componente laboratorio tecnologia",
+      "source": {
+        "document": "fictional-evaluation-only",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "locator": "fictional-milan-component",
+        "version": "fictional-1",
+        "source_status": "fictional_lab_test"
+      },
+      "permitted_use": [
+        "citizen_explanation"
+      ],
+      "remote_processing_allowed": true,
+      "data_sharing_allowed": true
+    },
+    {
+      "id": "fictional-energy",
+      "city": null,
+      "text": "A fictional energy comparison depends on payload, distance and empty return trips. No local emissions result is supplied.",
+      "search_text": "Energy comparison, environmental emissions and electric vehicles. Payload and distance.",
+      "source": {
+        "document": "fictional-evaluation-only",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "locator": "fictional-energy",
+        "version": "fictional-1",
+        "source_status": "fictional_example"
+      },
+      "permitted_use": [
+        "citizen_explanation"
+      ],
+      "remote_processing_allowed": true,
+      "data_sharing_allowed": true
+    },
+    {
+      "id": "fictional-denied",
+      "city": null,
+      "text": "Restricted synthetic sentinel, not permitted for external use.",
+      "search_text": "restricted protected finding confidential sentinel",
+      "source": {
+        "document": "fictional-evaluation-only",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "locator": "fictional-denied",
+        "version": "fictional-1",
+        "source_status": "fictional_restricted"
+      },
+      "permitted_use": [
+        "citizen_explanation"
+      ],
+      "remote_processing_allowed": false,
+      "data_sharing_allowed": false
+    }
+  ]
+}

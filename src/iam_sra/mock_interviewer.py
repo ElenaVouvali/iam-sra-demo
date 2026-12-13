@@ -18,6 +18,10 @@ def demo_response(_system, payload, _schema):
                 'boundary': None, 'material_conflict': False, 'evidence_incomplete': True,
                 'consistency_check': 'consistent', 'consistency_evidence_ids': []}
     if _schema and 'reply' in _schema.get('properties', {}):
+        if user.get('answer','').strip().casefold() in {'what do you mean?','could you say that differently?'}:
+            return {'reply':'I mean the issues that matter to you; you can describe them in your own words.',
+                'action':'clarify','message_intent':'interaction_only','next_goal_id':None,
+                'coverage':[],'topics':[],'priorities':None,'context_facts':[],'information_exposures':[]}
         if 'drone' in user.get('answer', '').lower() and ('explain' in user['answer'].lower() or 'what is' in user['answer'].lower()):
             text = ('A drone is an aircraft that can fly without a pilot sitting inside it. '
                     'Drones can have different sizes and can be used for many different purposes.')

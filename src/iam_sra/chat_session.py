@@ -25,11 +25,11 @@ _log = logging.getLogger(__name__)
 
 
 def direct_intent(text):
-    value = text.strip().lower().rstrip('.!')
+    value = text.strip().lower().rstrip('.!?')
     # Anchored commands prevent false withdrawal from quotations and negation.
     if re.fullmatch(r"(?:please )?(?:withdraw|withdraw my data|delete my conversation|delete this conversation)", value): return 'withdraw'
     if re.fullmatch(r"(?:i(?:'d| would) like to (?:stop|finish)|can we stop|i (?:do not|don't) want to continue)(?: now)?", value): return 'stop'
-    if re.fullmatch(r"(?:please )?(?:pause|take a break|i need a break|i would like a break)", value): return 'pause'
+    if re.fullmatch(r"(?:please )?(?:pause|take a break|can we take a break|i need a break|i would like a break)", value): return 'pause'
     if re.fullmatch(r"(?:please )?(?:stop|finish|end|withdraw|finish for now|stop the interview|end the conversation|i want to stop|i would like to stop|i'd like to stop)(?: now| please)?", value): return 'stop'
     if re.fullmatch(r"(?:please )?(?:finish|end|stop) (?:this|this interview|this conversation|the interview|the conversation)", value): return 'stop'
     if re.fullmatch(r"(?:please )?(?:skip|skip this|skip this question|next question|prefer not to answer)", value): return 'skip'
@@ -272,6 +272,9 @@ class ChatSession:
         self._screening_receipts.add(screened_text_receipt(text))
         self.messages.append({'id': f'm{len(self.messages)+1}', 'role': 'assistant', 'text': text,
                               'objective_id': objective, 'act': act, 'revision': self.revision})
+        if objective and act in {'question','authored_fallback'}:
+            self.pending_question={'id':self.messages[-1]['id'],'display_id':self.messages[-1]['id'],
+                'objective_id':objective,'text':text,'model_generated':False}
         if self.profile and act in {'scale_disclosure','methodology','self_assessment_scale'}:
             self.messages[-1]['scale']=deepcopy(self._rubric())
 
@@ -287,10 +290,14 @@ class ChatSession:
                'provenance': 'facilitator_entered_respondent_words' if self.assisted else 'respondent_entered',
                'information_exposure_ids': [e['id'] for e in self.exposures]}
         previous=next((m for m in reversed(self.messages) if m['role']=='assistant'),None)
-        if previous:row['in_reply_to']=previous['id']
+        pending=getattr(self,'pending_question',None)
+        if pending and evidence and not pending.get('answered'):
+            row['in_reply_to']=pending['display_id']
+        elif previous:row['in_reply_to']=previous['id']
         self.messages.append(row)
         from .execution_trace import emit
         emit('input.screen', data={'message':row,'target':self.objective},component='chat_session._user')
+        if act!='answer':emit('route',data={'path':'review' if self.stage in {'review','review_addition'} else 'admin','intent':act},component='chat_session._user')
         return row
 
     def active_evidence(self):
@@ -353,6 +360,9 @@ class ChatSession:
             if size + len(message['text']) > remaining_chars: continue
             selected.append({k: message[k] for k in ('id', 'text', 'objective_id')})
             size += len(message['text'])
+        if priority:
+            original=next(m for m in originals if m['id']==priority['evidence_id'])
+            selected.append({k:original[k] for k in ('id','text','objective_id')})
         ids = {m['id'] for m in selected} | priority_ids
         if current_id: ids.add(current_id)
         previous_questions = [m['text'] for m in self.messages if m['role']=='assistant' and m.get('act') in {'question','authored_fallback'}]
@@ -364,6 +374,9 @@ class ChatSession:
                 exchanges.append({'answer_id':row['id'],'answer':row['text'],'question':question['text']})
         current=next((row for row in self.messages if row['id']==current_id),None)
         last_question=messages_by_id.get((current or {}).get('in_reply_to'),{})
+        pending=getattr(self,'pending_question',None)
+        if pending and pending.get('objective_id')==self.objective:
+            last_question=messages_by_id.get(pending['display_id'],last_question)
         if last_question.get('act')=='failure':
             last_question=next((m for m in reversed(self.messages) if m['role']=='assistant'
                 and m.get('objective_id')==self.objective and m.get('act') in {'question','authored_fallback'}),{})
@@ -385,6 +398,8 @@ class ChatSession:
             self._last_decision['eligible_next_objectives']=deepcopy(fn_snapshot.get('eligible_next_objectives',[]))
         return {'answer': answer, 'profile': self.profile, 'context': self.context,
                 'current_topic': self._current_topic(), 'depth': self.depth,
+                'pending_question':deepcopy(getattr(self,'pending_question',None)),
+                'selected_priorities':deepcopy(self.priorities),
                 'discussion_progress': self._discussion_progress(),
                 'fn': fn_snapshot,
                 'retrieved_context': retrieval,
@@ -1339,6 +1354,9 @@ class ChatSession:
             return run_turn(self, text, client, indicator_client, score_client, retry_row)
         invalid_city=(not skipped and node['response_type']=='city' and not withheld_area(text)
                       and not looks_like_city_or_urban_area(text))
+        if invalid_city and self.architecture_v2 and hasattr(client,'natural_turn'):
+            from .natural_turn import run_turn
+            return run_turn(self,text,client,indicator_client,score_client,administrative=True)
         row=retry_row or self._user(text,not skipped and node['response_type'] not in {'opinion','permission'} and not invalid_city,
             'advance_request' if skipped and direct_intent(text)=='advance' else 'skip' if skipped else
             'invalid_city_context' if invalid_city else 'opinion' if node['response_type']=='opinion' else 'answer')
@@ -1352,6 +1370,8 @@ class ChatSession:
                 self.context['city']=None
                 self.context['city_status']='withheld_or_uncertain'
         elif node['response_type']=='city':
+            from .execution_trace import emit
+            emit('route',data={'path':'admin','response_type':'city'},component='chat_session._fn_turn')
             if invalid_city:
                 self._last_decision['city_validation']={'accepted':False,'reason':'not_recognised_as_city_or_urban_area',
                     'evidence_id':row['id'],'continuation_blocked':True}
@@ -1956,6 +1976,20 @@ class ChatSession:
                 'citations':citations[:4],'reason':reason,'validation_failure':'best_fit_recovery'}
 
     def _report(self, indicator_client=None, score_client=None):
+        start=len(self.messages)
+        self._report_core(indicator_client,score_client)
+        if getattr(score_client,'semantic_audit_failed',False):
+            self.suggestion={'status':'abstained','level':None,'explanation':'The available evidence does not support a reliable number yet.',
+                'boundary':None,'evidence_sufficiency':'insufficient','revision':self.revision}
+            # Replies are atomic: remove numeric fallback wording before display.
+            self.messages=self.messages[:start]
+            self._assistant('The available evidence does not support a reliable number yet. What would you like to clarify or add?',act='assessment_gap')
+            self.stage='review'
+        from .execution_trace import emit
+        emit('assessment.profile.result',data={'result':self.suggestion,'scope':self.context})
+        emit('assessment.indicator.result',data={'results':self.indicator_results})
+
+    def _report_core(self, indicator_client=None, score_client=None):
         self.stage = 'review'
         self._assistant('Thank you. We have finished the main questions.' if not self.partial else 'We stopped before exploring every part of the interview. This is a partial record.',act='completion_notice')
         if self.fn.unresolved_gaps:
@@ -2365,7 +2399,8 @@ class ChatSession:
             self._paused_stage = self.stage
             last_prompt=next((m for m in reversed(self.messages[:-1]) if m.get('role')=='assistant'
                               and m.get('act') in {'question','authored_fallback'}),None)
-            self._paused_prompt={'objective':self.objective,'text':last_prompt.get('text') if last_prompt else None}
+            pending=getattr(self,'pending_question',None) or {}
+            self._paused_prompt={'objective':self.objective,'text':pending.get('text') if pending.get('objective_id')==self.objective else (last_prompt.get('text') if last_prompt else None)}
             self.stage = 'paused'
             self._assistant('We can pause here. Progress remains temporary; download a copy if you need to leave. Say “continue” when you are ready.', act='pause')
             return
@@ -2469,7 +2504,7 @@ class ChatSession:
             self.exposures.append({'id': f'x{len(self.exposures)+1}', 'kind': 'reference_scale', 'revision': self.revision, 'prior_knowledge': False})
             self._assistant('The summary considers the meaning of your answers, with opinion and actual activity kept distinct. The full readiness scale is shown below. This is a provisional profile judgment, not an overall societal SRL. This exposure is recorded.', act='methodology')
             return
-        if intent == 'topic':
+        if intent == 'topic' and not self.architecture_v2:
             self._user(text, False, 'change_topic')
             self._assistant('Of course. What issue would you prefer to use as an example for this point?', self.objective)
             return
@@ -2524,6 +2559,9 @@ class ChatSession:
             self._user(text, False, 'summary_review')
             self._report(indicator_client, score_client)
             return
+        if self.architecture_v2 and hasattr(client,'natural_turn') and (intent in {'simplify','topic','example'} or (self.profile is None and explicit_profile(text) is None)):
+            from .natural_turn import run_turn
+            return run_turn(self,text,client,indicator_client,score_client,administrative=self.profile is None)
         if intent == 'simplify' and self.objective in {'perspective','area','citizen_duration','drone_recognition','drone_description','organisation_context','technical_role'}:
             self._user(text, False, 'simplification')
             question = {
@@ -2551,7 +2589,10 @@ class ChatSession:
                 self._last_decision['fallback_used'] = True
                 self._assistant('I could not rephrase that just now. You can leave this question open, change topic or finish.', act='failure')
             return
-        if self._onboarding_answer(text): return
+        if self._onboarding_answer(text):
+            from .execution_trace import emit
+            emit('route',data={'path':'admin','reason':'controller_profile_selection'},component='chat_session._onboarding_answer')
+            return
         if intent in {'skip','advance'}:
             self._fn_turn(text,client,indicator_client,score_client,skipped=True)
             return

@@ -349,12 +349,13 @@ def require_safe_data(value, *, screening_receipts=None):
             # Ordinary answer text and other values stay screened.
             research_schema_reference = (path, item) in {
                 ('root.schema_version', 'iam-sraa-research-1.0.0'),
+                ('root.schema_version', 'iam-shareable-knowledge-1'),
                 ('root.scoring_policy_version', 'iam-sraa-scoring-1.0.0'),
             }
             # Fixed server-owned trace schema identifier. The NLP model tags
             # its spelling as PERSON; prose containing it still gets screened.
             trace_schema_reference = (path == 'root.trace_schema' and
-                item == 'iam-sra-chat-decision-trace-1.0.0')
+                item in {'iam-sra-chat-decision-trace-1.0.0','iam-sra-chat-decision-trace-2.0.0'})
             # The detector tags e.g. organisational-4 as a person. These 36
             # bounded machine IDs are validated against the registered scales
             # by the controller/scorer. Never exempt quotations or answer data.

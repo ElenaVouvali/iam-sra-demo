@@ -32,6 +32,8 @@ class Generation:
     tool_calls: tuple = ()
     latency_seconds: float = 0
     continuation: tuple = ()
+    resolved_model: str | None = None
+    response_id: str | None = None
 
 
 class InferenceProvider(Protocol):
@@ -221,7 +223,7 @@ class HostedProvider:
             require_safe_data({'text': generation.text, 'tool_calls': list(generation.tool_calls)})
             check_cancellation(deadline)
             return Generation(generation.text, generation.input_tokens, generation.output_tokens,
-                              generation.tool_calls, time.monotonic() - started, generation.continuation)
+                              generation.tool_calls, time.monotonic() - started, generation.continuation,generation.resolved_model,generation.response_id)
         raise AssertionError('unreachable')
 
     def _send(self, system, prompt, schema, tools, maximum, timeout, history=()):
@@ -231,6 +233,12 @@ class HostedProvider:
             if schema is not None:
                 options['text'] = {'format': {'type': 'json_schema', 'name': 'iam_sraa',
                                               'schema': schema, 'strict': True}}
+            effort=os.getenv('IAM_OPENAI_REASONING_EFFORT')
+            if effort:
+                supported=os.getenv('IAM_OPENAI_REASONING_MODELS','').split(',')
+                if self.model not in supported or effort not in {'none','minimal','low','medium','high','xhigh'}:
+                    raise AssessmentError('Requested reasoning effort is not explicitly enabled for this model.',code='configuration')
+                options['reasoning']={'effort':effort}
             if tools:
                 options['tools'] = [{'type': 'function', 'name': tool['name'],
                                      'description': tool['description'], 'strict': True,
@@ -248,7 +256,7 @@ class HostedProvider:
             continuation = tuple(item.model_dump(exclude_none=True) for item in reply.output) if calls else ()
             usage = reply.usage
             return Generation(reply.output_text or '', getattr(usage, 'input_tokens', 0),
-                              getattr(usage, 'output_tokens', 0), calls, continuation=continuation)
+                              getattr(usage, 'output_tokens', 0), calls, continuation=continuation,resolved_model=getattr(reply,'model',None),response_id=getattr(reply,'id',None))
 
         options = {}
         if schema is not None:

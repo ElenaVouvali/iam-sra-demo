@@ -15,10 +15,29 @@ FORBIDDEN = {'authorization', 'api_key', 'password', 'secret', 'encrypted_conten
 
 def scrub(value):
     if isinstance(value, dict):
+        if value.get('type') in {'reasoning','thinking','redacted_thinking'}:
+            return {'type':value['type'],'content_status':'opaque_transient_not_collected'}
         return {k: scrub(v) for k, v in value.items() if k.casefold() not in FORBIDDEN}
     if isinstance(value, (tuple, list)):
         return [scrub(v) for v in value]
     return value
+
+
+def screen_artifact(payload,chat):
+    from .privacy import require_safe_data
+    fingerprint=digest(payload)
+    receipts=getattr(chat,'_trace_screened_digests',set())
+    if fingerprint in receipts:return
+    screening=deepcopy(payload)
+    screening.pop('system_sha256',None)
+    if 'tools' in screening:
+        from .knowledge_tool import TOOL
+        if screening['tools']==[TOOL]:
+            screening['tools']=[{'name':TOOL['name'],'description':TOOL['description'],'schema':TOOL['parameters']}]
+    require_safe_data({'conversation':screening},screening_receipts=chat._screening_receipts)
+    if len(receipts)>=1000:receipts.clear()
+    receipts.add(fingerprint)
+    chat._trace_screened_digests=receipts
 
 
 def digest(value):
@@ -37,7 +56,19 @@ def snapshot(chat):
             'concerns':deepcopy(chat.concerns), 'priorities':deepcopy(chat.priorities),
             'active_evidence_ids':[m['id'] for m in chat.active_evidence()],
             'pending_question':deepcopy(getattr(chat, 'pending_question', None)),
-            'unresolved':list(chat.fn.unresolved_gaps)}
+            'unresolved':list(chat.fn.unresolved_gaps),'participant_review':deepcopy(chat.participant_review)}
+
+
+from functools import lru_cache
+@lru_cache(maxsize=1)
+def runtime_provenance():
+    import subprocess
+    from .settings import ROOT
+    try:
+        commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+        dirty=bool(subprocess.check_output(['git','status','--porcelain','--untracked-files=no'],cwd=ROOT,text=True))
+    except (OSError,subprocess.SubprocessError):commit=None;dirty=None
+    return {'code_commit':commit,'dirty':dirty,'reasoning_capture':'disabled','schema_version':SCHEMA}
 
 
 class TurnTrace:
@@ -48,8 +79,11 @@ class TurnTrace:
         self.record = {'turn_id':chat.revision+1, 'revision':chat.revision+1,
                        'utc':datetime.now(timezone.utc).isoformat(), 'events':[], 'notes':[],
                        'job_id':getattr(chat,'_execution_job_id',None),
-                       'detail':'full_synthetic' if self.full else 'metadata', 'outcome':'unknown'}
-        chat.execution_turns = getattr(chat, 'execution_turns', [])[-79:]
+                       'detail':'full_synthetic' if self.full else 'metadata', 'outcome':'unknown','provenance':runtime_provenance()}
+        maximum=min(200,max(10,int(os.getenv('IAM_CHAT_DEV_TRACE_MAX_TURNS','120'))))
+        previous=getattr(chat,'execution_turns',[])
+        chat.execution_turns=previous[-(maximum-1):]
+        if len(previous)>=maximum:self.record['older_turns_evicted']=True
         chat.execution_turns.append(self.record)
 
     def emit(self, stage, outcome='passed', reason='observed', data=None, component='coordinator', **counts):
@@ -66,12 +100,12 @@ class TurnTrace:
                 payload, status = {'sha256':digest(payload)}, 'withheld_size'
             else:
                 try:
-                    require_safe_data({'conversation':payload}, screening_receipts=self.chat._screening_receipts)
+                    screen_artifact(payload,self.chat)
                     status = 'screened'
                 except PrivacyError:
                     payload, status = {}, 'withheld_privacy'
         self.record['events'].append({'event_id':len(self.record['events'])+1,
-            'parent_event_id':None, 'stage':stage, 'outcome':outcome, 'reason':reason,
+            'parent_event_id':next((e['event_id'] for e in reversed(self.record['events']) if e['stage']=='provider.request'),None) if stage.startswith('provider.') and stage!='provider.request' else None, 'stage':stage, 'outcome':outcome, 'reason':reason,
             'component':component, 'offset_seconds':round(time.monotonic()-self.started,6),
             'utc':datetime.now(timezone.utc).isoformat(), 'data':payload,
             'content_status':status, 'counters':counts})
@@ -80,6 +114,8 @@ class TurnTrace:
         after = snapshot(self.chat)
         self.emit('state.commit', 'failed' if error else 'passed', data={
             'before':before, 'after':after, 'semantic_change':before != after})
+        if before.get('participant_review')!=after.get('participant_review'):
+            self.emit('participant.review',data={'original_result':self.chat.suggestion,'review':self.chat.participant_review})
         self.emit('reply', 'failed' if error else 'passed', reason=error or 'accepted',
                   data={'messages':self.chat.messages[message_offset:],
                         'stage':self.chat.stage}, component='chat_session.send')
@@ -96,8 +132,10 @@ class TurnTrace:
                 counters[k] = counters.get(k,0)+v
         self.record['counters'] = counters
         # Bound total diagnostic storage independently of conversation storage.
-        while len(self.chat.execution_turns)>1 and len(json.dumps(self.chat.execution_turns,default=str))>2000000:
+        ceiling=min(16000000,max(250000,int(os.getenv('IAM_CHAT_DEV_TRACE_MAX_BYTES','8000000'))))
+        while len(self.chat.execution_turns)>1 and len(json.dumps(self.chat.execution_turns,default=str))>ceiling:
             self.chat.execution_turns.pop(0)
+            self.chat.execution_turns[0]['older_turns_evicted']=True
 
 
 def emit(stage, outcome='passed', reason='observed', data=None, component='runtime', **counts):
