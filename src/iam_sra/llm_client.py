@@ -96,13 +96,19 @@ class LLMTransport:
             try:
                 response=client.post(self.base_url+path,json=payload,timeout=min(self.request_timeout,remaining))
                 response.raise_for_status()
-            except httpx.TimeoutException:
+            except httpx.TimeoutException as exc:
+                from .exception_diagnostics import report
+                report(exc,stage='provider.http_response',operation='LLMTransport._post_json_active')
                 code='timeout';status=None;transient=False
             except httpx.HTTPStatusError as exc:
+                from .exception_diagnostics import report
+                report(exc,stage='provider.http_response',operation='LLMTransport._post_json_active')
                 status=exc.response.status_code
                 transient=status in {502,503,504}
                 code='service_busy' if status==429 else 'service_request' if status<500 else 'transport'
-            except httpx.RequestError:
+            except httpx.RequestError as exc:
+                from .exception_diagnostics import report
+                report(exc,stage='provider.http_response',operation='LLMTransport._post_json_active')
                 code='transport';status=None;transient=True
             else:
                 try:

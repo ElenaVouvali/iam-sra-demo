@@ -175,6 +175,8 @@ def run_turn(chat, text, client, indicator_client=None, score_client=None, retry
     try:
         turn = client.natural_turn(request, chat.corpus)
     except (AssessmentError, ValueError) as exc:
+        from .exception_diagnostics import report
+        report(exc,stage='validate',operation='natural_turn.run_turn',provider=getattr(client,'provider',None))
         from .privacy import PrivacyError
         if isinstance(exc, PrivacyError):
             raise
@@ -224,7 +226,10 @@ def run_turn(chat, text, client, indicator_client=None, score_client=None, retry
             turn = client.repair_natural_turn(request, turn, error)
             error = transition_error(turn, request)
             emit('repair', 'failed' if error else 'passed', error or 'corrected',data={'proposal':turn})
-        except (AssessmentError, ValueError):
+        except (AssessmentError, ValueError) as exc:
+            from .exception_diagnostics import report
+            report(exc,stage='repair',operation='natural_turn.run_turn',provider=getattr(client,'provider',None),
+                   recovery_attempted=True,recovery_succeeded=False)
             error = 'repair_failed'
         finally:
             chat.calls += client.last_metrics.get('generation_calls', 0) - before

@@ -76,7 +76,10 @@ class TurnTrace:
         self.chat = chat
         self.full = os.getenv('IAM_CHAT_DEV_TRACE_DETAIL') == 'full_synthetic'
         self.started = time.monotonic()
-        self.record = {'turn_id':chat.revision+1, 'revision':chat.revision+1,
+        # A rolled-back retry shares a session revision but is a new execution.
+        turn_id=max((t['turn_id'] for t in getattr(chat,'execution_turns',[])),default=0)+1
+        self.record = {'turn_id':turn_id, 'revision':chat.revision+1,
+                       'retry_of_turn_id':getattr(chat,'_execution_retry_of_turn_id',None),
                        'utc':datetime.now(timezone.utc).isoformat(), 'events':[], 'notes':[],
                        'job_id':getattr(chat,'_execution_job_id',None),
                        'detail':'full_synthetic' if self.full else 'metadata', 'outcome':'unknown','provenance':runtime_provenance()}
@@ -116,14 +119,22 @@ class TurnTrace:
             'before':before, 'after':after, 'semantic_change':before != after})
         if before.get('participant_review')!=after.get('participant_review'):
             self.emit('participant.review',data={'original_result':self.chat.suggestion,'review':self.chat.participant_review})
-        self.emit('reply', 'failed' if error else 'passed', reason=error or 'accepted',
+        visible_failure=any(m.get('act')=='failure' for m in self.chat.messages[message_offset:])
+        observed_failure=bool(error or visible_failure)
+        self.emit('reply', 'failed' if observed_failure else 'passed', reason=error or ('recovery_required' if visible_failure else 'accepted'),
                   data={'messages':self.chat.messages[message_offset:],
                         'stage':self.chat.stage}, component='chat_session.send')
         stages = {e['stage'] for e in self.record['events']}
         for stage in ('retrieval.result','verify','assessment.profile','assessment.indicator'):
             if stage not in stages:
                 self.emit(stage, 'not_run', 'not_invoked')
-        observed_failure=error or any(e['outcome']=='failed' for e in self.record['events'] if e['stage']=='provider.response')
+        prior_failure=any(e['outcome']=='failed' for e in self.record['events'])
+        attempted=bool(self.record['retry_of_turn_id'] or any(e['counters'].get('repair_calls',0)
+            or e['counters'].get('retry_attempts',0) for e in self.record['events']))
+        self.record['recovery']={'attempted':attempted,'succeeded':not observed_failure if attempted else None}
+        if prior_failure or attempted:
+            self.emit('recovery',('failed' if observed_failure else 'passed') if attempted else 'not_run',
+                      'unrecovered' if observed_failure else 'accepted_after_failure',data=self.record['recovery'])
         self.record['outcome'] = 'failed' if observed_failure else 'passed'
         self.record['wall_seconds'] = round(time.monotonic()-self.started,6)
         counters = {}

@@ -115,9 +115,9 @@ def create_app(config=None, *, service=None):
         return response
 
     @app.errorhandler(APIError)
-    def public_error(exc):
+    def public_error(exc, original=None):
         sid=(request.view_args or {}).get('sid')
-        if sid and session.get('owner'):manager.record_api_attempt(sid,session['owner'],exc.code)
+        if sid and session.get('owner'):manager.record_api_attempt(sid,session['owner'],exc.code,exception=original or exc)
         response = jsonify(api_version=API_VERSION, error=exc.public())
         if exc.code in {'capacity', 'queue_full'}:
             response.headers['Retry-After'] = '5'
@@ -125,7 +125,7 @@ def create_app(config=None, *, service=None):
 
     @app.errorhandler(PrivacyError)
     def privacy_error(exc):
-        return public_error(APIError(exc.code, 503 if exc.code == 'privacy_unavailable' else 422))
+        return public_error(APIError(exc.code, 503 if exc.code == 'privacy_unavailable' else 422),original=exc)
 
     @app.errorhandler(HTTPException)
     def http_error(exc):
@@ -133,9 +133,8 @@ def create_app(config=None, *, service=None):
 
     @app.errorhandler(Exception)
     def unexpected_error(exc):
-        # Deliberately omit exception bodies and tracebacks; logs may contain
-        # neither respondent text nor model/backend transport data.
-        return public_error(APIError('model_failure', 500))
+        # Detailed frame metadata is gated and owner-scoped; no messages/locals.
+        return public_error(APIError('model_failure', 500),original=exc)
 
     @app.get('/v1/health')
     def health():
@@ -195,7 +194,7 @@ def create_app(config=None, *, service=None):
     @app.get('/v1/dev/status')
     def developer_status():
         developer()
-        return jsonify(enabled=True,sessions=manager.owned_sessions(owner()))
+        return jsonify(enabled=True,sessions=manager.owned_sessions(owner(),diagnostics=True))
 
     @app.get('/v1/dev/sessions/<sid>/trace')
     def developer_trace(sid):

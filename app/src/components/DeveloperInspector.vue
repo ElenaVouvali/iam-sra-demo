@@ -92,7 +92,7 @@ function logout(){credential.value='';trace.value=null;authenticated.value=false
 <details>
 <summary>Saved developer notes</summary>
 <pre>{{ trace?.notes }}</pre>
-</details>
+</details><details><summary>API attempts before a turn</summary><pre>{{ trace?.api_attempts }}</pre></details>
 </template>
 <p v-if="error" role="alert">{{ error }}</p>
 </aside>

@@ -153,9 +153,26 @@ class AssessmentService:
             raise APIError('storage_unavailable', 503)
         try:
             return operation(*args)
-        except (sqlite3.Error, ValueError, OSError):
+        except (sqlite3.Error, ValueError, OSError) as exc:
             self.storage_failed = True
-            raise APIError('storage_unavailable', 503) from None
+            from ..exception_diagnostics import report, diagnostic
+            report(exc,stage='persistence.failure',operation='AssessmentService._storage_call')
+            failure=APIError('storage_unavailable', 503)
+            failure.safe_diagnostic=diagnostic(exc,stage='persistence',operation='AssessmentService._storage_call')
+            raise failure from None
+
+    def _debug_job_failure(self, candidate, exc, metadata, phase):
+        from ..execution_trace import enabled
+        from ..exception_diagnostics import diagnostic, append_failure
+        chat=chat_session(candidate)
+        if chat is None or not enabled(chat):return
+        detail=deepcopy(getattr(exc,'safe_diagnostic',None)) or diagnostic(exc,stage=phase,operation='AssessmentService._work',
+                          provider=getattr(self.adapter,'provider',None))
+        provider=getattr(self.adapter,'provider',None)
+        if provider is not None:detail.update(provider=provider.name,model=provider.model)
+        detail['candidate_committed']=False
+        metadata['exception']=detail
+        append_failure(chat,detail)
 
     def _set_retention_notice(self, engine):
         chat = chat_session(engine)
@@ -287,31 +304,48 @@ class AssessmentService:
             self.records[sid] = record
             return self._view(record)
 
-    def owned_sessions(self, owner):
+    def owned_sessions(self, owner, *, diagnostics=False):
         with self.lock:
-            self._prune()
+            if not diagnostics:self._prune()
             return [{'id': record.id, 'version': record.version, 'state': record.view['state'], 'mode': 'chat' if chat_session(record.engine) is not None else 'legacy'}
-                    for record in self.records.values() if record.owner == self._owner_key(owner)]
+                    for record in self.records.values() if record.owner == self._owner_key(owner)
+                    and self.clock()-record.touched<self.session_ttl and self.clock()-record.created<self.session_max_age]
 
-    def record_api_attempt(self,sid,owner,reason):
+    def record_api_attempt(self,sid,owner,reason,exception=None):
         """Owner-scoped pre-turn metadata only; bounded and lost on restart."""
         from ..execution_trace import enabled
         with self.lock:
-            try:record=self._record(sid,owner)
+            try:record=self._diagnostic_record(sid,owner)
             except APIError:return
             chat=chat_session(record.engine)
             if chat is None or chat.withdrawn or not enabled(chat):return
             attempts=getattr(record,'api_attempts',[])[-31:]
-            attempts.append({'reason':reason,'outcome':'failed','utc':time.time()})
+            attempt={'reason':reason,'outcome':'failed','utc':time.time()}
+            if exception is not None and os.getenv('IAM_CHAT_DEV_TRACE_DETAIL')=='full_synthetic':
+                from ..exception_diagnostics import diagnostic
+                from ..execution_trace import screen_artifact
+                detail=deepcopy(getattr(exception,'safe_diagnostic',None)) or diagnostic(exception,stage='api',operation='api.errorhandler')
+                try:screen_artifact({'diagnostic':detail},chat)
+                except PrivacyError:pass
+                else:attempt['diagnostic']=detail
+            attempts.append(attempt)
             record.api_attempts=attempts
+
+    def _diagnostic_record(self,sid,owner):
+        """Owner/TTL checked read only: diagnostics remain readable when storage is fenced."""
+        record=self.records.get(sid)
+        now=self.clock()
+        if (record is None or record.owner!=self._owner_key(owner)
+                or now-record.touched>=self.session_ttl or now-record.created>=self.session_max_age):
+            raise APIError('not_found',404)
+        return record
 
     def developer_trace(self, sid, owner=None):
         """Developer credential AND the participant owner cookie are required."""
         from ..execution_trace import SCHEMA
         import os
         with self.lock:
-            self._prune()
-            record = self._record(sid, owner) if owner is not None else self.records.get(sid)
+            record = self._diagnostic_record(sid, owner) if owner is not None else self.records.get(sid)
             chat = chat_session(record.engine) if record else None
             if chat is None or chat.withdrawn or not chat.synthetic:
                 raise APIError('not_found',404)
@@ -500,6 +534,11 @@ class AssessmentService:
         job = Job(str(uuid4()), record.id, record.owner, record.generation,
                   action, deepcopy(cleaned), deepcopy(record.engine), now + self.job_timeout,
                   now, record.version + 1)
+        chat=chat_session(job.candidate)
+        if chat is not None:
+            turns=getattr(chat,'execution_turns',[])
+            chat._execution_retry_of_turn_id=(turns[-1]['turn_id'] if turns and
+                record.retry=={'action':action,'data':cleaned} else None)
         try:
             self.queue.put_nowait(job.id)
         except Full:
@@ -545,6 +584,7 @@ class AssessmentService:
                 except APIError as exc:
                     failure = exc
                     diagnostic=_job_diagnostic(phase,'api_error',exc.code)
+                    self._debug_job_failure(candidate,exc,diagnostic,phase)
                 except PrivacyError as exc:
                     category = ('generated_output_privacy' if exc.boundary == 'model_output' else
                                 'response_view_export_privacy' if phase == 'response_view_export' else 'controller_state_privacy')
@@ -553,6 +593,7 @@ class AssessmentService:
                                  sorted({row.get('field_path', 'root') for row in exc.findings}))
                     failure = APIError(exc.code, 503 if exc.code == 'privacy_unavailable' else 422)
                     diagnostic=_job_diagnostic(phase,category,exc.code)
+                    self._debug_job_failure(candidate,exc,diagnostic,phase)
                     # These are schema paths and detector labels only; never
                     # retain the matched text or its surrounding context.
                     paths=sorted({str(row.get('field_path','root')) for row in exc.findings})[:8]
@@ -562,11 +603,13 @@ class AssessmentService:
                 except AssessmentError as exc:
                     failure = APIError(exc.code if exc.code in {'timeout','gpu_unavailable','service_busy'} else 'model_failure', 503)
                     diagnostic=_job_diagnostic(phase,'assessment_error',exc.code)
-                except Exception:
+                    self._debug_job_failure(candidate,exc,diagnostic,phase)
+                except Exception as exc:
                     # No exception repr, traceback, model text or server address
                     # enters a response, retained job, access log or result.
                     failure = APIError('model_failure', 503)
                     diagnostic=_job_diagnostic(phase,'unexpected_exception','model_failure')
+                    self._debug_job_failure(candidate,exc,diagnostic,phase)
                 safe_failed_attempt = None
                 if failure and job.action == 'answer' and candidate.failed_attempt:
                     try:
@@ -583,6 +626,7 @@ class AssessmentService:
                     record.busy = None
                     record.version += 1
                     record.preview = None
+                    original_engine, original_view=record.engine, record.view
                     if failure:
                         job.status, job.error = 'failed', failure.public()
                         job.diagnostic = diagnostic
@@ -606,7 +650,20 @@ class AssessmentService:
                         record.view['returned_text'] = returned
                         record.retry = None
                         job.status = 'completed'
-                    self._persist(record)
+                    try:
+                        self._persist(record)
+                    except APIError as exc:
+                        # A failed durable commit must not leave the candidate
+                        # evidence committed even in the fenced in-memory copy.
+                        record.engine,record.view=original_engine,original_view
+                        diagnostic=_job_diagnostic('persistence','storage_error',exc.code)
+                        self._debug_job_failure(candidate,exc,diagnostic,'persistence')
+                        if getattr(candidate,'execution_turns',None):
+                            record.engine.execution_turns=deepcopy(candidate.execution_turns)
+                        job.status,job.error,job.diagnostic='failed',exc.public(),diagnostic
+                        job.finished,job.version=self.clock(),record.version
+                        job.data,job.candidate={},None
+                        raise
                     job.version = record.version
                     job.finished = self.clock()
                     job.data, job.candidate = {}, None

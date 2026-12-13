@@ -40,7 +40,9 @@ class ConversationClient(LLMTransport):
                  provider_input_tokens=result.input_tokens,provider_output_tokens=result.output_tokens)
             return result
         except Exception as exc:
-            emit('provider.response','failed',getattr(exc,'code','transport'),data={'seconds':time.monotonic()-started})
+            from .exception_diagnostics import report
+            report(exc,stage='provider.response',operation='ConversationClient.provider_generate',
+                   provider=self.provider,seconds=time.monotonic()-started)
             raise
         finally:
             interview_identity.reset(token)
@@ -54,6 +56,7 @@ class ConversationClient(LLMTransport):
              data={'stage':stage,'user':user,'schema':schema,'system':system},scoring_calls=int(stage in {'fn_indicator_batch','chat_profile_match'}))
         prompt = json.dumps(user, ensure_ascii=False, separators=(',', ':'))
         for attempt in range(2):
+            if attempt:emit('recovery.attempt',data={'stage':stage},retry_attempts=1)
             self.last_metrics['generation_calls'] += 1
             result = self.provider_generate(system, prompt, schema=schema,
                 max_tokens=self.hosted_output_limit(stage), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
@@ -65,6 +68,9 @@ class ConversationClient(LLMTransport):
                 require_safe_data(wire)
                 validated = validator(result.text)
             except (ValidationError, ValueError) as exc:
+                from .exception_diagnostics import report
+                report(exc,stage='validate',operation='ConversationClient._provider_request',provider=self.provider,
+                       recovery_attempted=attempt==0)
                 error = schema_error(exc)
             except AssessmentError as exc:
                 from .privacy import PrivacyError

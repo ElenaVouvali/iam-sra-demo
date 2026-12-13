@@ -78,6 +78,8 @@ def check(client, items, *, synthetic=True):
              'seconds':time.monotonic()-start},verification_calls=1)
         return checks
     except (AssessmentError,ValueError) as exc:
+        from .exception_diagnostics import report
+        report(exc,stage='verify',operation='semantic_verification.check',provider=client.provider)
         emit('verify','unavailable',getattr(exc,'code','schema'),data={'policy':VERSION},verification_calls=1)
         return {i['reference']:{'verdict':'insufficient','rationale':'Semantic verification unavailable.'} for i in items}
 

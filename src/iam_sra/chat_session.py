@@ -2354,7 +2354,9 @@ class ChatSession:
         try:
             return self._send(text, client, indicator_client, score_client)
         except Exception as exc:
-            error = getattr(exc, 'code', 'controller_error')
+            from .exception_diagnostics import report, category
+            report(exc,stage='controller.failure',operation='ChatSession.send',provider=getattr(client,'provider',None))
+            error = category(exc)
             raise
         finally:
             self._last_decision.setdefault('latency_seconds', round(time.monotonic()-started, 3))

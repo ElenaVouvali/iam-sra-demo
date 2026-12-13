@@ -30,14 +30,24 @@ def demo_response(_system, payload, _schema):
                     'information_exposures': [{'text':text, 'category':'drone_definition',
                                                'request_span':[0,len(user['answer'])], 'source_ids':[]}]}
         fn = user['fn']
-        target = next((r['goal_id'] for r in fn['eligible_next_objectives']
+        candidates = fn.get('eligible_next_objectives')
+        if candidates is None:
+            # Before the model-led handoff the registered snapshot intentionally
+            # has no advance proposals. Simulate only its allowed onboarding
+            # goals, rather than assuming the substantive-turn wire shape.
+            closed = set(fn.get('covered_capabilities', {})) | {fn['evidence_goal']}
+            candidates = [{'goal_id': goal} for goal in fn['allowed_objectives'] if goal not in closed]
+        target = next((r['goal_id'] for r in candidates
                        if r['goal_id'] != fn['evidence_goal']), None)
         node = FNInterview().current(user['profile'], user['depth'], target)
+        current = FNInterview().current(user['profile'], user['depth'], fn['evidence_goal'])
+        field = (current or {}).get('context_field')
+        facts = [{'field':field, 'quote':user['answer']}] if field else []
         return {'reply': node['canonical_question'] if node else 'Thank you for sharing your views.',
                 'action': 'ask' if target else 'conclude', 'next_goal_id': target,
                 'coverage': [{'goal': fn['evidence_goal'], 'evidence_id': user['current_answer_id'],
                               'quote': user['answer'], 'status': 'unknown', 'answer_kind': 'uncertain'}],
-                'topics': [], 'priorities': None, 'context_facts': [], 'information_exposures': []}
+                'topics': [], 'priorities': None, 'context_facts': facts, 'information_exposures': []}
     fn = user.get('fn', {})
     if not user.get('answer'):
         return {'message': user.get('last_question') or 'Which point would you like to clarify?'}

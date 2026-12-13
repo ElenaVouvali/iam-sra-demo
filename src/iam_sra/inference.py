@@ -193,15 +193,19 @@ class HostedProvider:
             remaining = deadline - time.monotonic()
             self.budget.reserve(amount)
             emit('provider.http_request',data={'provider':self.name,'model':self.model,'attempt':attempt,
-                 'output_limit':max_tokens},http_attempts=1,reserved_tokens=amount)
+                 'output_limit':max_tokens},http_attempts=1,reserved_tokens=amount,retry_attempts=int(attempt>0))
             try:
                 generation = (self._send(system, prompt, structure, tools, max_tokens, remaining, history) if history
                               else self._send(system, prompt, structure, tools, max_tokens, remaining))
             except AssessmentError:
                 raise
             except Exception as exc:
+                from .exception_diagnostics import report, category
+                report(exc,stage='provider.http_response',operation='HostedProvider.generate',provider=self,
+                       recovery_attempted=attempt==0 and getattr(exc,'status_code',None) in {429,502,503,504})
                 status = getattr(exc, 'status_code', None)
-                emit('provider.http_response','failed','http_error',data={'status':status,'attempt':attempt})
+                if status is None and category(exc)=='unexpected_python_exception':
+                    raise
                 if status in {429, 502, 503, 504} and getattr(exc, 'code', None) != 'insufficient_quota' and attempt == 0:
                     headers = getattr(getattr(exc, 'response', None), 'headers', {})
                     try:
@@ -285,7 +289,7 @@ class MockProvider:
         screen_generation_request(system, prompt, schema, tools, history)
         check_cancellation(deadline)
         if self.respond is None:
-            raise AssessmentError('No synthetic mock script is configured.', code='transport')
+            raise AssessmentError('No synthetic mock script is configured.', code='configuration')
         answer = self.respond(system, prompt, schema)
         if isinstance(answer, Generation):
             require_safe_data({'text': answer.text, 'tool_calls': list(answer.tool_calls)})
