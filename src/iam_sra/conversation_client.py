@@ -231,7 +231,11 @@ class ConversationClient(LLMTransport):
         import json
         prompt = {**self._natural_request, 'fn': request['fn'], 'previous_reply': turn['reply'],
                   'rejected_transition': reason,
-                  'instruction': 'Keep the substance, choose an eligible next objective or respond without advancing.'}
+                  'instruction': ('Repair only the reply/action/eligible target. Keep the substantive explanation when '
+                                  'appropriate, and annotate every explanation still present in the revised '
+                                  'visible reply with a valid source ID and exact original request span. '
+                                  'Do not invent new respondent evidence, source IDs or local facts. '
+                                  'Choose an eligible next objective, or respond without advancing.')}
         require_safe_data({'user': prompt})
         if self.provider is None:
             with self.inference_lock(), httpx.Client(trust_env=False) as http:
@@ -250,5 +254,17 @@ class ConversationClient(LLMTransport):
         repaired['topics'] = []
         repaired['priorities'] = None
         repaired['context_facts'] = []
-        repaired['information_exposures'] = []
+        # All new exposures already passed validate_turn. If repair retained an
+        # original explanation verbatim but omitted its annotation, carry over
+        # only that previously validated exposure. Never retain an explanation
+        # that is absent from the accepted visible reply.
+        exposures = list(repaired['information_exposures'])
+        for original in turn.get('information_exposures', []):
+            if original['text'] not in repaired['reply']:
+                continue
+            if any(sid not in self.knowledge_sources for sid in original['source_ids']):
+                continue
+            if original not in exposures and len(exposures) < 3:
+                exposures.append(original)
+        repaired['information_exposures'] = exposures
         return repaired
