@@ -4,6 +4,7 @@ import httpx
 from .llm_client import LLMTransport, BACKEND, STAGE_LIMITS
 from .assessment import AssessmentError
 from .settings import config
+from .execution_trace import emit, digest
 from .model_spec import thinking_enabled,context_tokens,reasoning_tokens
 
 class ConversationClient(LLMTransport):
@@ -21,8 +22,22 @@ class ConversationClient(LLMTransport):
         from hashlib import sha256
         identity = str(getattr(self, '_cache_scope', ('unbound',))[0])
         token = interview_identity.set(sha256(identity.encode()).hexdigest())
+        started=time.monotonic()
+        system,prompt=args[:2]
+        from .inference import screen_generation_request
+        screen_generation_request(system,prompt,kwargs.get('schema'),kwargs.get('tools',()),kwargs.get('history',()))
+        emit('provider.request', data={'system':system,'user':prompt,'schema':kwargs.get('schema'),
+             'tools':kwargs.get('tools',()),'model':self.provider.model,'provider':self.provider.name,
+             'output_limit':kwargs.get('max_tokens'),'system_sha256':digest(system)},model_generations=1)
         try:
-            return self.provider.generate(*args, **kwargs)
+            result=self.provider.generate(*args, **kwargs)
+            emit('provider.response',data={'text':result.text,'tool_calls':result.tool_calls,
+                 'seconds':time.monotonic()-started,'input_tokens':result.input_tokens,'output_tokens':result.output_tokens},
+                 provider_input_tokens=result.input_tokens,provider_output_tokens=result.output_tokens)
+            return result
+        except Exception as exc:
+            emit('provider.response','failed',getattr(exc,'code','transport'),data={'seconds':time.monotonic()-started})
+            raise
         finally:
             interview_identity.reset(token)
 
@@ -31,6 +46,8 @@ class ConversationClient(LLMTransport):
         from pydantic import ValidationError
         from .llm_client import schema_error
         from .privacy import require_safe_data
+        emit('assessment.indicator' if stage=='fn_indicator_batch' else 'assessment.profile' if stage=='chat_profile_match' else 'provider.stage',
+             data={'stage':stage,'user':user,'schema':schema,'system':system},scoring_calls=int(stage in {'fn_indicator_batch','chat_profile_match'}))
         prompt = json.dumps(user, ensure_ascii=False, separators=(',', ':'))
         for attempt in range(2):
             self.last_metrics['generation_calls'] += 1
@@ -114,6 +131,7 @@ class ConversationClient(LLMTransport):
                 cache.clear(); self._token_count_cache={}; self._accepted_wire=None
                 raise
             result=validator(cache[key])
+            emit('provider.cache','skipped','validated_cache_hit',cache_hits=1)
             self.last_metrics['cache_hits']+=1
             self.last_diagnostics.append({'stage':stage,'attempt':0,'cache_hit':True,'schema_pass':True,'evidence_pass':True,'thinking_detected':False,'latency_seconds':round(time.monotonic()-started,4)})
             self.last_settings.setdefault('request_metrics',[]).append({'request_id':request_id,'stage':stage,'model_calls':0,'retries':0,'cache_hit':True,'latency_seconds':round(time.monotonic()-started,4)})
@@ -176,6 +194,8 @@ class ConversationClient(LLMTransport):
             payload['answered_questions'] = []
             payload['previous_questions'] = []
             payload['information_history'] = [row for row in payload['information_history'] if row.get('model_generated')]
+        emit('prompt.build',data={'system':self._natural_system,'user':payload,'schema':NaturalTurn.model_json_schema(),
+             'tools':[TOOL], 'prompt_version':VERSION,'system_sha256':digest(self._natural_system)},component='conversation_client.natural_turn')
         self._natural_request = payload
         require_safe_data({'user': payload})
         if self.provider is None:
@@ -206,6 +226,7 @@ class ConversationClient(LLMTransport):
                     shared=getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic')
             except (ValueError, TypeError):
                 result = {'status': 'invalid_arguments', 'passages': []}
+            emit('retrieval.result',data={'arguments':call['arguments'],'result':result},retrievals=1)
             self.last_metrics['retrieval_calls'] += 1
             self.knowledge_sources = {p['id']: p for p in result['passages']}
             wire_result = json.dumps(result, ensure_ascii=False)

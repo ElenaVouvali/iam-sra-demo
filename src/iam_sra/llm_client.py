@@ -9,6 +9,7 @@ import httpx
 from pydantic import ValidationError
 from .settings import MODEL, BASE_URL
 from .assessment import AssessmentError
+from .execution_trace import emit
 from .model_spec import thinking_enabled, context_tokens, reasoning_tokens
 
 _LOCK=threading.Lock()
@@ -90,6 +91,8 @@ class LLMTransport:
             if remaining<=0:raise AssessmentError('Model request timed out.',code='timeout')
             if hasattr(self,'last_metrics'):self.last_metrics['tokenize_calls' if phase=='tokenization' else 'generation_calls']+=1
             request_started=time.monotonic()
+            emit('provider.http_request',data={'stage':stage,'phase':phase,'attempt':retry},http_attempts=1,
+                 model_generations=int(phase=='generation'),tokenizations=int(phase=='tokenization'))
             try:
                 response=client.post(self.base_url+path,json=payload,timeout=min(self.request_timeout,remaining))
                 response.raise_for_status()
@@ -113,6 +116,7 @@ class LLMTransport:
                         self.last_metrics['generated_tokens']=self.last_metrics.get('generated_tokens',0)+tokens
                         self.last_metrics['generation_http_seconds']=round(self.last_metrics.get('generation_http_seconds',0)+time.monotonic()-request_started,6)
                     return body
+            emit('provider.http_response','failed',code,data={'stage':stage,'phase':phase,'attempt':retry,'status':status})
             self.last_diagnostics.append({'stage':stage,'phase':phase,'transport_attempt':retry,
                 'failure':code,'http_status':status})
             if not transient or retry==1:
@@ -154,6 +158,8 @@ class LLMTransport:
             if enabled:payload['top_k']=20
             remaining=self._deadline-time.monotonic()
             if remaining<=0:raise AssessmentError('Assessment time limit reached; no result saved.',code='timeout')
+            emit('provider.request',data={'system':messages[0]['content'],'user':messages[1]['content'],
+                 'schema':schema,'output_limit':limit,'provider':'local','model':self.model_alias})
             body=self._post_json(client,'/v1/chat/completions',payload,stage,'generation')
             # In the explicitly enabled profile, the server separates internal
             # work from deliverable JSON. Discard that untrusted private channel
@@ -194,6 +200,8 @@ class LLMTransport:
                 self.last_diagnostics.append({'stage':stage,'attempt':attempt,'failure':'schema','boundary':'response_envelope'})
                 if attempt==1:raise AssessmentError('The model returned an incomplete response envelope.',code='schema') from None
                 continue
+            emit('provider.response',data={'text':content,'finish_reason':choice['finish_reason'],
+                 'seconds':time.monotonic()-attempt_start,'usage':body.get('usage',{})})
             thinking=bool(message.get('reasoning_content')) or '<think>' in content or '</think>' in content
             trace={"stage":stage,"attempt":attempt,"prompt_tokens":count,"max_output_tokens":limit,"finish_reason":choice['finish_reason'],"retry_feedback":messages[0]['content'][len(system):],"thinking_detected":thinking or reasoning_chars>0,"reasoning_enabled":enabled,"reasoning_characters":reasoning_chars,"raw_output":None, "output_retention":"structural_metadata_only"}
             self.last_trace.append(trace)

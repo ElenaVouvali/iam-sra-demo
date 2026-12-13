@@ -9,6 +9,7 @@ from .assessment import AssessmentError
 from .chat_client import ContextFact, GoalEvidence, TopicEvidence
 from .privacy import require_safe_data
 from .schemas import Strict
+from .execution_trace import emit
 
 VERSION = 'fn-natural-turn-1.0.0'
 
@@ -151,9 +152,11 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
     if chat.calls >= chat.limits['calls']:
         chat._assistant('We have reached the processing limit. You can pause or finish this interview.', act='failure')
         return
+    emit('route', data={'path':'natural','objective':chat.objective},component='natural_turn.run_turn')
     request = chat._request(text)
     request['fn']['unconsidered_stages'] = [
         stage['id'] for stage in chat.fn.model_led_unconsidered_stages(chat.profile, chat.depth, chat.concerns)]
+    emit('context.build', data={'request':request},component='chat_session._request')
     try:
         turn = client.natural_turn(request, chat.corpus)
     except (AssessmentError, ValueError) as exc:
@@ -165,6 +168,8 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
         chat.failures.append({'stage': 'natural_turn', 'code': getattr(exc, 'code', 'schema'), 'revision': chat.revision})
         chat._assistant('I could not prepare a reply just now. Your message is saved. You can retry or pause.', act='failure')
         return
+    emit('interpretation', data={'proposal':turn,'sources':client.knowledge_sources},component='natural_turn.validate_turn')
+    emit('validate', data={'structural':'passed','semantic':'not_run'},component='natural_turn.validate_turn')
     chat.failed_turn_id = None
     commit_turn(chat, row, turn, client.knowledge_sources)
     chat.calls += client.last_metrics.get('generation_calls', 0)
@@ -187,12 +192,14 @@ def run_turn(chat, text, client, indicator_client, score_client, retry_row=None)
         stage['id'] for stage in chat.fn.model_led_unconsidered_stages(chat.profile, chat.depth, chat.concerns)]
     error = transition_error(turn, request)
     if error:
+        emit('repair', 'failed', error, data={'rejected':turn,'eligible_state':request['fn']},repair_calls=1)
         chat.routing_events.append({'event': 'natural_transition_rejected', 'reason': error,
                                     'target': turn['next_goal_id'], 'evidence_preserved': True})
         try:
             before = client.last_metrics.get('generation_calls', 0)
             turn = client.repair_natural_turn(request, turn, error)
             error = transition_error(turn, request)
+            emit('repair', 'failed' if error else 'passed', error or 'corrected',data={'proposal':turn})
         except (AssessmentError, ValueError):
             error = 'repair_failed'
         finally:

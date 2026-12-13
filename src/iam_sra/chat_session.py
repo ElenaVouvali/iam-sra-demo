@@ -289,6 +289,8 @@ class ChatSession:
         previous=next((m for m in reversed(self.messages) if m['role']=='assistant'),None)
         if previous:row['in_reply_to']=previous['id']
         self.messages.append(row)
+        from .execution_trace import emit
+        emit('input.screen', data={'message':row,'target':self.objective},component='chat_session._user')
         return row
 
     def active_evidence(self):
@@ -2306,6 +2308,10 @@ class ChatSession:
             ' Unknowns: '+'; '.join(exposure['unknowns'])+'. This example does not establish an operation in your city or your prior experience. What thoughts does it raise for you?', self.objective, 'supplied_example')
 
     def send(self, text, client, indicator_client=None, score_client=None):
+        from .execution_trace import TurnTrace, active, enabled, snapshot
+        recorder = TurnTrace(self) if enabled(self) else None
+        trace_token = active.set(recorder)
+        observed_before = snapshot(self) if recorder else None
         before_id = len(self.messages)
         before_state = {'stage':self.stage,'objective':self.objective,'profile':self.profile,'revision':self.revision}
         started = time.monotonic()
@@ -2319,6 +2325,9 @@ class ChatSession:
         finally:
             self._last_decision.setdefault('latency_seconds', round(time.monotonic()-started, 3))
             self._trace(before_id, before_state, error)
+            if recorder and not self.withdrawn:
+                recorder.finish(observed_before, before_id, error)
+            active.reset(trace_token)
 
     def _send(self, text, client, indicator_client=None, score_client=None):
         if self.stage == 'ended': raise ValueError('This conversation has ended.')

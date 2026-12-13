@@ -85,7 +85,7 @@ def create_app(config=None, *, service=None):
         if request.environ.get('wsgi.multiprocess'):
             raise APIError('deployment', 503)
         if (provider and provider.name in {'openai', 'anthropic'} and not session.get('synthetic_access')
-                and request.endpoint not in {'export_research_session', 'hosted_usage'}):
+                and request.endpoint not in {'export_research_session', 'hosted_usage', 'developer_trace', 'developer_note', 'developer_replay', 'developer_status'}):
             expected = 'Bearer ' + os.environ['IAM_SRA_SYNTHETIC_ACCESS_TOKEN']
             if not secrets.compare_digest(expected, request.headers.get('Authorization', '')):
                 raise APIError('csrf', 403)
@@ -180,20 +180,44 @@ def create_app(config=None, *, service=None):
             raise APIError('invalid_action', 409)
         return jsonify(session=manager.create(owner(), **options.model_dump())), 201
 
+    def developer():
+        token=os.getenv('IAM_CHAT_DEV_TRACE_TOKEN','')
+        if (os.getenv('IAM_CHAT_ENV')!='development' or os.getenv('IAM_CHAT_DEV_TRACE_ENABLED')!='1'
+                or len(token)<32):raise APIError('not_found',404)
+        if not secrets.compare_digest('Bearer '+token,request.headers.get('Authorization','')):
+            raise APIError('csrf',403)
+        owner()  # A developer bearer cannot bootstrap participant ownership.
+
+    @app.get('/v1/dev/status')
+    def developer_status():
+        developer()
+        return jsonify(enabled=True,sessions=manager.owned_sessions(owner()))
+
     @app.get('/v1/dev/sessions/<sid>/trace')
     def developer_trace(sid):
-        # This endpoint is absent unless explicitly enabled and separately
-        # authenticated. Participant owner cookies do not grant developer access.
-        token = os.getenv('IAM_CHAT_DEV_TRACE_TOKEN', '')
-        development = app.testing or os.getenv('IAM_CHAT_ENV') == 'development'
-        if (not development or os.getenv('IAM_CHAT_DEV_TRACE_ENABLED') != '1'
-                or len(token) < 32):
-            raise APIError('not_found', 404)
-        supplied = request.headers.get('Authorization', '')
-        expected = 'Bearer ' + token
-        if not secrets.compare_digest(supplied, expected):
-            raise APIError('csrf', 403)
-        return jsonify(trace=manager.developer_trace(sid))
+        developer()
+        value=manager.developer_trace(sid,owner())
+        if request.args.get('format')=='markdown':
+            from ..execution_trace import markdown
+            return Response(markdown(value),content_type='text/markdown; charset=utf-8')
+        return jsonify(trace=value)
+
+    @app.post('/v1/dev/sessions/<sid>/notes')
+    def developer_note(sid):
+        developer()
+        try:manager.developer_note(sid,owner(),request.get_json())
+        except (ValueError,TypeError):raise APIError('invalid_request') from None
+        return jsonify(saved=True)
+
+    @app.post('/v1/dev/sessions/<sid>/replay')
+    def developer_replay(sid):
+        developer()
+        from ..execution_trace import replay
+        value=manager.developer_trace(sid,owner())
+        number=(request.get_json() or {}).get('turn_id')
+        turn=next((t for t in value['turns'] if t['turn_id']==number),None)
+        if turn is None:raise APIError('not_found',404)
+        return jsonify(replay=replay(turn))
 
     @app.get('/v1/sessions/<sid>')
     def read_session(sid):

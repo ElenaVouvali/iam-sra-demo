@@ -11,6 +11,7 @@ from typing import Protocol
 
 from .assessment import AssessmentError
 from .privacy import require_safe_data
+from .execution_trace import emit
 
 
 cancellation = ContextVar('inference_cancellation', default=None)
@@ -189,6 +190,8 @@ class HostedProvider:
             check_cancellation(deadline)
             remaining = deadline - time.monotonic()
             self.budget.reserve(amount)
+            emit('provider.http_request',data={'provider':self.name,'model':self.model,'attempt':attempt,
+                 'output_limit':max_tokens},http_attempts=1,reserved_tokens=amount)
             try:
                 generation = (self._send(system, prompt, structure, tools, max_tokens, remaining, history) if history
                               else self._send(system, prompt, structure, tools, max_tokens, remaining))
@@ -196,6 +199,7 @@ class HostedProvider:
                 raise
             except Exception as exc:
                 status = getattr(exc, 'status_code', None)
+                emit('provider.http_response','failed','http_error',data={'status':status,'attempt':attempt})
                 if status in {429, 502, 503, 504} and getattr(exc, 'code', None) != 'insufficient_quota' and attempt == 0:
                     headers = getattr(getattr(exc, 'response', None), 'headers', {})
                     try:
@@ -213,6 +217,7 @@ class HostedProvider:
                         else 'transport')
                 raise AssessmentError('The model service request could not complete.', code=code) from None
             self.budget.record(generation)
+            emit('provider.http_response',data={'attempt':attempt,'seconds':time.monotonic()-started})
             require_safe_data({'text': generation.text, 'tool_calls': list(generation.tool_calls)})
             check_cancellation(deadline)
             return Generation(generation.text, generation.input_tokens, generation.output_tokens,

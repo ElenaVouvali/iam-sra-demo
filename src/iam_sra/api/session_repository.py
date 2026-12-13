@@ -20,7 +20,7 @@ SESSION_FIELDS = frozenset('''
     preferences pending_comparison pending_explanation pending_correction visits revision calls
     metrics failures routing_events concerns adaptive_wordings adaptive_probes information_needs_handled
     failed_turn_id suggestion initial_results participant_review reviewer_feedback question_feedback
-    indicator_results concern_projection stop_reason
+    indicator_results concern_projection stop_reason execution_turns developer_notes pending_question advancement_messages advancement_mode
 '''.split())
 
 
@@ -33,7 +33,7 @@ def encode(chat, *, generation, receipts, pending, preview, retry):
     bank = json.dumps(chat.bank, sort_keys=True, ensure_ascii=False)
     return {
         'schema_version': SNAPSHOT,
-        'state': {key: deepcopy(getattr(chat, key)) for key in SESSION_FIELDS},
+        'state': {key: deepcopy(getattr(chat, key, [] if key in {'execution_turns','advancement_messages'} else {} if key=='developer_notes' else False if key=='advancement_mode' else None)) for key in SESSION_FIELDS},
         'source_identity': {'rubrics': sha256(rubric.encode()).hexdigest(),
                             'bank': sha256(bank.encode()).hexdigest(), 'corpus': chat.corpus_sha256},
         'fn': {key: deepcopy(getattr(chat.fn, key)) for key in vars(FNInterview())},
@@ -43,6 +43,9 @@ def encode(chat, *, generation, receipts, pending, preview, retry):
 
 
 def restore(chat, body):
+    body=deepcopy(body)
+    for key in ('execution_turns','developer_notes','pending_question','advancement_messages','advancement_mode'):
+        body['state'].setdefault(key, [] if key in {'execution_turns','advancement_messages'} else {} if key=='developer_notes' else False if key=='advancement_mode' else None)
     if body['schema_version'] != SNAPSHOT or set(body['state']) != SESSION_FIELDS:
         raise ValueError('Unsupported persisted FN state.')
     identity = encode(chat, generation=0, receipts={}, pending=None, preview=None, retry=None)['source_identity']

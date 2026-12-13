@@ -293,23 +293,50 @@ class AssessmentService:
             return [{'id': record.id, 'version': record.version, 'state': record.view['state'], 'mode': 'chat' if chat_session(record.engine) is not None else 'legacy'}
                     for record in self.records.values() if record.owner == self._owner_key(owner)]
 
-    def developer_trace(self, sid):
-        """Return only the safe, non-participant trace for a dev-authorised caller."""
+    def developer_trace(self, sid, owner=None):
+        """Developer credential AND the participant owner cookie are required."""
+        from ..execution_trace import SCHEMA
+        import os
         with self.lock:
             self._prune()
-            record = self.records.get(sid)
+            record = self._record(sid, owner) if owner is not None else self.records.get(sid)
             chat = chat_session(record.engine) if record else None
-            if chat is None:
-                raise APIError('not_found', 404)
+            if chat is None or chat.withdrawn or not chat.synthetic:
+                raise APIError('not_found',404)
             if record.busy:
-                raise APIError('session_busy', 409)
-            from ..privacy import screened_export
-            return screened_export({'session_id': sid,
-                'trace_schema': 'iam-sra-chat-decision-trace-1.0.0',
-                'turns': deepcopy(chat.decision_traces),
-                'concern_projection':deepcopy(chat.concern_projection),
-                'assessment': deepcopy(next((row['assessment'] for row in reversed(chat.decision_traces)
-                    if row.get('assessment') is not None), None))})
+                raise APIError('session_busy',409)
+            turns=deepcopy(getattr(chat,'execution_turns',[]))
+            if os.getenv('IAM_CHAT_DEV_TRACE_DETAIL') != 'full_synthetic':
+                for turn in turns:
+                    for event in turn['events']:
+                        event['data']={}
+                        event['content_status']='not_collected'
+            return {'session_id':sid,'trace_schema':SCHEMA,'turns':turns,
+                    'notes':deepcopy(getattr(chat,'developer_notes',{})),
+                    'legacy_available':bool(chat.decision_traces)}
+
+    def developer_note(self,sid,owner,body):
+        from ..execution_trace import Note
+        note=Note.model_validate(body)
+        require_safe_data({'text':note.text,'expected':note.expected})
+        with self.lock:
+            record=self._record(sid,owner)
+            chat=chat_session(record.engine)
+            if not chat.synthetic or chat.withdrawn:
+                raise APIError('not_found',404)
+            if record.busy:
+                raise APIError('session_busy',409)
+            if not any(t['turn_id']==note.turn_id for t in getattr(chat,'execution_turns',[])):
+                raise APIError('not_found',404)
+            notes=getattr(chat,'developer_notes',{})
+            if note.request_id in notes:
+                if notes[note.request_id]!=note.model_dump():raise APIError('duplicate_conflict',409)
+                return
+            if len(notes)>=100:raise APIError('capacity',429)
+            notes[note.request_id]=note.model_dump()
+            chat.developer_notes=notes
+            record.version+=1
+            self._persist(record)
 
     def _view(self, record):
         value = deepcopy(record.view)
@@ -487,6 +514,7 @@ class AssessmentService:
                 phase = 'controller_action'
                 try:
                     from ..inference import cancellation
+                    candidate._execution_job_id=job.id
                     token = cancellation.set(job.cancelled)
                     try:
                         returned = self.adapter.apply(candidate, job.action, data, job.deadline)
@@ -538,6 +566,8 @@ class AssessmentService:
                     if failure:
                         job.status, job.error = 'failed', failure.public()
                         job.diagnostic = diagnostic
+                        if getattr(candidate,'synthetic',False) and getattr(candidate,'execution_turns',None):
+                            record.engine.execution_turns=deepcopy(candidate.execution_turns)
                         if job.action=='indicator_suggest' and record.engine.indicators:
                             record.engine.indicators.note_suggestion_failure(failure.code)
                             try:
