@@ -42,7 +42,8 @@ async function mount(initial = snapshot()) {
   for (const [key, value] of Object.entries(Vue)) this.setExport(key, value)
  }, { context })
  const assessment = new vm.SyntheticModule(['useAssessment'], function () { this.setExport('useAssessment', () => flow) }, { context })
- await component.link((name) => name === 'vue' ? vueModule : assessment); await component.evaluate()
+ const access = new vm.SyntheticModule(['default'],function(){this.setExport('default',{render:()=>null})},{context})
+ await component.link((name) => name === 'vue' ? vueModule : name.includes('AccessGate') ? access : assessment); await component.evaluate()
  const renderer = Vue.createRenderer({
   createElement: (tag) => node(tag), createText: (text) => node('#text', text), createComment: (text) => node('#comment', text),
   setText: (n, text) => { n.text = text }, setElementText: (n, text) => { n.text = text; n.children = [] },
@@ -74,7 +75,7 @@ test('full introduction is separate until Continue, without submitting an answer
   assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 3)
   assert.ok(ui.all().some((n) => n.type === 'fieldset' && n.props['data-testid'] === 'chat-answer-options'))
   assert.ok(ui.byId('chat-message'))
-  assert.ok(ui.text().includes('Leave feedback on this question'))
+  assert.ok(!ui.text().includes('Leave feedback on this question'))
   assert.equal(ui.calls.length, 0); assert.ok(ui.all().find((n) => n.type === 'ol').focused)
  } finally { ui.unmount() }
 })
@@ -212,6 +213,10 @@ test('per-question reviewer note uses its own screened API action and stays off 
  const ui = await mount()
  try {
   await ui.click(ui.button('Continue to the conversation'))
+  const toggle=ui.all().find(n=>n.type==='input' && n.props.type==='checkbox')
+  toggle.props['onUpdate:modelValue']?.(true)
+  toggle.props.onChange?.({target:{checked:true}})
+  toggle.checked=true; toggle.listeners.change?.({target:toggle}); await Vue.nextTick()
   const question = ui.flow.session.value.chat.messages.at(-1)
   const field = ui.byId(`question-feedback-${question.id}`)
   assert.ok(field)

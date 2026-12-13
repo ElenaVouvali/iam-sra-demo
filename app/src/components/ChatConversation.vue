@@ -1,8 +1,12 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import AccessGate from '@/components/AccessGate.vue'
 import { useAssessment } from '@/composables/useAssessment'
+const emit=defineEmits(['session-change'])
+const reviewerTools=ref(false), pendingSend=ref(false)
 const flow = useAssessment({ mode: 'chat', depth: 'short', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
 const { session, boot, operation, working, inferenceStatus, ended: sessionEnded } = flow
+defineExpose({refreshSession:()=>flow.act('refresh')})
 const chat = computed(() => session.value?.chat)
 const draft = ref(''), feedbackDraft = ref(''), questionFeedbackDrafts = ref({}), notice = ref(''), endDialog = ref(null), ending = ref(false)
 const ended = computed(() => chat.value?.stage === 'ended')
@@ -34,6 +38,15 @@ const choiceDisplay = computed(() => {
  return { options: cards, questionId: message.id,
   prompt: lines.filter((_, i) => !hidden.has(i)).join('\n').replace(/\n{3,}/g, '\n\n').trim() }
 })
+watch(() => session.value?.version, () => emit('session-change',{id:session.value?.id,version:session.value?.version,busy:working.value}))
+watch(() => chat.value?.messages.at(-1)?.id, async () => {
+ const el=conversationStart.value, bottom=!el || el.scrollHeight-el.scrollTop-el.clientHeight<80
+ await nextTick(); if(bottom && conversationStart.value) conversationStart.value.scrollTop=conversationStart.value.scrollHeight
+})
+function composerKey(event) {
+ if(event.key==='Enter' && !event.shiftKey && !event.isComposing){event.preventDefault();send()}
+}
+function grow(event){event.target.style.height='auto';event.target.style.height=Math.min(180,event.target.scrollHeight)+'px'}
 const responseOptions = computed(() => choiceDisplay.value.options)
 const selectedChoice = ref('')
 const longWait = ref(false)
@@ -59,7 +72,9 @@ async function sendChoice() {
 async function send() {
  if (!draft.value.trim() || working.value) return
  const submitted = draft.value
+ pendingSend.value=true
  const ok = await flow.act('chat_message', { text: submitted })
+ pendingSend.value=false
  if (ok && !session.value?.preview && draft.value === submitted) draft.value = ''
  if (!session.value) return
  notice.value = ok ? 'Response ready below.' : 'Your draft is retained. Please check the error.'
@@ -74,7 +89,7 @@ function questionNumber(message) {
  return match ? Number(match[1]) : null
 }
 function canCommentOnQuestion(message) {
- return message?.role === 'assistant' && message.act !== 'introduction' && message.text?.includes('?')
+ return reviewerTools.value && message?.role === 'assistant' && message.act !== 'introduction' && message.text?.includes('?')
 }
 async function submitQuestionFeedback(message) {
  const number = questionNumber(message), text = questionFeedbackDrafts.value[message.id]?.trim()
@@ -112,11 +127,13 @@ onMounted(start)
 </script>
 
 <template>
+ <AccessGate v-if="boot.error.value?.status === 403" @ready="start" />
  <article class="chat wrap" data-testid="chat-conversation">
-  <header><h1>Let's talk about drones</h1><p>A conversation about healthcare deliveries, your experience and what matters to you.</p></header>
+  <header><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></header>
   <section v-if="showIntroduction" class="introduction" aria-labelledby="chat-welcome-title" data-testid="chat-introduction">
    <h2 id="chat-welcome-title">Before we begin</h2>
-   <p>{{ introduction.text }}</p>
+   <details><summary>Full introduction and processing notice</summary><p>{{ introduction.text }}</p></details>
+   <p>This AI-assisted research conversation explores healthcare drone deliveries and what matters to you. You can ask questions, decline to answer, pause or leave at any time. Please avoid names, private addresses and sensitive details. Interpretations and results are provisional.</p>
    <p v-if="operation.error.value" role="alert">{{ operation.error.value.userMessage }}</p>
    <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
    <div class="row"><button class="btn accent" :disabled="working" @click="beginConversation">Continue to the conversation</button><button class="btn secondary" :disabled="working" @click="endDialog.showModal()">Leave and clear session</button></div>
@@ -135,6 +152,7 @@ onMounted(start)
    <p v-else>Progress and wording preferences are held temporarily in memory. Download a copy to keep them. Saving, cross-day resume and contact follow-up are unavailable. Nothing here enables training.</p>
    <p>You can type “I don't know”, “skip this question”, “stop”, “simplify”, “go back”, “keep it short”, “more detail”, or ask to change topic. You do not need to remember commands; ordinary language is welcome. To see two alternative wordings, ask “show two ways of asking that”. English is the tested language.</p>
    <p v-if="chat?.assisted">Facilitator mode: type the respondent's own words. Do not supply answers for them. This assistance is recorded in the report.</p>
+   <label><input v-model="reviewerTools" type="checkbox" /> Show optional question-review tools</label>
    <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
    <div class="row"><button v-if="chat && !ended" class="btn secondary sm" :disabled="working" @click="sendControl('pause')">Pause</button><button v-if="chat && !ended && chat.stage==='conversation'" class="btn secondary sm" :disabled="working" @click="sendControl('skip this question')">Skip this question</button><button v-if="chat && !ended" class="btn secondary sm" :disabled="working" @click="sendControl('stop')">Finish with a partial record</button><button class="btn secondary sm" :disabled="working" @click="restart">New conversation</button><button v-if="session" class="btn secondary sm" :disabled="ending || working" @click="endDialog.showModal()">End and clear session</button></div>
   </details>
@@ -148,7 +166,7 @@ onMounted(start)
   </div>
   <ol v-if="chat" ref="conversationStart" tabindex="-1" class="messages" aria-label="Conversation">
    <li v-for="message in conversationMessages" :key="message.id" :class="message.role">
-    <b>{{ message.role === 'assistant' ? 'AI assistant' : 'You' }}</b>
+    <span class="sr-only">{{ message.role === 'assistant' ? 'AI assistant' : 'You' }}</span>
   <section v-if="chat?.suggestion && ['result_review', 'assessment_gap'].includes(message.act)" aria-label="Provisional summary"><h2>Provisional summary</h2><p v-if="chat.suggestion.level"><b>Provisional {{ {citizen:'CRL',organisational:'ORL',technical:'TRL'}[chat.profile] }} {{ chat.suggestion.level }} · {{ chat.suggestion.anchor?.label }}</b></p><template v-else-if="chat.suggestion.model_estimate"><p><b>Provisional {{ chat.suggestion.model_estimate.profile_code }} {{ chat.suggestion.model_estimate.level }} · {{ chat.suggestion.model_estimate.anchor_label }}</b></p></template><p v-else>No numeric estimate could be recovered from the model. You can comment, remain uncertain or finish without a score.</p><template v-if="chat.suggestion.level"><p>{{ chat.suggestion.explanation }}</p><p v-if="chat.suggestion.boundary">{{ chat.suggestion.boundary }}</p></template></section>
     <p>{{ message.id === choiceDisplay.questionId ? choiceDisplay.prompt : message.text }}</p>
     <p v-if="message.resource?.id === 'easa_basics'"><a :href="message.resource.url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{{ message.resource.label }}</a></p>
@@ -163,6 +181,7 @@ onMounted(start)
   <section v-if="(message.scale || chat?.scale) && ['scale_disclosure', 'methodology', 'self_assessment_scale'].includes(message.act)" aria-label="Scale disclosure"><h2>Readiness scale</h2><p>This registered scale describes levels of readiness. The tool's suggestion is provisional and based on the interview.</p><ol><li v-for="anchor in (message.scale || chat.scale).anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></section>
 
    </li>
+   <li v-if="pendingSend" class="respondent" role="status">Message sent · preparing a reply…</li>
   </ol>
   <section v-if="chat?.pending_comparison" aria-label="Optional wording preference">
    <p v-for="(variant, index) in chat.pending_comparison.variants" :key="variant.response_id"><b>{{ index + 1 }}.</b> {{ variant.text }}</p>
@@ -180,17 +199,18 @@ onMounted(start)
     <div class="row"><button class="btn accent" type="button" :disabled="working || !selectedChoice" @click="sendChoice">Send answer</button></div>
   </fieldset>
   <form v-if="chat && !ended && !session.preview" class="composer" @submit.prevent="send">
-   <label for="chat-message">Your message</label><textarea id="chat-message" v-model="draft" class="input" rows="4" maxlength="1800" aria-describedby="chat-hint" />
-   <p id="chat-hint" class="t-small">Write in your own words or ask a question. Enter adds a new line; use Send when ready.</p>
+   <label for="chat-message">Your message</label><textarea id="chat-message" v-model="draft" @keydown="composerKey" @input="grow" class="input" rows="1" maxlength="1800" aria-describedby="chat-hint" />
+   <p id="chat-hint" class="t-small">Write in your own words or ask a question. Enter sends; Shift+Enter adds a new line.</p>
    <button class="btn accent" :disabled="working || !draft.trim()">Send</button>
   </form>
+  <details v-if="ended && chat?.participant_review"><summary>Explore your questions further</summary><p>The baseline assessment is complete. Further learning is separate from this result; it does not increase readiness automatically. A new assessment would be needed to evaluate later progress.</p></details>
   <section v-if="ended && chat?.participant_review && !chat?.reviewer_feedback" class="composer" aria-label="Optional feedback about the conversation">
    <h2>Optional feedback about this conversation</h2><p>Would you like to tell us whether the questions were clear, repetitive, helpful or difficult to answer? This does not change your interview answers or result.</p>
    <label for="reviewer-feedback">Your feedback (optional)</label><textarea id="reviewer-feedback" v-model="feedbackDraft" class="input" rows="3" maxlength="1200" />
    <div class="row"><button class="btn accent" :disabled="working" @click="submitFeedback">{{ feedbackDraft.trim() ? 'Send feedback' : 'Skip feedback' }}</button></div>
   </section>
   <p v-if="ended && chat?.reviewer_feedback" role="status">{{ chat.reviewer_feedback.provided ? 'Thank you. Your optional feedback is stored separately from the readiness evidence.' : 'Optional feedback skipped.' }}</p>
-  <p v-if="working" role="status">{{ longWait ? 'This is taking longer than usual. Your response is still being processed.' : 'Preparing your response…' }}</p>
+  <p v-if="working" role="status" aria-live="polite">{{ longWait ? 'This is taking longer than usual. Your response is still being processed.' : 'Preparing your response…' }}</p>
   <p class="sr-only" role="status" aria-live="polite">{{ notice }}</p>
   <details v-if="session" class="sra-disclosure"><summary>Download a copy</summary><p>This downloads the screened conversation so far, including partial results and any unresolved review.</p><div class="row"><button class="btn secondary" :disabled="working" @click="flow.act('export', { format:'json' })">Download JSON</button><button class="btn secondary" :disabled="working" @click="flow.act('export', { format:'jsonl' })">Download JSONL</button></div></details>
   </template>
@@ -198,5 +218,7 @@ onMounted(start)
  </article>
 </template>
 <style scoped>
+.chat{height:calc(100dvh - 10rem);display:flex;flex-direction:column;min-height:28rem;max-width:56rem!important;padding:1rem!important}.chat>header h1{font-size:1.4rem}.chat>header p{font-size:.85rem;color:var(--c-muted)}.messages{flex:1;min-height:8rem;overflow-y:auto;overscroll-behavior:contain;padding:.25rem .75rem!important}.messages li{max-width:90%;width:fit-content;border:0!important;line-height:1.6}.messages .assistant{background:transparent!important;margin-right:2rem}.messages .respondent{margin-left:auto!important;border:0!important;background:var(--c-surface,#eef4f5)!important}.composer{position:sticky;bottom:0;background:var(--c-bg,#fff);padding:.6rem;border:1px solid var(--line,#ccc);border-radius:1rem}.composer textarea{min-height:2.8rem!important;max-height:12rem;resize:none}.composer label{font-size:.85rem}.composer button{justify-self:end!important}.sra-disclosure{font-size:.85rem;margin:.25rem 0}.chat>section:not(.introduction),.chat>details{max-height:35dvh;overflow-y:auto}.chat .introduction{overflow-y:auto}.chat>form{flex-shrink:0}@media(max-width:600px){.chat{height:calc(100dvh - 8.5rem);padding:.5rem!important}.messages{padding:0!important}.messages li{max-width:96%;margin:.5rem 0!important}.messages .assistant{margin-right:.5rem}}
+
 .introduction p{white-space:pre-wrap}.introduction .row{margin-top:1.25rem}.answer-suggestions{margin:.5rem 0}.answer-options{min-width:0;display:grid;gap:.75rem;padding:1rem;margin:.5rem 0;border:1px solid var(--line,#ccc);border-radius:.75rem}.answer-option{display:flex;align-items:flex-start;gap:.75rem;padding:.85rem;border:1px solid var(--line,#ccc);border-radius:.5rem;cursor:pointer}.answer-option.selected{border-color:var(--c-accent,#20706b);background:var(--c-surface,#f4f6fa)}.answer-option span{min-width:0}.option-description{display:block;margin-top:.35rem;font-size:.95em;line-height:1.5}.answer-option input{flex-shrink:0;margin-top:.25rem}.answer-options legend{font-weight:600}.question-feedback{margin-top:.75rem;padding-top:.5rem;border-top:1px solid var(--line,#ccc)}.question-feedback summary{cursor:pointer;color:var(--c-muted,#555)}.question-feedback textarea{display:block;width:100%;margin:.5rem 0}.chat{overflow-wrap:anywhere;max-width:48rem;padding:1.25rem;margin:auto}.chat h1{font-size:clamp(1.65rem,5vw,2.3rem)}.messages{list-style:none;padding:0}.messages li{padding:1rem;margin:1rem 0;border-radius:.75rem;background:var(--c-surface,#f4f6fa);border:1px solid var(--line,#ccc)}.messages .respondent{margin-left:1rem;border-left:4px solid var(--c-accent,#20706b)}.messages p,blockquote{white-space:pre-wrap;overflow-wrap:anywhere}.chat .btn{max-width:100%;white-space:normal;overflow-wrap:anywhere;height:auto;min-height:var(--h);padding-block:.5rem}.composer{display:grid;gap:.5rem}.composer textarea{width:100%;min-height:7rem}.composer button{justify-self:start}.chat button:focus-visible,.chat summary:focus-visible,.chat textarea:focus-visible{outline:3px solid #007d80;outline-offset:3px}.row{flex-wrap:wrap}dialog{max-width:min(32rem,95vw)}
 </style>

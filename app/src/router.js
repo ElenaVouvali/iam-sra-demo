@@ -4,6 +4,7 @@ import { toolById } from '@/tools'
 import { pageFor } from '@/toolPages'
 
 const routes = [
+  { path: '/dev/chat', alias:'/dev', component: () => import('@/components/DeveloperInspector.vue'), meta: { title:'Developer inspector', chat:true } },
   { path: '/chat', alias: '/iam-sra-fn-review', name: 'chat', component: () => import('@/components/ChatConversation.vue'), meta: { title: "Let's talk about drones", chat: true } },
   { path: '/tools/sra-assessment/app', redirect: '/chat' },
   // Old bookmarks now enter the supported conversational tool. The legacy

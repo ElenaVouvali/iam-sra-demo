@@ -31,6 +31,7 @@ const route = useRoute()
 </template>
 
 <style scoped>
+.chat-shell .tool-header{min-height:3.2rem;padding-block:.4rem}.chat-shell .tool-footer{padding-block:.4rem;font-size:.7rem}.chat-shell .tool-footer .eu img{width:3.5rem}.chat-shell .tool-footer .eu p{font-size:.65rem;line-height:1.2}.chat-shell .tool-footer .credit{font-size:.65rem}
 .skip { position: absolute; left: -999rem; }
 .skip:focus { left: var(--sp4); top: var(--sp2); z-index: 10; background: var(--c-surface); padding: var(--sp2) var(--sp3); border-radius: var(--r-sm); outline: var(--ring) solid var(--ring-coral); }
 main:focus { outline: none; }

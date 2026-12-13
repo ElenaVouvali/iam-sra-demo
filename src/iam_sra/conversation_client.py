@@ -26,7 +26,10 @@ class ConversationClient(LLMTransport):
         system,prompt=args[:2]
         from .inference import screen_generation_request
         screen_generation_request(system,prompt,kwargs.get('schema'),kwargs.get('tools',()),kwargs.get('history',()))
-        emit('provider.request', data={'system':system,'user':prompt,'schema':kwargs.get('schema'),
+        from importlib.metadata import version,PackageNotFoundError
+        try:sdk_version=version(self.provider.name)
+        except PackageNotFoundError:sdk_version=None
+        emit('provider.request', data={'sdk_version':sdk_version,'system':system,'user':prompt,'schema':kwargs.get('schema'),
              'tools':kwargs.get('tools',()),'history':kwargs.get('history',()),'model':self.provider.model,'provider':self.provider.name,
              'output_limit':kwargs.get('max_tokens'),'system_sha256':digest(system)},model_generations=1)
         try:
@@ -187,7 +190,7 @@ class ConversationClient(LLMTransport):
         """One natural generation with optional bounded knowledge continuation."""
         from copy import deepcopy
         import json
-        from .knowledge_tool import TOOL, search_tool
+        from .knowledge_tool import TOOL, search_tool, Search
         from .natural_turn import NaturalTurn, VERSION, validate_turn
         from .settings import ROOT
         from .privacy import require_safe_data
@@ -246,14 +249,21 @@ class ConversationClient(LLMTransport):
             call = reply.tool_calls[0]
             if call['name'] != TOOL['name']:
                 raise AssessmentError('Unknown tool request.', code='schema')
+            from pydantic import ValidationError
             try:
-                result = search_tool(collection, call['arguments'],
-                    remote=self.provider.name in {'openai', 'anthropic'},
-                    shared=getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic',
-                    trusted_scope={**request.get('context',{}),'profile':request.get('profile')}, original_question=request['answer'])
-            except (ValueError, TypeError):
-                result = {'status': 'invalid_arguments', 'passages': []}
-            emit('retrieval.result',data={'arguments':call['arguments'],'result':result},retrievals=1)
+                Search.model_validate(call['arguments'])
+            except ValidationError:
+                result={'status':'invalid_arguments','passages':[]}
+            else:
+                try:
+                    result = search_tool(collection, call['arguments'],
+                        remote=self.provider.name in {'openai', 'anthropic'},
+                        shared=getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic',
+                        trusted_scope={**request.get('context',{}),'profile':request.get('profile')}, original_question=request['answer'])
+                except (ValueError,TypeError,OSError):
+                    result={'status':'unavailable','passages':[]}
+
+            emit('retrieval.result','unavailable' if result['status']=='unavailable' else 'failed' if result['status']=='invalid_arguments' else 'passed',result['status'],data={'arguments':call['arguments'],'result':result},retrievals=1)
             self.last_metrics['retrieval_calls'] += 1
             self.knowledge_sources = {p['id']: p for p in result['passages']}
             wire_result = json.dumps(result, ensure_ascii=False)
@@ -302,6 +312,7 @@ class ConversationClient(LLMTransport):
         repaired['topics'] = []
         repaired['priorities'] = None
         repaired['context_facts'] = []
+        repaired['scope_disposition'] = None
         # All new exposures already passed validate_turn. If repair retained an
         # original explanation verbatim but omitted its annotation, carry over
         # only that previously validated exposure. Never retain an explanation

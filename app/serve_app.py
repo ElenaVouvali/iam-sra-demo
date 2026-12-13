@@ -17,7 +17,7 @@ DIST = HERE / 'dist'
 TABLE = json.loads((HERE / 'proxy-routes.json').read_text())
 HOP_BY_HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers',
               'transfer-encoding', 'upgrade', 'content-length', 'server', 'date'}
-REQUEST_HEADERS = {'content-type', 'accept', 'accept-language', 'cookie', 'origin',
+REQUEST_HEADERS = {'authorization', 'content-type', 'accept', 'accept-language', 'cookie', 'origin',
                    'x-csrf-token', 'x-session-version', 'sec-fetch-site'}
 MAX_BODY = 32768
 
