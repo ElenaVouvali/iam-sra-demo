@@ -92,3 +92,19 @@ def test_restoration_program_compiles_and_private_copy_is_removed(tmp_path):
     with patch.multiple(d, OPS=ops, RUNTIME=runtime, run=Mock(side_effect=checked_run), rows=Mock(return_value=[])):
         assert d.compatibility(Path('/source'), {'IAM_SRA_SESSION_TTL':'3600','IAM_SRA_SESSION_MAX_AGE':'14400'})['restored'] == 0
     assert list(ops.iterdir()) == []
+
+
+def test_recorded_exited_launcher_is_missing_not_identity_mismatch(tmp_path):
+    (tmp_path / 'owned-processes.json').write_text(json.dumps({'launcher_pid':999999999,'children':[1,2]}))
+    with patch.object(d,'RUNTIME',tmp_path), pytest.raises(FileNotFoundError):
+        d.owned()
+
+
+def test_restart_waits_out_transient_port_reuse():
+    socket = Mock()
+    socket.__enter__ = Mock(return_value=socket)
+    socket.__exit__ = Mock(return_value=False)
+    socket.bind.side_effect = [OSError('TIME_WAIT'),None,None]
+    with patch.object(d.socket,'socket',return_value=socket), patch.object(d.time,'sleep') as sleep:
+        d.wait_ports()
+        sleep.assert_called_once_with(1)

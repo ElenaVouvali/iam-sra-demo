@@ -78,6 +78,8 @@ def identity(pid, expected, cwd):
 def owned():
     value = json.loads((RUNTIME / 'owned-processes.json').read_text())
     pid, children = value['launcher_pid'], value['children']
+    if not Path(f'/proc/{pid}').exists():
+        raise FileNotFoundError('Recorded launcher has exited')
     require(len(children) == 2, 'Expected exactly two launcher-owned children')
     stamps = {pid: identity(pid, [str(PYTHON), *LAUNCH], ROOT)}
     for child, args, cwd in [(children[0], [str(PYTHON), '-m', 'gunicorn', '--config', 'configs/gunicorn_api.py', 'iam_sra.api:create_app()'], ROOT),
@@ -253,7 +255,21 @@ def stop(processes):
     raise RuntimeError('Graceful launcher shutdown did not finish; no unrelated process was killed')
 
 
+def wait_ports():
+    # The unchanged launcher probes bind() without SO_REUSEADDR. Let TIME_WAIT
+    # expire before handing it the ports; never kill a process to free a port.
+    for _ in range(90):
+        try:
+            with socket.socket() as api, socket.socket() as ui:
+                api.bind(('127.0.0.1',18525)); ui.bind(('127.0.0.1',15525))
+            return
+        except OSError:
+            time.sleep(1)
+    raise RuntimeError('Application ports did not become available; no process was killed')
+
+
 def start(env):
+    wait_ports()
     require(run(['tmux', 'display-message', '-p', '-t', 'iam-sraa-partners', '#{pane_current_command}']) in ('bash', 'sh'), 'Application tmux pane is not an idle shell')
     # The runner reads a private JSON file; credentials never appear on argv or tmux command line.
     command = 'cd ' + str(ROOT) + ' && ' + str(PYTHON) + ' ' + str(OPS / 'launch.py')
@@ -288,6 +304,7 @@ def main():
     modes.add_argument('--check', metavar='TESTED_TARGET')
     modes.add_argument('--deploy', metavar='TESTED_TARGET')
     modes.add_argument('--rollback', action='store_true')
+    modes.add_argument('--recover', action='store_true', help='Finish an interrupted, already-staged deployment when its owned launcher has exited')
     parser.add_argument('--approve', action='store_true', help='Explicit approval to stop/restart the confirmed application')
     parser.add_argument('--rotate-access-code', action='store_true', help='Explicitly issue a new partner interview credential; never changes provider/developer keys')
     parser.add_argument('--allow-active', action='store_true', help='Separately approve interrupting retained unfinished interviews')
@@ -300,6 +317,28 @@ def main():
         clean()
         require(PYTHON.is_file() and (NODE / 'node').is_file(), 'Established Python/Node executable missing')
         require(args.check or args.approve, 'Use --approve after reviewing --check to authorise deployment')
+        if args.recover:
+            require(not args.rotate_access_code, 'Recovery reuses its already prepared code and credential')
+            manifest=json.loads((OPS / 'pending-deployment.json').read_text())
+            require(git('rev-parse','HEAD') == manifest['target'], 'Interrupted checkout is not the staged target')
+            try:
+                owned()
+            except FileNotFoundError:
+                pass
+            else:
+                raise RuntimeError('A verified application is running; use a normal deployment')
+            private(OPS / 'environment.json')
+            env=json.loads((OPS / 'environment.json').read_text()); check_env(env)
+            source=Path(manifest['stage'])
+            require(source.is_relative_to(OPS) and source.is_dir(), 'Staged recovery assets are missing')
+            compatibility(source,env)
+            before=tunnel()
+            start(env); health(env,source)
+            require(tunnel()==before, 'Tunnel changed during recovery')
+            compatibility(ROOT,env)
+            write(OPS / 'last-deployment.json',manifest)
+            print('RECOVERED DEPLOYMENT '+manifest['target']+'; API and exact frontend assets verified; '+ORIGIN+'/chat')
+            return
         processes = owned()
         env = read_env(processes['children'][0])
         keys = check_env(env)
@@ -346,7 +385,8 @@ def main():
         runner = "import json,os\nfrom pathlib import Path\nenv=json.loads(Path(" + repr(str(OPS / 'environment.json')) + ").read_text())\nos.chdir(" + repr(str(ROOT)) + ")\nos.execve(" + repr(str(PYTHON)) + "," + repr([str(PYTHON), *LAUNCH]) + ",env)\n"
         fd=os.open(OPS / 'launch.py', os.O_CREAT|os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd,'w') as stream: stream.write(runner)
-        shutil.copyfile(__file__, OPS / 'deploy-tool.py')
+        if Path(__file__).resolve() != (OPS / 'deploy-tool.py').resolve():
+            shutil.copyfile(__file__, OPS / 'deploy-tool.py')
         os.chmod(OPS / 'deploy-tool.py', 0o600)
         # Keep a complete rollback release even if deployment target changes this helper later.
         rollback_source = stage(previous)

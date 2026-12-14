@@ -45,3 +45,11 @@ For recovery when the older commit predates these scripts, the same tool is reta
 Migration-sensitive session repository, FN specification, gunicorn config or launcher changes are refused; review migrations and reverse compatibility separately. Changed frontend dependency manifests are also refused until the operator installs/reviews the matching dependencies. No destructive Git reset, clean, force push, database replacement or unrelated process termination is used.
 
 If a step fails, the terminal shows only a safe diagnostic. Inspect owner-only `deployment/last-command-error.log` and the existing runtime logs privately. Do not copy secrets or transcripts into issues. Review/rotate retained historical credential files according to operator policy; they are rollback material, not Git artifacts.
+
+If a deployment was interrupted after integration and the recorded launcher has exited, the recovery path finishes that exact staged release using its already prepared environment and code (it does not generate another credential):
+
+```bash
+scripts/deploy-partner-testing.sh --recover --approve
+```
+
+Restart waits for both old ports to become bindable before invoking the unchanged launcher; no unrelated process is killed to free them. Recovery refuses a running application or a checkout that differs from the staged target. If using a retained tool copy, substitute its Python invocation above for the shell wrapper.
