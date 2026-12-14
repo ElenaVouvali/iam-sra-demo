@@ -113,10 +113,10 @@ def request(url, env=None):
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as response:
             return response.status, response.read(), response.headers
     except urllib.error.HTTPError as error:
-        return error.code, b'', error.headers
+        return error.code, error.read(), error.headers
 
 
-def tunnel():
+def tunnel(backend_offline=False):
     # Inspect the existing process/config only. Authentication settings are never printed.
     candidates = []
     for path in Path('/proc').glob('[0-9]*/comm'):
@@ -133,8 +133,9 @@ def tunnel():
     config = ROOT.parent / '.tools/ngrok/ngrok.yml'
     private(config)
     code, body, _ = request(ORIGIN + '/chat')
-    require(code in (200, 401, 403, 302), 'Existing HTTPS tunnel is unavailable')
-    require(b'ERR_NGROK' not in body, 'Ngrok returned an error page')
+    offline = backend_offline and code == 502 and b'ERR_NGROK_8012' in body
+    require(code in (200, 401, 403, 302) or offline, 'Existing HTTPS tunnel is unavailable')
+    require(b'ERR_NGROK' not in body or offline, 'Ngrok returned an error page')
     return {'pid': candidates[0], 'arguments_sha256': hashlib.sha256((Path('/proc') / str(candidates[0]) / 'cmdline').read_bytes()).hexdigest(), 'config_sha256': hashlib.sha256(config.read_bytes()).hexdigest(), 'status': code}
 
 
@@ -332,9 +333,10 @@ def main():
             source=Path(manifest['stage'])
             require(source.is_relative_to(OPS) and source.is_dir(), 'Staged recovery assets are missing')
             compatibility(source,env)
-            before=tunnel()
+            before=tunnel(backend_offline=True)
             start(env); health(env,source)
-            require(tunnel()==before, 'Tunnel changed during recovery')
+            after=tunnel()
+            require({k:v for k,v in after.items() if k!='status'} == {k:v for k,v in before.items() if k!='status'}, 'Tunnel changed during recovery')
             compatibility(ROOT,env)
             write(OPS / 'last-deployment.json',manifest)
             print('RECOVERED DEPLOYMENT '+manifest['target']+'; API and exact frontend assets verified; '+ORIGIN+'/chat')
