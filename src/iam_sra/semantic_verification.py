@@ -27,7 +27,9 @@ class Review(Strict):
 
 def mode(client, synthetic=True):
     configured=os.getenv('IAM_SEMANTIC_VERIFY_MODE')
-    value=configured or ('critical' if getattr(client.provider,'name',None) in {'openai','anthropic'} and hasattr(client.provider,'usage_mode') else 'off')
+    # This optional dependent-model audit adds a separate paid model call and
+    # is not independent validation. Keep it explicitly opt-in.
+    value=configured or 'off'
     if value not in {'off','critical','audit_all'} or value=='audit_all' and not synthetic:
         raise AssessmentError('Unsupported semantic verification policy.',code='configuration')
     return value
@@ -143,7 +145,7 @@ def audit_assessment(client,stage,user,result):
     if not supported:
         emit('verify','skipped','no_selected_assessment')
         return result
-    if getattr(client.provider,'name',None) in {'openai','anthropic'} and not getattr(client,'remote_scoring_allowed',False):
+    if getattr(client.provider,'name',None) in {'openai','anthropic'} and not client.remote_permission_for(stage):
         raise AssessmentError('Scoring sources are not cleared for verification.',code='source_permission')
     checks=check(client,[{'reference':'assessment','claim':result,'original_input':user}])
     if checks is not None and checks['assessment']['verdict']!='supported':

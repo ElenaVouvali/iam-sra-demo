@@ -125,13 +125,17 @@ class ConversationClient(LLMTransport):
 
     def _request(self,client,stage,system,user,schema,validator,retry_hint=None):
         from .privacy import require_safe_data
-        require_safe_data({'system':system,'user':user,'schema':schema})
+        # `system` is trusted, code-authored instruction text. It is not respondent
+        # data and must not be sent through named-entity screening (Presidio can
+        # mislabel ordinary prompt words as PERSON). Any retrieved/private material
+        # interpolated into instructions is governed by source permissions instead.
+        require_safe_data({'user':user,'schema':schema})
         if (self.provider is not None and self.provider.name in {'openai', 'anthropic'}
-                and stage != 'chat_turn' and not getattr(self, 'remote_scoring_allowed', False)):
+                and stage != 'chat_turn' and not self.remote_permission_for(stage)):
             emit('assessment.indicator' if stage=='fn_indicator_batch' else
                  'assessment.evidence_review' if stage=='chat_evidence_review' else
                  'assessment.profile','unavailable','source_permission',data={'stage':stage})
-            raise AssessmentError('Private assessment sources are not approved for data-sharing traffic.', code='source_permission')
+            raise AssessmentError('This assessment stage is not authorised for external processing.', code='source_permission')
         from .interpretation import digest
         started=time.monotonic()
         from uuid import uuid4
@@ -161,6 +165,7 @@ class ConversationClient(LLMTransport):
             self.last_diagnostics.append({'stage':stage,'attempt':0,'cache_hit':True,'schema_pass':True,'evidence_pass':True,'thinking_detected':False,'latency_seconds':round(time.monotonic()-started,4)})
             self.last_settings.setdefault('request_metrics',[]).append({'request_id':request_id,'stage':stage,'model_calls':0,'retries':0,'cache_hit':True,'latency_seconds':round(time.monotonic()-started,4)})
             return result
+
         before=self.last_metrics['generation_calls'];offset=len(self.last_diagnostics)
         trace_offset=len(self.last_trace)
         try:
@@ -185,6 +190,13 @@ class ConversationClient(LLMTransport):
             self.session_metrics['latency_seconds']+=time.monotonic()-started
             self.last_settings.setdefault('request_metrics',[]).append({'request_id':request_id,'stage':stage,'model_calls':self.last_metrics['generation_calls']-before,
                 'retries':sum(d.get('attempt',0)>0 for d in self.last_diagnostics[offset:]),'cache_hit':False,'latency_seconds':round(time.monotonic()-started,4)})
+
+    def remote_permission_for(self, stage):
+        """Return the explicit per-stage external-processing decision."""
+        if self.provider is None or self.provider.name not in {'openai','anthropic'}:
+            return True
+        permissions=getattr(self,'remote_stage_permissions',{})
+        return bool(permissions.get(stage,False))
 
     def hosted_output_limit(self,stage):
         import os

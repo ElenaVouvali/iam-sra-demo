@@ -35,8 +35,8 @@ def test_profile_onboarding_natural_turn_evidence_review_and_score(profile,selec
                 text=transcript[evidence_id]['text']
                 rows.append({'evidence_id':evidence_id,'disposition':'testimony',
                              'modes':['hypothetical_or_normative'] if 'would want' in text else ['reported']})
-            scope=[{'field':field,'evidence_id':next(eid for eid in request['respondent_ids']
-                    if transcript[eid]['text']==value)} for field,value in scope_fields.items()]
+            scope=[{'field':field,'evidence_ids':[next(eid for eid in request['respondent_ids']
+                if transcript[eid]['text']==value)]} for field,value in scope_fields.items()]
             return {'messages':rows,'scope':scope}
         if 'anchors' in request:
             anchor=request['anchors'][3]
@@ -44,12 +44,12 @@ def test_profile_onboarding_natural_turn_evidence_review_and_score(profile,selec
             aliases={f'evidence-{n}': row[0] if isinstance(row,list) else row['id']
                      for n,row in enumerate(request['originals'],1)}
             alias=next(key for key,value in aliases.items() if value==evidence_id)
-            return {'selected_anchor_id':anchor['id'],'boundary_direction':'higher','alternative_anchor_id':None,
+            result={'selected_anchor_id':anchor['id'],'boundary_direction':'higher',
                     'citations':[{'evidence_id':alias}],
                     'explanation':'The respondent described a relevant activity within the stated scope.',
                     'boundary':'The adjacent level requires evidence of a more established and sustained capability.',
-                    'material_conflict':False,'evidence_incomplete':False,'consistency_check':'consistent',
-                    'consistency_evidence_ids':[]}
+                    'material_conflict':False,'evidence_incomplete':False,'gaps':[]}
+            return result
         if 'indicators' in request:
             return {'decisions':[{'indicator_id':item['indicator_id'],'applicability':'undetermined',
                                   'evidence':[],'reason':'No indicator-specific level is established by this synthetic test.',
@@ -76,19 +76,25 @@ def test_profile_onboarding_natural_turn_evidence_review_and_score(profile,selec
     assert chat.messages[-1]['text'].startswith('That is helpful context')
 
     chat.finish('synthetic_test',score_client)
-    assert chat.assessment_evidence_review['status']=='completed'
+    assert chat.assessment_evidence_review is None
     assert chat.stage=='summary'
-    assert chat.active_evidence()
-    for field in scope_fields:
-        assert chat.context[field]==scope_answer
+    assert chat.view()['summary'] and all(row['quote'] for row in chat.view()['summary'])
     chat.send('no changes',chat_client,indicator_client,score_client)
+    assert chat.assessment_evidence_review['status']=='completed'
     assert chat.stage=='review'
     assert chat.suggestion['status']=='suggested'
     assert chat.suggestion['level']==4
     assert len(chat.indicator_results)==15
     assert participant_view(chat)['suggestion']['level']==4
     assert research_record(chat)['assessment_evidence_review']['status']=='completed'
-    assert sum('conversation' in request for request in calls)==1
+    assert any('dialogue' in request for request in calls if 'anchors' in request)
+    score_request=next(request for request in calls if 'anchors' in request)
+    reviewed_turn=next(row for row in score_request['dialogue']
+                       if row['role']=='respondent' and row['text']==scope_answer)
+    assert reviewed_turn['in_reply_to'] is not None
+    assert any(row['role']=='assistant' and row['id']==reviewed_turn['in_reply_to']
+               for row in score_request['dialogue'])
+    assert 'objective' not in score_request['original_columns']
     assert sum('respondent_ids' in request for request in calls)==1
     assert sum('anchors' in request for request in calls)==1
 

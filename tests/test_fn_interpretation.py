@@ -370,19 +370,21 @@ def test_correction_of_initial_no_invalidates_conditional_demonstration_route(mo
 
 def test_review_prompt_explains_validated_result_before_validation_choices():
     s=ChatSession(bank(),synthetic=True);s.profile='citizen';s.depth='short';s.stage='review'
+    s.architecture_v2=True
     s.suggestion={'status':'suggested','level':6,'anchor_id':'citizen_short-6',
         'anchor':{'level':6,'label':'Informed evaluation'},
         'explanation':'Your answers compare evidence and options.',
         'citations':[{'evidence_id':'m12','quote':'I would compare route times.'}],
         'boundary':'Influence needs evidence that a decision changed.'}
     s._review_prompt()
-    text=s.messages[-1]['text']
-    assert 'Provisional result: CRL 6 — Informed evaluation' in text
-    assert 'provisional CRL 6 result describes your situation' in text
-    assert 'Level 6 describes your situation' not in text
-    assert 'I would compare route times.' not in text
-    assert 'Influence needs evidence that a decision changed.' in text
-    assert 'A.' in text and 'E.' in text
+    result=next(row['text'] for row in s.messages if row.get('act')=='result_review')
+    scale=s.messages[-1]
+    assert 'Provisional result · CRL 6 — Informed evaluation' in result
+    assert 'Please read the full scale below' in result
+    assert 'I would compare route times.' not in result
+    assert 'Influence needs evidence that a decision changed.' in result
+    assert scale['act']=='self_assessment_scale'
+    assert len(scale['scale']['anchors'])==9
 
 
 def test_abstention_review_uses_specific_available_evidence_gap():
@@ -460,9 +462,10 @@ def test_boundary_only_failure_shows_registered_model_suggestion_with_active_exa
     assert estimate['profile_code']=='CRL' and estimate['level']==5
     assert estimate['anchor_label']=='Co-design'
     assert estimate['citations']==[{'evidence_id':row['id'],'quote':row['text']}]
-    assert 'Provisional score: CRL 5 — Co-design' in s.messages[-1]['text']
-    assert 'unvalidated' not in s.messages[-1]['text'].casefold()
-    assert row['text'] not in s.messages[-1]['text']
+    text=next(item['text'] for item in s.messages if item.get('act')=='assessment_gap')
+    assert 'Unvalidated model estimate: CRL 5 — Co-design' in text
+    assert 'not a validated readiness result' in text
+    assert row['text'] not in text
     assert s.export()['suggestion']['model_estimate']==estimate
 
 
@@ -492,8 +495,9 @@ def test_scoring_failure_runs_bounded_best_fit_and_displays_only_registered_anch
     assert estimate['level']==5 and estimate['anchor_id']=='citizen_short-5'
     assert estimate['citations']==[{'evidence_id':row['id'],'quote':row['text']}]
     assert 'not passed the full evidence' in estimate['reason']
-    assert s.messages[-1]['act']=='assessment_gap'
-    assert 'CRL 5 — Co-design' in s.messages[-1]['text']
+    assert s.messages[-1]['act']=='self_assessment_scale'
+    assert any(item.get('act')=='assessment_gap' and 'Unvalidated model estimate: CRL 5 — Co-design' in item['text']
+               for item in s.messages)
 
 
 def test_scope_insufficient_can_show_only_an_explicitly_unvalidated_estimate():
@@ -553,13 +557,14 @@ def test_model_estimate_shows_number_without_quotes_and_collects_agreement_reaso
         'anchor_id':'citizen_short-5','anchor_label':'Co-design','reason':'internal-only reason',
         'citations':[{'evidence_id':'m3','quote':'private passage not for the reviewer'}]}}
     s._review_prompt()
-    assert 'CRL 5 — Co-design' in s.messages[-1]['text']
-    assert 'unvalidated' not in s.messages[-1]['text'].casefold()
-    assert 'private passage' not in s.messages[-1]['text']
-    assert 'internal-only reason' not in s.messages[-1]['text']
-    assert len(s.response_options())==5
-    s._fn_review('D')
-    assert s.stage=='review_addition' and s.review_step=='estimate_reason'
+    text=next(item['text'] for item in s.messages if item.get('act')=='assessment_gap')
+    assert 'Unvalidated model estimate: CRL 5 — Co-design' in text
+    assert 'not a validated readiness result' in text
+    assert 'private passage' not in text
+    assert 'internal-only reason' not in text
+    assert len(s.messages[-1]['scale']['anchors'])==9
+    s._fn_review('4')
+    assert s.stage=='review_addition' and s.review_step=='self_assessment_reason'
     assert 'why' in s.messages[-1]['text'].casefold()
     evidence_before=[row['id'] for row in s.active_evidence()]
     s._fn_review('I think the estimate is too high because I have never had a way to influence a route decision.')

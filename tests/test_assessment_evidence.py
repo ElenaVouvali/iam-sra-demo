@@ -41,15 +41,15 @@ def test_review_accepts_exact_screened_messages_and_scope_references():
         assert chat.messages[-1]['id'] not in payload['respondent_ids']
         return {'messages':[{'evidence_id':row['id'],'disposition':'testimony',
                              'modes':['hypothetical_or_normative','uncertain']}],
-                'scope':[{'field':'organisation_or_unit','evidence_id':row['id']},
-                         {'field':'responsibilities','evidence_id':row['id']}]}
+                'scope':[{'field':'organisation_or_unit','evidence_ids':[row['id']]},
+                         {'field':'responsibilities','evidence_ids':[row['id']]}]}
     reviewed=review_transcript(Reviewer(result),chat)
     assert [item['id'] for item in reviewed]==[row['id']]
     assert reviewed[0]['text']==row['text']
     assert reviewed[0]['assessment_evidence_modes']==['hypothetical_or_normative','uncertain']
     assert chat.context['organisation_or_unit']==row['text']
     assert chat.context['responsibilities']==row['text']
-    assert chat.context['scope_evidence_ids']=={'organisation_or_unit':row['id'],'responsibilities':row['id']}
+    assert chat.context['scope_evidence_ids']=={'organisation_or_unit':[row['id']],'responsibilities':[row['id']]}
     assert chat.exposures[0]['prior_knowledge'] is False
 
 
@@ -57,10 +57,7 @@ def test_review_accepts_exact_screened_messages_and_scope_references():
     lambda payload:{'messages':[],'scope':[]},
     lambda payload:{'messages':[{'evidence_id':'m999','disposition':'testimony','modes':['reported']}],'scope':[]},
     lambda payload:{'messages':[{'evidence_id':payload['respondent_ids'][0],
-        'disposition':'testimony','modes':['reported']}],
-        'scope':[{'field':'organisation_or_unit','evidence_id':'m999'}]},
-    lambda payload:{'messages':[{'evidence_id':payload['respondent_ids'][0],
-        'disposition':'interaction_only','modes':['reported']}],'scope':[]},
+        'disposition':'not_a_valid_disposition','modes':['reported']}],'scope':[]},
 ])
 def test_invalid_review_fails_closed_without_accepting_evidence_or_scope(bad_review):
     chat,row=prepared()
@@ -78,6 +75,19 @@ def test_missing_assessment_reviewer_never_promotes_raw_transcript():
         review_transcript(None,chat)
     assert chat.active_evidence()==[]
     assert row['evidence_status']=='candidate_unreviewed'
+
+
+def test_optional_scope_and_mode_annotations_do_not_discard_valid_transcript_review():
+    chat,row=prepared()
+    def result(payload):
+        return {'messages':[{'evidence_id':row['id'],'disposition':'testimony',
+                             'modes':['not_a_registered_mode']}],
+                'scope':[{'field':'organisation_or_unit','evidence_ids':['m999']},'malformed']}
+    reviewed=review_transcript(Reviewer(result),chat)
+    assert [item['id'] for item in reviewed]==[row['id']]
+    assert chat.context['scope_status']=='not_established'
+    assert chat.assessment_evidence_review['ignored_scope_annotations']==2
+    assert reviewed[0]['assessment_evidence_modes']==[]
 
 
 def test_review_uses_active_correction_and_preserves_its_uncertainty():

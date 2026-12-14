@@ -87,7 +87,7 @@ def create_app(config=None, *, service=None):
         if request.environ.get('wsgi.multiprocess'):
             raise APIError('deployment', 503)
         if (provider and provider.name in {'openai', 'anthropic'} and not session.get('synthetic_access')
-                and request.endpoint not in {'export_research_session', 'hosted_usage', 'developer_trace', 'developer_note', 'developer_replay', 'developer_status'}):
+                and request.endpoint not in {'export_research_session', 'hosted_usage', 'developer_trace', 'developer_note', 'developer_replay', 'developer_status', 'developer_assessment_retry', 'developer_assessment_permissions', 'developer_assessment_result', 'developer_job'}):
             expected = 'Bearer ' + os.environ['IAM_SRA_SYNTHETIC_ACCESS_TOKEN']
             if not secrets.compare_digest(expected, request.headers.get('Authorization', '')):
                 raise APIError('csrf', 403)
@@ -98,10 +98,11 @@ def create_app(config=None, *, service=None):
             if (request_origin and request_origin not in allowed
                     or request.headers.get('Sec-Fetch-Site') == 'cross-site'):
                 raise APIError('origin', 403)
-            expected = session.get('csrf')
-            supplied = request.headers.get('X-CSRF-Token', '')
-            if not expected or not secrets.compare_digest(expected, supplied):
-                raise APIError('csrf', 403)
+            if request.endpoint!='developer_assessment_retry':
+                expected = session.get('csrf')
+                supplied = request.headers.get('X-CSRF-Token', '')
+                if not expected or not secrets.compare_digest(expected, supplied):
+                    raise APIError('csrf', 403)
             if request.method != 'DELETE' and not request.is_json:
                 raise APIError('invalid_request', 415)
 
@@ -183,12 +184,15 @@ def create_app(config=None, *, service=None):
             raise APIError('invalid_action', 409)
         return jsonify(session=manager.create(owner(), **options.model_dump())), 201
 
-    def developer():
+    def developer_token():
         token=os.getenv('IAM_CHAT_DEV_TRACE_TOKEN','')
         if (not (app.testing or os.getenv('IAM_CHAT_ENV')=='development') or os.getenv('IAM_CHAT_DEV_TRACE_ENABLED')!='1'
                 or len(token)<32):raise APIError('not_found',404)
         if not secrets.compare_digest('Bearer '+token,request.headers.get('Authorization','')):
             raise APIError('csrf',403)
+
+    def developer():
+        developer_token()
         owner()  # A developer bearer cannot bootstrap participant ownership.
 
     @app.get('/v1/dev/status')
@@ -221,6 +225,30 @@ def create_app(config=None, *, service=None):
         turn=next((t for t in value['turns'] if t['turn_id']==number),None)
         if turn is None:raise APIError('not_found',404)
         return jsonify(replay=replay(turn))
+
+    @app.post('/v1/dev/sessions/<sid>/assessment-retry')
+    def developer_assessment_retry(sid):
+        developer_token()
+        from .schemas import DeveloperAssessmentRetry
+        try:body=DeveloperAssessmentRetry.model_validate(request.get_json())
+        except (ValueError,TypeError):raise APIError('invalid_request') from None
+        status,value=manager.developer_retry_assessment(sid,body.expected_version,str(body.request_id))
+        return jsonify(value),status
+
+    @app.get('/v1/dev/sessions/<sid>/assessment-permissions')
+    def developer_assessment_permissions(sid):
+        developer_token()
+        return jsonify(permissions=manager.developer_assessment_permissions(sid))
+
+    @app.get('/v1/dev/sessions/<sid>/assessment-result')
+    def developer_assessment_result(sid):
+        developer_token()
+        return jsonify(result=manager.developer_assessment_result(sid))
+
+    @app.get('/v1/dev/jobs/<jid>')
+    def developer_job(jid):
+        developer_token()
+        return jsonify(job=manager.developer_job(jid))
 
     @app.get('/v1/sessions/<sid>')
     def read_session(sid):

@@ -363,14 +363,12 @@ class ControllerAdapter:
             clients = {'baseline': BaselineClient(), 'planner': PlannerClient(prompt=engine.planner_prompt),
                        'information': ExplanationClient(), 'score': WorkbookScoreClient(), 'indicator': IndicatorClient()}
         if self.provider is not None and chat_session(engine) is not None:
-            allowed_hashes = set(os.getenv('IAM_REMOTE_SCORING_SOURCE_SHA256', '').split(','))
-            sources = [engine.bank['source'], *engine.source_register['sources'].values()]
-            approved = (os.getenv('IAM_REMOTE_SCORING_APPROVED') == '1'
-                        and all(source.get('sha256') in allowed_hashes for source in sources))
-            if getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic':
-                approved = approved and os.getenv('IAM_SHARED_SCORING_APPROVED') == '1'
-            for client in clients.values():
-                client.remote_scoring_allowed = approved
+            from ..assessment_permissions import configure_clients
+            permissions=configure_clients(chat_session(engine),clients,self.provider)
+            from ..execution_trace import emit
+            emit('assessment.permissions',data={stage:{key:value for key,value in row.items()
+                if key!='required_source_hashes'}|{'required_source_hash_count':len(row['required_source_hashes'])}
+                for stage,row in permissions.items()})
         for client in clients.values():
             if client is not None:
                 client.external_deadline = deadline
@@ -399,7 +397,12 @@ class ControllerAdapter:
         clients = self.clients(engine, deadline)
         returned = None
         try:
-            if action == 'chat_message':
+            if action == 'chat_assessment_retry':
+                if chat is None:
+                    raise APIError('invalid_action',409)
+                try:chat.retry_assessment(clients.get('indicator'),clients.get('chat_score'))
+                except ValueError:raise APIError('invalid_action',409) from None
+            elif action == 'chat_message':
                 from ..chat_session import direct_intent
                 if direct_intent(data['text'])=='example':
                     from ..conversation_corpus import retrieve_scenarios

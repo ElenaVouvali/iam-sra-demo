@@ -151,6 +151,17 @@ def explicit_capacity_choice(profile, quote):
     return len(matches)==1 or bool(re.search(r'prefer|choos|today|personal views|own views|on behalf|answer.*as',quote,re.I))
 
 
+def _assessment_failure_category(exc):
+    """Classify unavailable processing separately from a scientific abstention."""
+    from .exception_diagnostics import category
+    code=getattr(exc,'code',None)
+    if code=='source_permission':return 'source_permission'
+    return {'provider_transport':'transport_failure','provider_http_failure':'provider_failure',
+            'timeout_or_cancellation':'timeout','budget_exhausted':'budget_exhausted',
+            'schema_validation':'invalid_output','privacy_rejection':'privacy_failure',
+            'evidence_validation':'invalid_output'}.get(category(exc),'assessment_failure')
+
+
 class ChatSession:
     is_fn_chat_session = True
 
@@ -1762,7 +1773,8 @@ class ChatSession:
         self.priorities=[p for p in self.priorities if p['evidence_id']!=target['id']]
         if self.architecture_v2:
             for field, evidence_id in list(self.context.get('scope_evidence_ids', {}).items()):
-                if evidence_id == target['id']:
+                ids=evidence_id if isinstance(evidence_id,list) else [evidence_id]
+                if target['id'] in ids:
                     self.context.get('scope_evidence_ids', {}).pop(field, None)
                     self.context[field] = ''
             self.assessment_evidence_review = None
@@ -1788,6 +1800,20 @@ class ChatSession:
 
     def _summary(self):
         """Compact exact-passages overview; scoring always uses all originals."""
+        if self.architecture_v2:
+            by_id={m['id']:m for m in self.messages}
+            rows=[m for m in self.respondent_messages()
+                  if m.get('act') in {'answer','correction'}]
+            selected=[];size=0
+            for message in rows:
+                question=by_id.get(message.get('in_reply_to'),{})
+                cost=len(message.get('text',''))+len(question.get('text',''))
+                if len(selected)>=16 or size+cost>7000:
+                    continue
+                selected.append({'evidence_id':message['id'],'quote':message['text'],
+                    'question':question.get('text',''),'source':'original_screened_response'})
+                size+=cost
+            return selected
         originals = [m for m in self.active_evidence()
                      if m.get('objective_id') not in {'perspective','area','citizen_duration'}
                      and not (m.get('context_fields') and 'city' in m.get('context_fields',[]))]
@@ -1818,23 +1844,29 @@ class ChatSession:
                 for m in originals if m['id'] in selected]
 
     def finish(self, reason='respondent_finish', score_client=None):
-        if self.architecture_v2 and score_client is not None and self.assessment_evidence_review is None:
-            try:
-                from .assessment_evidence import review_transcript
-                review_transcript(score_client, self)
-            except Exception as exc:
-                self.assessment_evidence_review = {'status':'unavailable', 'profile':self.profile,
-                    'source':'screened_original_transcript', 'revision':self.revision,
-                    'failure_code':getattr(exc, 'code', 'assessment_evidence_review_unavailable')}
-                self.failures.append({'stage':'assessment_evidence_review',
-                    'category':'source_permission' if getattr(exc, 'code', None)=='source_permission'
-                               else 'evidence_review_unavailable',
-                    'code':getattr(exc, 'code', 'assessment_evidence_review_unavailable'),
-                    'candidate_count':len(self.respondent_messages())})
+        # Evidence review is deliberately deferred until the participant has
+        # seen and confirmed/corrected the transcript-derived summary.
         self.pending_comparison = None
         self.stop_reason = reason
         self.stage = 'summary'
         self._assistant('Here is a copy of the points you shared, including uncertainties. Please tell me anything to correct or add. If nothing needs changing, write “no changes” to see the scale and provisional summary.', act='summary')
+
+    def retry_assessment(self, indicator_client=None, score_client=None):
+        """Retry only unavailable assessment stages for a saved synthetic session."""
+        if (not self.architecture_v2 or not self.synthetic or self.withdrawn
+                or self.stage not in {'summary','review','review_addition'} or not self.profile):
+            raise ValueError('assessment retry is unavailable for this session state')
+        previous=deepcopy(self.suggestion)
+        retryable=(bool(previous and previous.get('status')=='unavailable')
+            or (self.assessment_evidence_review or {}).get('status')=='unavailable'
+            or any(row.get('status')=='unavailable' for row in self.indicator_results))
+        if not retryable:
+            raise ValueError('there is no unavailable assessment stage to retry')
+        if previous and previous.get('status')=='unavailable':
+            self.initial_results.append({'suggestion':previous,'indicator_results':deepcopy(self.indicator_results),
+                'reason':'assessment_only_retry','revision':previous.get('revision',self.revision),
+                'invalidated_at_revision':self.revision})
+        self._report(indicator_client,score_client,retry_unavailable=True,append_completion=False)
 
     def record_reviewer_feedback(self, text=''):
         """Store optional UX feedback separately from respondent evidence and scoring."""
@@ -2034,92 +2066,114 @@ class ChatSession:
                 'level':anchor['level'],'anchor_id':anchor['id'],'anchor_label':anchor.get('label',''),
                 'citations':citations[:4],'reason':reason,'validation_failure':'best_fit_recovery'}
 
-    def _report(self, indicator_client=None, score_client=None):
-        start=len(self.messages)
-        self._report_core(indicator_client,score_client)
-        if getattr(score_client,'semantic_audit_failed',False):
-            self.suggestion={'status':'abstained','level':None,'explanation':'The available evidence does not support a reliable number yet.',
-                'boundary':None,'evidence_sufficiency':'insufficient','revision':self.revision}
-            # Replies are atomic: remove numeric fallback wording before display.
-            self.messages=self.messages[:start]
-            self._assistant('The available evidence does not support a reliable number yet. What would you like to clarify or add?',act='assessment_gap')
-            self.stage='review'
+    def _report(self, indicator_client=None, score_client=None, *, retry_unavailable=False, append_completion=True):
+        self._report_core(indicator_client,score_client,retry_unavailable=retry_unavailable,
+                          append_completion=append_completion)
         from .execution_trace import emit
         emit('assessment.profile.result',data={'result':self.suggestion,'scope':self.context})
         emit('assessment.indicator.result',data={'results':self.indicator_results})
 
-    def _report_core(self, indicator_client=None, score_client=None):
+    def _report_core(self, indicator_client=None, score_client=None, *, retry_unavailable=False, append_completion=True):
+        prior_suggestion=deepcopy(self.suggestion)
         self.stage = 'review'
-        self._assistant('Thank you. We have finished the main questions.' if not self.partial else 'We stopped before exploring every part of the interview. This is a partial record.',act='completion_notice')
-        if self.fn.unresolved_gaps:
+        if append_completion:
+            self._assistant('Thank you. We have finished the main questions.' if not self.partial else 'We stopped before exploring every part of the interview. This is a partial record.',act='completion_notice')
+        if append_completion and self.fn.unresolved_gaps:
             self._assistant('Some points were left uncertain or skipped. They remain explicit gaps; they do not automatically lower readiness.',act='uncertainty')
         from .chat_score import validate_profile_match
         scale = self._rubric() if self.profile else None
+        assessment_source_hashes=[]
+        if self.architecture_v2 and scale:
+            from .assessment_permissions import required_source_hashes
+            assessment_source_hashes=required_source_hashes(self,'chat_profile_match')
         self.suggestion = {'status': 'abstained', 'level': None, 'anchor_id': None,
             'policy_version': POLICY, 'revision': self.revision, 'result_version':1, 'partial_interview':self.partial, 'rubric_version': (scale or {}).get('rubric_version'),
+            'assessment_source_hashes':assessment_source_hashes,
             'explanation': 'There is not enough usable scoped evidence for an overall level.',
             'gaps': [], 'considered_evidence_ids': [], 'evidence_sufficiency': 'insufficient',
             'scoring_outcome':'not_run', 'external_verification': 'not_performed'}
         review_complete = True
+        reviewed = []
         if self.architecture_v2:
             try:
                 if ((self.assessment_evidence_review or {}).get('status') == 'completed' and not any(
                         row.get('evidence_status') == 'candidate_unreviewed'
                         for row in self.respondent_messages())):
                     reviewed = self.active_evidence()
-                elif (self.assessment_evidence_review or {}).get('status') == 'unavailable':
-                    review_complete = False
-                    reviewed = []
                 else:
+                    if retry_unavailable:
+                        self.assessment_evidence_review = None
                     from .assessment_evidence import review_transcript
                     reviewed = review_transcript(score_client, self)
             except Exception as exc:
                 review_complete = False
+                from .exception_diagnostics import report
+                report(exc,stage='assessment.evidence_review',operation='ChatSession._report_core',
+                       provider=getattr(score_client,'provider',None))
                 self.assessment_evidence_review = {'status':'unavailable',
                     'profile':self.profile, 'source':'screened_original_transcript',
                     'revision':self.revision,
-                    'failure_code':getattr(exc, 'code', 'assessment_evidence_review_unavailable')}
+                    'failure_code':getattr(exc, 'code', 'assessment_evidence_review_unavailable'),
+                    'failure_category':_assessment_failure_category(exc)}
                 self.failures.append({'stage':'assessment_evidence_review',
-                    'category':'source_permission' if getattr(exc, 'code', None)=='source_permission'
-                               else 'evidence_review_unavailable',
+                    'category':_assessment_failure_category(exc),
                     'code':getattr(exc, 'code', 'assessment_evidence_review_unavailable'),
                     'candidate_count':len(self.respondent_messages())})
         else:
             reviewed = self.active_evidence()
         mode_by_id = {row['evidence_id']:row.get('modes',[])
                       for row in (self.assessment_evidence_review or {}).get('messages', [])}
-        def assessment_mode(message):
-            modes = mode_by_id.get(message['id'], [])
-            if 'hypothetical_or_normative' in modes: return 'hypothetical_or_normative'
-            if 'uncertain' in modes: return 'uncertain'
-            if 'declined' in modes: return 'declined'
-            return 'reported_experience_or_prior_knowledge'
-        originals = [{'id': m['id'], 'text': m['text'], 'objective': m.get('objective_id'),
-                      'evidence_mode': (assessment_mode(m) if self.architecture_v2
-                                        else score_evidence_mode(m.get('objective_id'))),
-                      'information_exposure_ids': m.get('information_exposure_ids', [])}
-                     for m in reviewed]
+        originals=[]
+        for message in reviewed:
+            row={'id':message['id'],'text':message['text'],
+                 'information_exposure_ids':message.get('information_exposure_ids',[])}
+            if self.architecture_v2:
+                # Modes are non-exclusive cues. Never let a hypothetical clause
+                # erase reported activity in the same respondent turn.
+                row['evidence_modes']=mode_by_id.get(message['id'],[])
+            else:
+                row.update(objective=message.get('objective_id'),
+                           evidence_mode=score_evidence_mode(message.get('objective_id')))
+            originals.append(row)
         scope_ready = self.profile=='citizen' or (self.profile=='organisational' and self.context['organisation_or_unit'] and self.context['responsibilities']) or (self.profile=='technical' and self.context['technical_object'])
         scope_ready=scope_ready and self.context['scope_status']!='outside_remit'
+        reuse_profile=bool(retry_unavailable and prior_suggestion
+            and prior_suggestion.get('status')=='suggested'
+            and prior_suggestion.get('revision')==self.revision
+            and prior_suggestion.get('rubric_version')==(scale or {}).get('rubric_version')
+            and prior_suggestion.get('assessment_source_hashes')==assessment_source_hashes)
         if not review_complete:
-            self.suggestion['scoring_outcome']='evidence_review_unavailable'
-            self.suggestion['gaps']=['The screened transcript could not be reviewed under the configured evidence permissions.']
+            failure=(self.assessment_evidence_review or {}).get('failure_category','assessment_failure')
+            self.suggestion.update(status='unavailable',scoring_outcome='assessment_unavailable_'+failure,
+                explanation='The assessment could not be completed because transcript review was unavailable. Your recorded answers remain unchanged.',
+                gaps=[failure.replace('_',' ')])
         elif not score_client:
             self.suggestion['scoring_outcome']='not_run_no_scorer'
         elif not scope_ready:
-            self.suggestion['scoring_outcome']='not_run_scope_insufficient'
+            self.suggestion.update(status='abstained',scoring_outcome='scientific_abstention_scope',
+                explanation='The assessed organisation or technical scope could not be established clearly enough to interpret readiness.',
+                gaps=['The relevant unit, remit or technical object needs clarification.'])
         elif not originals:
             self.suggestion['scoring_outcome']='not_run_no_respondent_evidence'
         elif self.calls + 4 > self.limits['calls']:
             self.suggestion['scoring_outcome']='not_run_operational_limit'
-        if review_complete and score_client and scale and scope_ready and originals and self.calls + 4 <= self.limits['calls']:
+        if reuse_profile:
+            self.suggestion.update(prior_suggestion)
+            self.suggestion['result_version']=int(prior_suggestion.get('result_version',1))+1
+            self.suggestion['scoring_outcome']='validated_score_reused'
+        if review_complete and score_client and scale and scope_ready and originals and self.calls + 4 <= self.limits['calls'] and not reuse_profile:
             from .model_spec import thinking_enabled
             if not getattr(score_client, 'provider', None) and not thinking_enabled() and sum(len(m['text']) for m in originals) > 5000:
                 self.suggestion['gaps'] = ['Complete original evidence exceeds this bounded judgment request. No evidence was silently omitted.']
             else:
+                dialogue=[{'id':m['id'],'role':m['role'],'text':m['text'],'act':m.get('act'),
+                           'active':m.get('active',True),'revision':m.get('revision'),
+                           'in_reply_to':m.get('in_reply_to'),'supersedes':m.get('supersedes'),
+                           'information_exposure_ids':m.get('information_exposure_ids',[])}
+                          for m in self.messages if m.get('role') in {'respondent','assistant'}]
                 payload = {'profile': self.profile, 'scope': self.context, 'anchors': scale['anchors'],
                            'guidance': scale['guidance'], 'originals': originals, 'supplied_information': self.exposures,
-                           'exploration_gaps': self.fn.unresolved_gaps, 'partial_interview': self.partial}
+                           'dialogue':dialogue, 'exploration_gaps': self.fn.unresolved_gaps, 'partial_interview': self.partial}
                 started = time.monotonic()
                 try:
                     value = score_client.match_profile(payload)
@@ -2136,16 +2190,13 @@ class ChatSession:
                     self.suggestion.update(status='suggested' if anchor else 'abstained',
                         level=anchor['level'] if anchor else None, anchor_id=anchor['id'] if anchor else None,
                         anchor=anchor, explanation=value['explanation'], boundary=value['boundary'],
+                        assessment_source_hashes=assessment_source_hashes,
+                        gaps=deepcopy(value.get('gaps',[])),
                         citations=value['citations'], alternative_anchor_id=value['alternative_anchor_id'],
                         material_conflict=value['material_conflict'], evidence_incomplete=value['evidence_incomplete'],
                         considered_evidence_ids=[m['id'] for m in originals],
                         evidence_sufficiency='provisionally_sufficient' if anchor else 'insufficient',
                         scoring_outcome='validated_score' if anchor else 'model_abstention_insufficient_evidence' if value['evidence_incomplete'] else 'model_abstention_material_conflict' if value['material_conflict'] else 'model_abstention')
-                    if not anchor:
-                        # The validated model explanation is the abstention
-                        # rationale. Do not replace it with a generic Python
-                        # gap that falsely implies a specific missing fact.
-                        self.suggestion['gaps'] = []
                 except (AssessmentError, httpx.HTTPError, ValueError) as exc:
                     code=getattr(exc,'code','model_failure')
                     field=getattr(exc,'field',None)
@@ -2192,6 +2243,7 @@ class ChatSession:
                     self._last_decision['model_calls']=self._last_decision.get('model_calls',0)+(count if count is not None else 1)
                     self._last_decision['latency_seconds']=round(self._last_decision.get('latency_seconds',0)+elapsed,3)
                     self.metrics.append({'generation_calls':count,'wall_seconds':elapsed,'stage':'generic_profile_match',
+                                         'prompt_tokens':getattr(score_client,'last_metrics',{}).get('prompt_tokens'),
                                          'generated_tokens':getattr(score_client,'last_metrics',{}).get('generated_tokens'),
                                          'reasoning_characters':getattr(score_client,'last_metrics',{}).get('reasoning_characters',0),
                                          'reasoning_enabled':getattr(score_client,'last_settings',{}).get('enable_thinking',False),
@@ -2263,18 +2315,29 @@ class ChatSession:
                 text += '\n\n' + result['explanation']
                 if result.get('boundary'):
                     text += '\n\n' + result['boundary']
-                text += '\n\nDoes this reflect your situation? You can also suggest a different level from the scale.'
+                gaps=[str(item).strip() for item in result.get('gaps',[]) if str(item).strip()]
+                if gaps:text += '\n\nPoints that remain unclear: ' + '; '.join(gaps[:3])
+                text += '\n\nPlease read the full scale below, then choose the level that best describes your current situation. You may choose this level or another one; you can explain why next.'
+                self.review_step='self_assessment'
             else:
-                text = 'There is not enough verified support for me to suggest a level from this interview.'
+                outcome=result.get('scoring_outcome','')
+                if outcome.startswith('assessment_unavailable_source_permission'):
+                    text='I could not complete the assessment because this transcript or scoring source is not authorised for processing. This is not a finding about your readiness.'
+                elif outcome.startswith('assessment_unavailable_'):
+                    text='The assessment step could not be completed because of a processing problem. This is not a finding about your readiness.'
+                else:
+                    text=result.get('explanation') or 'The conversation did not establish enough relevant evidence for a defensible provisional level.'
                 text += ' Is there anything you would like to add or correct? You can say “no changes” to finish.'
             self._assistant(text, act='result_review')
+            if self._has_model_score():
+                self._assistant('Your self-assessment',act='self_assessment_scale')
             return
         if not self._has_model_score():
             estimate=(self.suggestion or {}).get('model_estimate')
             if estimate:
-                text=(f"Provisional score: {estimate['profile_code']} {estimate['level']} — {estimate['anchor_label']}. "
-                    "Please read the scale below, then choose the level that best describes your current situation. "
-                    "You may choose this level or a different one; you can explain why next.")
+                text=(f"Unvalidated model estimate: {estimate['profile_code']} {estimate['level']} — {estimate['anchor_label']}. "
+                    "This estimate did not pass the full evidence and boundary checks; it is not a validated readiness result. "
+                    "Please read the registered scale below and choose the level that best describes your situation, or say you are unsure.")
                 self._assistant(text,act='assessment_gap')
                 self.review_step='self_assessment'
                 self._assistant('Your self-assessment',act='self_assessment_scale')
@@ -2319,6 +2382,14 @@ class ChatSession:
                 self.participant_review['reason_is_readiness_evidence']=False
                 if self.review_step=='estimate_reason':
                     self.participant_review['status']='respondent_review_recorded_pending_human_review'
+                elif self.review_step=='self_assessment_reason' and self.participant_review.get('model_estimate'):
+                    preferred=self.participant_review.get('preferred_level')
+                    estimate_level=(self.suggestion or {}).get('model_estimate',{}).get('level')
+                    if preferred is not None and estimate_level is not None:
+                        same=preferred==estimate_level
+                        self.participant_review['choice']='same_as_unvalidated_estimate' if same else 'different_from_unvalidated_estimate'
+                        self.participant_review['validation']='respondent_agrees_with_estimate' if same else 'respondent_disagrees_with_estimate'
+                    self.participant_review['status']='pending_human_review'
                 self.stage='ended';self.stop_reason='respondent_review_complete'
                 self._assistant('Thank you. Your agreement or disagreement and reason are recorded separately from the interview evidence. The provisional score is unchanged; download a copy to keep your record.',act='end')
                 return
@@ -2355,13 +2426,18 @@ class ChatSession:
                 return
             preferred=int(match[1]) if match else None
             row=self._user(text,False,'participant_self_assessment')
-            same=preferred==self.suggestion.get('level') if preferred is not None else None
+            estimate_only=(not self._has_model_score() and bool((self.suggestion or {}).get('model_estimate')))
+            same=preferred==self.suggestion.get('level') if preferred is not None and not estimate_only else None
             self.participant_review={'text':row['text'],'response_id':row['id'],
-                'choice':'same_level' if same is True else 'different_level' if same is False else 'uncertain',
+                'choice':('same_level' if same is True else 'different_level' if same is False else
+                    'same_as_unvalidated_estimate' if estimate_only and preferred==self.suggestion['model_estimate'].get('level') else
+                    'different_from_unvalidated_estimate' if estimate_only and preferred is not None else 'uncertain'),
                 'validation':'respondent_self_assessment_recorded','status':'pending_human_review',
                 'preferred_level':preferred,'self_assessment_anchor_id':next((a['id'] for a in self._rubric()['anchors'] if a['level']==preferred),None) if preferred is not None else None,
                 'self_assessment_is_readiness_evidence':False,'independent_validation':False,
                 'model_result_revision':(self.suggestion or {}).get('revision'),'automatic_reassessment':False}
+            if estimate_only:
+                self.participant_review.update(model_estimate=True,validation='unvalidated_estimate_participant_opinion')
             self.stage='review_addition';self.review_step='self_assessment_reason'
             prompt=('Why does this level best describe your situation?' if preferred is not None else
                     'What leaves you unsure about which level best describes your situation?')

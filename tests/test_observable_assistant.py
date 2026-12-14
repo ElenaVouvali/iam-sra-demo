@@ -86,6 +86,47 @@ def test_api_developer_inspector_keeps_trace_owner_scoped(debug,tmp_path):
         manager.close()
 
 
+def test_authenticated_assessment_retry_is_idempotent_and_does_not_duplicate_answers(debug,tmp_path):
+    from test_architecture_records import new_service,application
+    from iam_sra.api.service import chat_session
+    from test_architecture_records import wait_jobs
+    manager=new_service(tmp_path)
+    try:
+        record=manager.create('synthetic-owner','chat')
+        sid=record['id']
+        stored=manager.records[sid]
+        chat=chat_session(stored.engine)
+        chat.profile='organisational';chat.stage='summary'
+        chat.context.update({'city':'Madrid','scope_status':'not_established'})
+        chat._assistant('What unit do you represent and what are its responsibilities?',act='natural_reply')
+        answer=chat._user('Our city mobility unit plans healthcare logistics.',True,'answer',
+                          evidence_status='candidate_unreviewed')
+        chat.suggestion={'status':'unavailable','level':None,
+                         'scoring_outcome':'assessment_unavailable_source_permission'}
+        chat.assessment_evidence_review={'status':'unavailable','revision':chat.revision}
+        respondent_ids=[row['id'] for row in chat.respondent_messages()]
+        app=application(manager);client=app.test_client()
+        path=f'/v1/dev/sessions/{sid}/assessment-retry'
+        body={'expected_version':stored.version,'request_id':str(uuid4())}
+        assert client.post(path,json=body).status_code==403
+        headers={'Authorization':'Bearer synthetic-developer-credential-32-characters'}
+        first=client.post(path,json=body,headers=headers)
+        assert first.status_code==202,first.json
+        duplicate=client.post(path,json=body,headers=headers)
+        assert duplicate.status_code in {200,202},duplicate.json
+        first_job=first.json['job_id']
+        assert duplicate.json['job_id']==first_job
+        wait_jobs(manager,[first_job])
+        result=client.get(f'/v1/dev/sessions/{sid}/assessment-result',headers=headers)
+        assert result.status_code==200
+        current=chat_session(manager.records[sid].engine)
+        assert [row['id'] for row in current.respondent_messages()]==respondent_ids
+        assert current.messages[[row['id'] for row in current.messages].index(answer['id'])]['text']==answer['text']
+        assert result.json['result']['assessment_evidence_review']['status']=='completed'
+    finally:
+        manager.close()
+
+
 @pytest.mark.presidio_live
 def test_real_privacy_can_capture_permitted_prompt_without_reasoning(debug):
     s=session()

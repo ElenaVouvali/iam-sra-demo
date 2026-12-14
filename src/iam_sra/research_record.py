@@ -37,6 +37,7 @@ class IndicatorRecord(Strict):
     policy_version: str
     evidence_revision: int
     aggregation_eligible: bool
+    bank_sha256: str | None = None
     reason: str | None = None
     statement_source: dict | None = None
     comparison: dict | None = None
@@ -139,8 +140,9 @@ def participant_view(chat):
         value['scale'] = public_scale(value['scale'])
     for name in ('suggestion', 'initial_suggestion'):
         item = value[name]
-        value[name] = {key: item[key] for key in ('status', 'level', 'explanation', 'boundary') if key in item} if item else None
-    value['summary'] = [{'quote': row['quote']} for row in value['summary'] if 'quote' in row]
+        value[name] = {key: item[key] for key in ('status', 'level', 'explanation', 'boundary','gaps') if key in item} if item else None
+    value['summary'] = [{key:row[key] for key in ('quote','question') if key in row}
+                        for row in value['summary'] if 'quote' in row]
     value['answer_processing'].pop('evidence_id', None)
     for key in ('depth_selection', 'depth_history'):
         value.pop(key, None)

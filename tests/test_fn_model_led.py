@@ -183,7 +183,7 @@ def test_stage_ledger_and_export_separate_considered_from_goal_completion(monkey
     assert progression['stages'][0]['methodological_status']=='considered'
 
 
-def test_g7_g10_consistency_marker_rejects_contradictory_scoring_output():
+def test_retired_consistency_annotation_does_not_replace_transcript_semantics():
     s=ChatSession(bank(),synthetic=True);s.profile='organisational'
     anchors=rubric(s.bank,'organisational','short')['anchors']
     payload={'anchors':anchors,'originals':[{'id':'m7','text':'A supervised pilot was completed; roles and procedures were tested.'}]}
@@ -193,15 +193,18 @@ def test_g7_g10_consistency_marker_rejects_contradictory_scoring_output():
         'boundary':'No planning or preparation has been demonstrated.',
         'material_conflict':False,'evidence_incomplete':False,
         'consistency_check':'contradiction','consistency_evidence_ids':['m7']}
-    with pytest.raises(AssessmentError,match='conflicts with active respondent evidence'):
-        validate_profile_match(value,payload)
+    # A legacy annotation no longer decides the assessment. The LLM receives
+    # the complete dialogue and makes the semantic comparison; Python validates
+    # only registered anchor/evidence references and adjacent-level direction.
+    assert validate_profile_match(value,payload)['selected_anchor_id']==anchors[2]['id']
 
 
-def test_model_led_score_schema_requires_a_consistency_check_and_valid_ids():
+def test_model_led_score_schema_is_compact_and_constrains_registered_ids():
     schema=profile_match_schema({'anchors':[{'id':'org-1'}],
         'originals':[{'id':'m7','text':'Reported pilot.'}]})
-    assert {'consistency_check','consistency_evidence_ids'} <= set(schema['required'])
-    assert schema['properties']['consistency_evidence_ids']['items']['enum']==['evidence-1']
+    assert not {'consistency_check','consistency_evidence_ids','alternative_anchor_id'} & set(schema['properties'])
+    assert schema['properties']['citations']['items']['$ref'].endswith('/ProfileCitation')
+    assert schema['$defs']['ProfileCitation']['properties']['evidence_id']['enum']==['evidence-1']
 
 
 def test_explicit_drone_explanation_is_supplied_once_without_becoming_prior_knowledge(monkeypatch):
@@ -533,45 +536,43 @@ def test_explicit_uncertainty_closes_current_goal_instead_of_repeating_followup(
     assert s.objective!='priority_understanding'
 
 
-def test_boundary_with_conflicting_explicit_registered_level_is_rejected():
+def test_boundary_direction_resolves_adjacent_registered_anchor_without_wording_template():
     anchors=rubric(bank(),'citizen','short')['anchors']
     selected=next(a for a in anchors if a['level']==5)
-    adjacent=next(a for a in anchors if a['level']==6)
+    adjacent=next(a for a in anchors if a['level']==4)
     wrong=next(a for a in anchors if a['level']==7)
     payload={'anchors':anchors,'originals':[{'id':'m1','text':'I proposed safeguards.'}]}
     value={'selected_anchor_id':selected['id'],'boundary_direction':'lower',
         'citations':[{'evidence_id':'m1'}],'explanation':'The respondent proposed safeguards.',
         'boundary':f"Compared with {adjacent['label']} ({wrong['id']}), the respondent has not shown this.",
         'material_conflict':False,'evidence_incomplete':False}
-    with pytest.raises(AssessmentError,match='different level'):
-        validate_profile_match(value,payload)
+    validated=validate_profile_match(value,payload)
+    assert validated['alternative_anchor_id']==adjacent['id']
 
     selected5=next(a for a in anchors if a['level']==5)
     adjacent4=next(a for a in anchors if a['level']==4)
     value['selected_anchor_id']=selected5['id']
     value['boundary_direction']='lower'
     value['boundary']='The lower boundary is unclear; the respondent has not shown trade-off evaluation required for higher levels.'
-    with pytest.raises(AssessmentError,match='opposite direction'):
-        validate_profile_match(value,payload)
+    assert validate_profile_match(value,payload)['alternative_anchor_id']==adjacent4['id']
 
     value['boundary']='The respondent has not shown the Influence capability.'
-    with pytest.raises(AssessmentError,match='non-adjacent'):
-        validate_profile_match(value,payload)
+    # Free prose is not re-parsed as a second scoring schema. Python adds the
+    # official adjacent-level heading from the registered scale.
+    assert validate_profile_match(value,payload)['alternative_anchor_id']==adjacent4['id']
 
     value['boundary']='The next level (Influence, level 7) requires evidence that a preference changed a decision.'
-    with pytest.raises(AssessmentError,match='different level'):
-        validate_profile_match(value,payload)
+    assert validate_profile_match(value,payload)['alternative_anchor_id']==adjacent4['id']
 
     value['boundary']='Critical engagement'
-    with pytest.raises(AssessmentError,match='substantive adjacent-level'):
-        validate_profile_match(value,payload)
+    assert validate_profile_match(value,payload)['alternative_anchor_id']==adjacent4['id']
 
     value['boundary_direction']='higher'
     value['boundary']='Co-design (level 5) is supported. The next level, level 6, needs demonstrated evaluation of options and feedback.'
-    assert validate_profile_match(value,payload)['selected_anchor_id']==selected5['id']
+    assert validate_profile_match(value,payload)['alternative_anchor_id']==next(a['id'] for a in anchors if a['level']==6)
 
 
-def test_crl_active_participation_cannot_be_inferred_from_prospective_evidence_needs():
+def test_crl_scoring_context_contains_participation_boundary_and_full_dialogue():
     anchors=rubric(bank(),'citizen','short')['anchors']
     selected=next(a for a in anchors if a['level']==7)
     adjacent=next(a for a in anchors if a['level']==6)
@@ -583,22 +584,18 @@ def test_crl_active_participation_cannot_be_inferred_from_prospective_evidence_n
         'explanation':'The respondent wants independent evidence to compare options and has shown that it informed a real change.',
         'boundary':'Informed evaluation compares options; actual contribution to a decision is not shown.',
         'material_conflict':False,'evidence_incomplete':False}
-    with pytest.raises(AssessmentError,match='actual participation'):
-        validate_profile_match(value,payload)
-
-    payload['originals'].append({'id':'m42','objective':'demonstration_view',
-        'evidence_mode':'open_or_other','text':'A real demonstration changed how I weigh the trade-offs.'})
-    value['citations'].append({'evidence_id':'m42'})
-    with pytest.raises(AssessmentError,match='actual participation'):
-        validate_profile_match(value,payload)
-    payload['originals'][-1]={'id':'m42','objective':'feedback_outcome',
-        'evidence_mode':'reported_experience_or_prior_knowledge',
-        'text':'I sent the city an evidence-based concern, and the published route was changed after the review.'}
-    value['explanation']='The respondent reports that an evidence-based concern contributed to a real route change.'
-    assert validate_profile_match(value,payload)['selected_anchor_id']==selected['id']
+    payload['dialogue']=[
+        {'id':'turn-1','role':'assistant','text':'Did this evidence affect any actual decision?','active':True},
+        {'id':'turn-2','role':'respondent','text':payload['originals'][0]['text'],'active':True,
+         'in_reply_to':'turn-1'}]
+    from iam_sra.chat_score import compact_score_request
+    wire=compact_score_request(payload)
+    assert wire['dialogue'][0]['role']=='assistant'
+    assert wire['dialogue'][1]['in_reply_to']=='turn-1'
+    assert 'objective' not in wire['originals'][0]
 
 
-def test_lower_crl_judgment_must_reconcile_explicit_conditions_evidence():
+def test_lower_crl_assessment_payload_preserves_other_concerns_as_context():
     anchors=rubric(bank(),'citizen','short')['anchors']
     engagement=next(a for a in anchors if a['label']=='Critical engagement')
     co_design=next(a for a in anchors if a['label']=='Co-design')
@@ -612,14 +609,15 @@ def test_lower_crl_judgment_must_reconcile_explicit_conditions_evidence():
         'explanation':'The respondent has concerns but proposes no conditions for the service.',
         'boundary':'Co-design requires proposed conditions, which are not demonstrated in these answers.',
         'material_conflict':False,'evidence_incomplete':False}
-    with pytest.raises(AssessmentError,match='reconcile an active respondent proposal'):
-        validate_profile_match(value,payload)
-
-    value['selected_anchor_id']=co_design['id']
-    value['citations']=[{'evidence_id':'m2'}]
-    value['explanation']='The respondent proposes medical need, road comparison and published impact evidence as conditions.'
-    value['boundary']='The next level needs evaluation using experience and evidence, which is not demonstrated by this proposal alone.'
-    assert validate_profile_match(value,payload)['selected_anchor_id']==co_design['id']
+    from iam_sra.chat_score import compact_score_request
+    payload['dialogue']=[{'id':'turn-1','role':'assistant','text':'What conditions matter to you?','active':True},
+        {'id':'turn-2','role':'respondent','text':payload['originals'][1]['text'],'active':True,'in_reply_to':'turn-1'},
+        {'id':'turn-3','role':'assistant','text':'Anything else?','active':True},
+        {'id':'turn-4','role':'respondent','text':payload['originals'][0]['text'],'active':True,'in_reply_to':'turn-3'}]
+    wire=compact_score_request(payload)
+    assert [row['role'] for row in wire['dialogue']]==['assistant','respondent','assistant','respondent']
+    assert wire['dialogue'][1]['text']==payload['originals'][1]['text']
+    assert wire['dialogue'][3]['in_reply_to']=='turn-3'
 
 
 @pytest.mark.parametrize(('profile','depth','later_goal'),[
@@ -669,7 +667,7 @@ def test_mixed_local_process_request_keeps_answer_and_exposes_no_local_fact(monk
     assert 'Madrid' not in s.exposures[-1]['text']
 
 
-def test_registered_empowerment_anchor_needs_evidence_of_known_usable_route():
+def test_registered_empowerment_anchor_selection_uses_contextual_testimony_not_objective_ids():
     from iam_sra.chat_score import validate_profile_match
     from iam_sra.chat_policy import rubric
     bank_data=bank();anchors=rubric(bank_data,'citizen','short')['anchors']
@@ -683,8 +681,16 @@ def test_registered_empowerment_anchor_needs_evidence_of_known_usable_route():
         'boundary':'The respondent has not demonstrated sustained participation through established monitoring or feedback activities.',
         'material_conflict':False,'evidence_incomplete':False,'consistency_check':'consistent',
         'consistency_evidence_ids':[]}
-    with pytest.raises(AssessmentError,match='established route is known or usable'):
-        validate_profile_match(value,payload)
+    # An unsubstantiated semantic claim is not verified by Python keyword rules;
+    # the transcript and all nine registered anchors go to the scorer.
+    from iam_sra.chat_score import compact_score_request
+    payload['dialogue']=[{'id':'m0','role':'assistant','text':'How would someone raise a concern?','active':True},
+        {'id':'m1','role':'respondent','text':payload['originals'][0]['text'],'active':True,'in_reply_to':'m0'},
+        {'id':'m2','role':'respondent','text':payload['originals'][1]['text'],'active':True}]
+    wire=compact_score_request({**payload,'profile':'citizen','scope':{},'guidance':'','supplied_information':[]})
+    assert len(wire['anchors'])==9
+    assert [row['text'] for row in wire['dialogue'] if row['role']=='respondent']==[x['text'] for x in payload['originals']]
+    assert not any('objective' in row for row in wire['originals'])
     payload['originals']=[{'id':'m1','text':'I know how to use the city complaint form and received a response last year.'}]
     value['citations']=[{'evidence_id':'m1'}]
     assert validate_profile_match(value,payload)['selected_anchor_id']==empowerment['id']

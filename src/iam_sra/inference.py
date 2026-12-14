@@ -149,7 +149,9 @@ def screen_generation_request(system, prompt, schema, tools, history):
     never respondent evidence or persistent diagnostics. All message content,
     tool arguments and returned source text still pass mandatory screening.
     """
-    require_safe_data({'system': system, 'user': prompt, 'schema': schema,
+    # System instructions are trusted application code. Screen participant and
+    # retrieved content in the request body/history, not static prompt text.
+    require_safe_data({'user': prompt, 'schema': schema,
         'tool_definitions': [{'name': tool['name'], 'description': tool['description'],
                               'schema': tool['parameters']} for tool in tools]})
     for item in history:

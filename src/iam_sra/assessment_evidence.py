@@ -2,6 +2,7 @@
 from typing import Literal
 
 from pydantic import Field
+from pydantic import ValidationError
 
 from .assessment import AssessmentError
 from .execution_trace import emit
@@ -11,19 +12,20 @@ from .schemas import Strict
 class MessageReview(Strict):
     evidence_id: str
     disposition: Literal['testimony', 'mixed', 'interaction_only']
-    modes: list[Literal['reported', 'hypothetical_or_normative', 'uncertain',
-                        'declined', 'corrected_or_superseded']] = Field(max_length=5)
+    modes: list[str] = Field(default_factory=list, max_length=5)
 
 
 class ScopeReference(Strict):
     field: Literal['organisation_or_unit', 'responsibilities', 'technical_role',
                    'technical_object', 'object_version', 'intended_environment']
-    evidence_id: str
+    evidence_ids: list[str] = Field(min_length=1, max_length=6)
 
 
 class TranscriptReview(Strict):
     messages: list[MessageReview] = Field(max_length=120)
-    scope: list[ScopeReference] = Field(max_length=8)
+    # Scope is useful metadata, but must not invalidate otherwise usable
+    # testimony. Each scope row is validated independently below.
+    scope: list[dict] = Field(default_factory=list, max_length=8)
 
 
 def review_transcript(client, chat):
@@ -50,7 +52,13 @@ def review_transcript(client, chat):
         'id': row['id'],
         'role': 'respondent' if row['role'] == 'respondent' else 'interviewer',
         'text': row['text'],
+        'act': row.get('act'),
+        'active': row.get('active', True),
+        'in_reply_to': row.get('in_reply_to'),
+        'supersedes': row.get('supersedes'),
+        'revision': row.get('revision'),
         'source_ids': list(row.get('source_ids', [])),
+        'information_exposure_ids': list(row.get('information_exposure_ids', [])),
         'evidence_status': row.get('evidence_status'),
     } for row in chat.messages if row.get('role') in {'respondent', 'assistant'}]
     payload = {'profile': chat.profile, 'depth': chat.depth, 'scope_context': chat.context,
@@ -62,20 +70,29 @@ def review_transcript(client, chat):
     started = time.monotonic()
     try:
         result = client.review_transcript(payload)
-        result = TranscriptReview.model_validate(result).model_dump()
+        if not isinstance(result,dict):
+            raise AssessmentError('Transcript review must be an object.',code='schema')
+        raw_scope=result.get('scope',[])
+        if not isinstance(raw_scope,list):raw_scope=[]
+        ignored_scope_rows=sum(not isinstance(item,dict) for item in raw_scope)
+        try:
+            result=TranscriptReview.model_validate({'messages':result.get('messages'),
+                'scope':[item for item in raw_scope if isinstance(item,dict)]}).model_dump()
+        except ValidationError:
+            raise AssessmentError('Transcript review did not match the evidence-reference contract.',
+                                  code='schema',field='messages') from None
         decisions = {row['evidence_id']: row for row in result['messages']}
         if (set(decisions) != candidate_ids or len(decisions) != len(result['messages'])):
             raise AssessmentError('Evidence review must account for each original respondent turn exactly once.',
                                   code='evidence', field='messages')
         original_by_id = {row['id']: row for row in candidates}
         accepted = {}
+        allowed_modes={'reported','hypothetical_or_normative','uncertain','declined','corrected_or_superseded'}
         for evidence_id, decision in decisions.items():
-            modes = decision['modes']
-            if decision['disposition'] == 'interaction_only':
-                if modes:
-                    raise AssessmentError('Interaction-only turns cannot carry evidence modes.', code='evidence')
-            elif not modes or 'corrected_or_superseded' in modes:
-                raise AssessmentError('Active testimony requires a valid evidence mode.', code='evidence')
+            # Mode annotations are optional cues, never a gate on accepted
+            # testimony. The scorer sees the full dialogue and decides meaning.
+            decision['modes']=([] if decision['disposition']=='interaction_only' else
+                               [mode for mode in decision.get('modes',[]) if mode in allowed_modes])
             accepted[evidence_id] = decision
         allowed_scope = {
             'citizen': set(),
@@ -83,13 +100,26 @@ def review_transcript(client, chat):
             'technical': {'technical_role', 'technical_object', 'object_version', 'intended_environment'},
         }.get(chat.profile, set())
         scope = {}
-        for item in result['scope']:
-            if item['field'] not in allowed_scope or item['field'] in scope:
-                raise AssessmentError('Transcript scope references must be profile-specific and unique.', code='evidence')
-            decision = accepted.get(item['evidence_id'])
-            if not decision or decision['disposition'] == 'interaction_only':
-                raise AssessmentError('Scope must resolve to respondent testimony.', code='evidence')
-            scope[item['field']] = item['evidence_id']
+        scope_ids = {}
+
+        for raw_item in result.get('scope', []):
+            try:
+                item = ScopeReference.model_validate(raw_item).model_dump()
+            except Exception:
+                ignored_scope_rows += 1
+                continue
+            field = item['field']
+            ids = list(dict.fromkeys(item['evidence_ids']))
+            if field not in allowed_scope or field in scope or any(
+                    evidence_id not in accepted or accepted[evidence_id]['disposition']=='interaction_only'
+                    for evidence_id in ids):
+                ignored_scope_rows += 1
+                continue
+            # Preserve exact screened respondent words, in chronological order;
+            # the reviewer supplies references, never generated scope prose.
+            ordered_ids = [row['id'] for row in candidates if row['id'] in ids]
+            scope[field] = '\n'.join(original_by_id[evidence_id]['text'] for evidence_id in ordered_ids)
+            scope_ids[field] = ordered_ids
         for row in candidates:
             decision = accepted[row['id']]
             row['assessment_evidence_modes'] = list(decision['modes'])
@@ -97,14 +127,15 @@ def review_transcript(client, chat):
             row['evidence_status'] = ('interaction_only' if decision['disposition'] == 'interaction_only'
                                       else 'respondent_provided')
         for field, evidence_id in scope.items():
-            chat.context[field] = original_by_id[evidence_id]['text']
-            chat.context.setdefault('scope_evidence_ids', {})[field] = evidence_id
+            chat.context[field] = evidence_id
+            chat.context.setdefault('scope_evidence_ids', {})[field] = scope_ids[field]
         if scope:
             chat.context['scope_status'] = 'respondent_described'
         chat.assessment_evidence_review = {
             'status': 'completed', 'profile': chat.profile,
             'messages': [{'evidence_id': key, **value} for key, value in accepted.items()],
-            'scope': [{'field': field, 'evidence_id': key} for field, key in scope.items()],
+            'scope': [{'field': field, 'evidence_ids': scope_ids[field]} for field in scope],
+            'ignored_scope_annotations': ignored_scope_rows,
             'source': 'screened_original_transcript', 'revision': chat.revision,
         }
         emit('assessment.evidence_review', 'passed', 'original_message_references_validated',
@@ -113,8 +144,11 @@ def review_transcript(client, chat):
              component='assessment_evidence.review_transcript')
         return chat.active_evidence()
     except Exception as exc:
+        from .exception_diagnostics import diagnostic
         emit('assessment.evidence_review', 'failed', getattr(exc, 'code', 'review_failed'),
-             data={'exception_class': type(exc).__name__, 'candidate_count': len(candidate_ids)},
+             data={'diagnostic':diagnostic(exc,stage='assessment.evidence_review',
+                  operation='assessment_evidence.review_transcript',provider=getattr(client,'provider',None)),
+                  'candidate_count': len(candidate_ids)},
              component='assessment_evidence.review_transcript')
         raise
     finally:

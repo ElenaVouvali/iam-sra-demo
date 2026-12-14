@@ -45,9 +45,9 @@ export const flows = {
     await sendAndWait('What is a drone?', 'without a pilot sitting inside it')
     await sendAndWait('Noise worries me, and who would handle complaints?', 'do not have verified information')
     await sendAndWait('stop', 'Here is a copy of the points you shared')
-    await sendAndWait('no changes', 'There is not enough verified support')
-    expect(await page.$eval('.messages', el => el.textContent.includes('No numeric estimate could be recovered')),
-      'The synthetic abstention should be explained honestly')
+    await sendAndWait('no changes', 'assessment could not be completed')
+    expect(await page.$eval('.messages', el => el.textContent.includes('This is not a finding about readiness')),
+      'An unavailable mock assessment must not be presented as a readiness finding')
     await sendAndWait('no changes', 'recorded')
     await page.waitForSelector('#reviewer-feedback')
     const downloaded = page.waitForResponse(response => response.url().includes('/export?format=json'), { timeout: 10000 })

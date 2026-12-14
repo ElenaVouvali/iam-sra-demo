@@ -551,6 +551,81 @@ class AssessmentService:
         return self._receipt(record, key, fingerprint,
                              (202, {'job_id': job.id, 'session': self._view(record)}))
 
+    def developer_retry_assessment(self,sid,expected_version,request_id):
+        """Queue an assessment-only retry for an owned synthetic dev session."""
+        key=str(request_id)
+        action='chat_assessment_retry';data={}
+        fingerprint=self._fingerprint(action,data)
+        with self.lock:
+            self._prune()
+            record=self.records.get(sid)
+            chat=chat_session(record.engine) if record else None
+            if (chat is None or not chat.synthetic or not chat.architecture_v2
+                    or chat.withdrawn or os.getenv('IAM_CHAT_ENV')!='development'
+                    or os.getenv('IAM_CHAT_DEV_TRACE_ENABLED')!='1'):
+                raise APIError('not_found',404)
+            if key in record.receipts:
+                previous,response=record.receipts[key]
+                if previous!=fingerprint:raise APIError('duplicate_conflict',409)
+                previous_job=response[1].get('job_id')
+                if response[1].get('restored_receipt') or (previous_job and previous_job not in self.jobs):
+                    return 200,{'session':self._view(record),'duplicate':True,'result_expired':True}
+                return deepcopy(response)
+            if expected_version!=record.version:raise APIError('stale_action',409)
+            if record.busy:raise APIError('session_busy',409)
+            if chat.stage not in {'summary','review','review_addition'}:raise APIError('invalid_action',409)
+            retryable=(bool(chat.suggestion and chat.suggestion.get('status')=='unavailable')
+                or (chat.assessment_evidence_review or {}).get('status')=='unavailable'
+                or any(row.get('status')=='unavailable' for row in chat.indicator_results))
+            if not retryable:raise APIError('invalid_action',409)
+            return self._enqueue(record,action,data,key,fingerprint)
+
+    def _developer_synthetic_chat(self,sid):
+        if os.getenv('IAM_CHAT_ENV')!='development' or os.getenv('IAM_CHAT_DEV_TRACE_ENABLED')!='1':
+            raise APIError('not_found',404)
+        record=self.records.get(sid)
+        chat=chat_session(record.engine) if record else None
+        if chat is None or not chat.synthetic or not chat.architecture_v2 or chat.withdrawn:
+            raise APIError('not_found',404)
+        return record,chat
+
+    def developer_assessment_permissions(self,sid):
+        with self.lock:
+            self._prune()
+            _,chat=self._developer_synthetic_chat(sid)
+            from ..assessment_permissions import stage_permissions
+            return stage_permissions(chat,self.adapter.provider)
+
+    def developer_assessment_result(self,sid):
+        with self.lock:
+            self._prune()
+            record,chat=self._developer_synthetic_chat(sid)
+            if record.busy:raise APIError('session_busy',409)
+            suggestion=chat.suggestion or {}
+            profile_result={key:deepcopy(suggestion[key]) for key in
+                ('status','scoring_outcome','level','anchor_id','explanation',
+                 'boundary','gaps','considered_evidence_ids','alternative_anchor_id') if key in suggestion}
+            anchor=suggestion.get('anchor') if isinstance(suggestion.get('anchor'),dict) else {}
+            if anchor.get('label'):profile_result['anchor_label']=anchor['label']
+            return {'session_id':sid,'version':record.version,'stage':chat.stage,
+                'profile':chat.profile,'assessment_evidence_review':deepcopy(chat.assessment_evidence_review),
+                'profile_result':profile_result,
+                'indicator_statuses':[{'indicator_id':row.get('indicator_id'),'status':row.get('status'),
+                    'level':row.get('level'),'reason':row.get('reason')}
+                    for row in chat.indicator_results],
+                'metrics':[deepcopy(row) for row in chat.metrics if row.get('stage') in
+                    {'assessment_evidence_review','generic_profile_match','fn_indicator_batch'}],
+                'assessment_revision':chat.revision}
+
+    def developer_job(self,jid):
+        with self.lock:
+            self._prune()
+            job=self.jobs.get(jid)
+            if not job:raise APIError('not_found',404)
+            self._developer_synthetic_chat(job.session_id)
+            return JobView(id=jid,session_id=job.session_id,status=job.status,
+                           version=job.version,error=job.error).model_dump()
+
     def _work(self):
         while not self.stopped.is_set():
             try:

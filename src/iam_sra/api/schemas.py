@@ -33,6 +33,13 @@ class ChatQuestionFeedback(Strict):
     text: str = Field(min_length=1, max_length=1200)
 
 
+class DeveloperAssessmentRetry(Strict):
+    expected_version: int = Field(ge=0)
+    # This request ID crosses an ordinary JSON boundary, where UUID values are
+    # strings. Keep the public contract string-typed and validate its shape.
+    request_id: str = Field(pattern=r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
+
+
 class Context(Strict):
     perspective: str = Field(max_length=60)
     role: str = Field(max_length=80)

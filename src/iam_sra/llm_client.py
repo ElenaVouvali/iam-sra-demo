@@ -130,7 +130,11 @@ class LLMTransport:
 
     def _request(self,client,stage,system,user,schema,validator,retry_hint=None):
         from .privacy import require_safe_data, safe_message, PrivacyError
-        require_safe_data({'system':system,'user':user,'schema':schema})
+        # System instructions are trusted code-authored material. Screening
+        # them as respondent input causes false positives and does not protect
+        # participant data. User payloads and structured model output remain
+        # screened at their respective boundaries.
+        require_safe_data({'user':user,'schema':schema})
         self._accepted_wire = None
         enabled=thinking_enabled()
         context_limit=context_tokens()
