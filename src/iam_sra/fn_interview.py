@@ -12,6 +12,36 @@ from .settings import ROOT
 
 VERSION = 'fn-adaptive-interview-1.1.0'
 
+# Compact interviewer guidance distilled from the registered FN examples and
+# the corresponding semantic stages in configs/fn_interview.json.  The full
+# question trees remain available for provenance and evaluation; they are not
+# a live turn scheduler.
+_PROFILE_PRINCIPLES = {
+    'citizen': (
+        'Start with recognition, awareness and the respondent’s own knowledge. '
+        'Invite spontaneous views before suggesting possible topics. Explore only '
+        'issues the respondent raises or finds relevant. Distinguish understanding, '
+        'suggested safeguards, use of evidence to compare alternatives, opportunity '
+        'to participate, actual participation and demonstrated influence. Lack of '
+        'opportunity is not lack of capability. Keep opinion about the service '
+        'separate from readiness. Information supplied by the interviewer is not '
+        'prior knowledge.'),
+    'organisational': (
+        'Establish the organisation’s own remit. Move naturally from awareness and '
+        'requirements to planning, preparation, validation, integration, operation '
+        'and sustained practice only where relevant. Distinguish preliminary ideas '
+        'from adopted plans, assigned responsibility, resources, tested arrangements '
+        'and routine work. Do not attribute responsibilities outside the respondent’s '
+        'unit.'),
+    'technical': (
+        'Establish the exact technology, configuration and environment being '
+        'discussed. Distinguish concepts, experimental proof, controlled validation, '
+        'relevant-environment validation and demonstration, operational prototype, '
+        'qualification and proven operation. Do not transfer a component result to '
+        'an integrated system or a different configuration. Ask about only technical '
+        'issues relevant to the respondent’s work.'),
+}
+
 
 @lru_cache(maxsize=1)
 def specification():
@@ -27,6 +57,20 @@ def specification():
 
 def flow_key(profile, depth):
     return 'citizen_' + depth if profile == 'citizen' else profile
+
+
+def methodological_guide(profile, depth='short'):
+    """Return the compact internal roadmap, without canonical question text."""
+    if profile not in _PROFILE_PRINCIPLES:
+        return None
+    stages = specification()['flows'].get(flow_key(profile, depth), [])
+    return {
+        'source_version': VERSION,
+        'profile': profile,
+        'depth': depth,
+        'principles': _PROFILE_PRINCIPLES[profile],
+        'roadmap': [{'id': stage['id'], 'purpose': stage['purpose']} for stage in stages],
+    }
 
 
 def literal_answer(text):

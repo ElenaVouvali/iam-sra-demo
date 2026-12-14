@@ -174,6 +174,8 @@ class ChatSession:
         self.depth_selection = None
         self.depth_history = []
         self.architecture_v2 = False
+        self.conversation_focus = None
+        self.assessment_evidence_review = None
         self.synthetic = synthetic
         self.assisted = assisted
         self.corpus = deepcopy(corpus)
@@ -277,15 +279,16 @@ class ChatSession:
                 'objective_id':objective,'text':text,'model_generated':False}
         if self.profile and act in {'scale_disclosure','methodology','self_assessment_scale'}:
             self.messages[-1]['scale']=deepcopy(self._rubric())
+        return self.messages[-1]
 
-    def _user(self, text, evidence=True, act='answer'):
+    def _user(self, text, evidence=True, act='answer', evidence_status=None):
         require_safe_data({'text': text},screening_receipts=self._screening_receipts)
         from .privacy import screened_text_receipt
         self._screening_receipts.add(screened_text_receipt(text))
         row = {'id': f'm{len(self.messages)+1}', 'role': 'respondent', 'text': text,
                'objective_id': self.objective, 'act': act, 'active': True,
                'profile': self.profile, 'scope_revision': 1, 'revision': self.revision,
-               'evidence_status': 'respondent_provided' if evidence else 'interaction_only',
+               'evidence_status': evidence_status or ('respondent_provided' if evidence else 'interaction_only'),
                'interpretation_status': 'interpretation_unreviewed',
                'provenance': 'facilitator_entered_respondent_words' if self.assisted else 'respondent_entered',
                'information_exposure_ids': [e['id'] for e in self.exposures]}
@@ -302,7 +305,16 @@ class ChatSession:
 
     def active_evidence(self):
         return [m for m in self.messages if m['role'] == 'respondent' and m['active']
-                and m['evidence_status'] == 'respondent_provided']
+                and m['evidence_status'] == 'respondent_provided'
+                and (not self.architecture_v2 or
+                     (m.get('interpretation_status') == 'assessment_reviewed'
+                      and m.get('act') in {'answer','correction'}))]
+
+    def respondent_messages(self):
+        """Original screened respondent turns; candidates are not evidence."""
+        return [m for m in self.messages if m.get('role') == 'respondent' and m.get('active')
+                and m.get('evidence_status') in {'candidate_unreviewed', 'respondent_provided'}
+                and m.get('act') in {'answer', 'retry_request', 'correction'}]
 
     def _invalidate(self, reason):
         if self.suggestion or self.indicator_results:
@@ -343,6 +355,19 @@ class ChatSession:
                 'meaning':'Exploration and acknowledged uncertainty control completion; turn count is only an operational safeguard.'}
 
     def _request(self, answer, comparison=False):
+        if self.architecture_v2:
+            conversation = [{'role': 'assistant' if row['role'] == 'assistant' else 'user',
+                             'content': row['text']} for row in self.messages
+                            if row.get('role') in {'assistant', 'respondent'}
+                            and row.get('act') not in {'retry_request', 'failure', 'resume', 'pause'}]
+            return {
+                'profile': self.profile,
+                'depth': self.depth,
+                'scope': deepcopy(self.context),
+                'focus': self.conversation_focus,
+                'administrative_help': self.profile is None,
+                'conversation': conversation,
+            }
         # Preserve every original outside the prompt. Include bounded ORIGINALS;
         # omitted IDs are explicit and never claimed as considered at judgment.
         originals = self.active_evidence()
@@ -1117,7 +1142,8 @@ class ChatSession:
 
     def _onboarding_answer(self, text, skipped=False):
         if self.objective != 'perspective': return False
-        row=self._user(text,not skipped,'profile_selection')
+        row=self._user(text,not skipped,'profile_selection',
+                       evidence_status='interaction_only' if self.architecture_v2 else None)
         profile=explicit_profile(text)
         if profile is None:
             self._assistant('Please choose the perspective you want to use today: A. Citizen, B. Organisation or institution, or C. Technology expert or researcher. A profession alone does not select a perspective.','perspective')
@@ -1381,6 +1407,9 @@ class ChatSession:
             self.context['city']=None if unknown else text.strip()
             self.context['city_status']='withheld_or_uncertain' if unknown else 'respondent_provided_unverified'
             row['context_fields']=['city']
+            if self.architecture_v2:
+                row['evidence_status']='interaction_only'
+                row['interpretation_status']='administrative_context'
             self.fn.record(goal,row['id'],'unknown' if unknown else 'explored')
             self._last_decision['validated_context_facts']=[{'field':'city','evidence_id':row['id'],'status':self.context['city_status']}]
             self._last_decision['city_validation']={'accepted':True,'reason':'withheld_or_uncertain' if unknown else 'local_place_entity_recognised',
@@ -1689,23 +1718,32 @@ class ChatSession:
             'scope': r'\b(?:object|system|subsystem|component|responsibilit|unit|organisation|organization)\b'
         }
         matched = [objective for objective, pattern in cues.items() if re.search(pattern, text, re.I)]
-        rows = [m for m in self.active_evidence() if m['objective_id'] in matched
+        if self.architecture_v2:
+            rows = self.respondent_messages()
+            if matched and rows:
+                return rows[-1]
+        rows = [m for m in self.active_evidence() if m.get('objective_id') in matched
                 or any(name in {'city' if objective == 'area' else objective for objective in matched}
                        for name in m.get('context_fields', []))]
         return rows[-1] if len(matched) == 1 and rows else None
 
     def _apply_correction(self, target, text):
         row = self._user(text, True, 'correction')
-        row['objective_id'] = target['objective_id']
+        if self.architecture_v2:
+            row['evidence_status'] = 'candidate_unreviewed'
+            row['interpretation_status'] = 'awaiting_assessment_review'
+            row.pop('objective_id', None)
+        else:
+            row['objective_id'] = target.get('objective_id')
         for key, value in list(self.context.items()):
             if key not in {'city','organisation_or_unit','responsibilities','technical_object','object_version','intended_environment','technical_role','expertise'}: continue
             if isinstance(value, str) and value and value in target['text']:
                 self.context[key] = None if key == 'city' else ''
-        if target['objective_id']=='area' or 'city' in target.get('context_fields',[]):
+        if target.get('objective_id')=='area' or 'city' in target.get('context_fields',[]):
             self.context['city'] = None if withheld_area(text) else text
             self.context['city_status'] = 'withheld_or_uncertain' if withheld_area(text) else 'respondent_provided_unverified'
-        if target['objective_id'] in {'organisation_context','technical_role'}:
-            field = 'organisation_or_unit' if target['objective_id']=='organisation_context' else 'technical_role'
+        if target.get('objective_id') in {'organisation_context','technical_role'}:
+            field = 'organisation_or_unit' if target.get('objective_id')=='organisation_context' else 'technical_role'
             self.context[field] = '' if withheld_area(text) else text
             row['context_fields'] = [field]
         target['active'] = False
@@ -1722,7 +1760,15 @@ class ChatSession:
                 concern['evidence_ids']=[i for i in concern['evidence_ids'] if i!=target['id']]
                 concern['selected_priority']=False;concern['priority']=False;concern['explored']=False
         self.priorities=[p for p in self.priorities if p['evidence_id']!=target['id']]
-        if target['objective_id'] in {'perspective','scope','technical_object'}:
+        if self.architecture_v2:
+            for field, evidence_id in list(self.context.get('scope_evidence_ids', {}).items()):
+                if evidence_id == target['id']:
+                    self.context.get('scope_evidence_ids', {}).pop(field, None)
+                    self.context[field] = ''
+            self.assessment_evidence_review = None
+            self._assistant('Your correction is recorded. I will use the corrected words from here.', act='correction')
+            return
+        if target.get('objective_id') in {'perspective','scope','technical_object'}:
             row['evidence_status'] = 'scope_change_unresolved'
             self.stage = 'scope_change'
             self._assistant('This changes the assessed perspective or object. Download this record, then use New conversation so incompatible scopes remain separate.', act='scope_clarification')
@@ -1737,7 +1783,7 @@ class ChatSession:
             self._assistant('Your correction is recorded. The initial result is preserved for review and is no longer a current judgment of the corrected evidence. No reassessment is automatic. Write “no changes” to finish.',act='review_recorded')
         else:
             self._assistant('Your correction is recorded. I will revisit any evidence goals that depended on the replaced answer.',act='correction')
-            if target['objective_id']=='area': self.fn.record('area',row['id'],'unknown' if self.context['city'] is None else 'explored')
+            if target.get('objective_id')=='area': self.fn.record('area',row['id'],'unknown' if self.context['city'] is None else 'explored')
             self._route_fn()
 
     def _summary(self):
@@ -1747,9 +1793,9 @@ class ChatSession:
                      and not (m.get('context_fields') and 'city' in m.get('context_fields',[]))]
         groups = {}
         for message in originals:
-            if message['objective_id']=='perspective':
+            if message.get('objective_id')=='perspective':
                 key='perspective'
-            elif 'city' in message.get('context_fields',[]) or message['objective_id']=='area':
+            elif 'city' in message.get('context_fields',[]) or message.get('objective_id')=='area':
                 key='area'
             elif message.get('context_fields'):
                 key='scope'
@@ -1768,10 +1814,23 @@ class ChatSession:
         for message in ordered:
             if message and message['id'] not in selected and len(selected)<8 and size+len(message['text'])<=3200:
                 selected[message['id']]=message;size+=len(message['text'])
-        return [{'evidence_id':m['id'],'quote':m['text'],'objective_id':m['objective_id'],'topic':m.get('topic')}
+        return [{'evidence_id':m['id'],'quote':m['text'],'objective_id':m.get('objective_id'),'topic':m.get('topic')}
                 for m in originals if m['id'] in selected]
 
-    def finish(self, reason='respondent_finish'):
+    def finish(self, reason='respondent_finish', score_client=None):
+        if self.architecture_v2 and score_client is not None and self.assessment_evidence_review is None:
+            try:
+                from .assessment_evidence import review_transcript
+                review_transcript(score_client, self)
+            except Exception as exc:
+                self.assessment_evidence_review = {'status':'unavailable', 'profile':self.profile,
+                    'source':'screened_original_transcript', 'revision':self.revision,
+                    'failure_code':getattr(exc, 'code', 'assessment_evidence_review_unavailable')}
+                self.failures.append({'stage':'assessment_evidence_review',
+                    'category':'source_permission' if getattr(exc, 'code', None)=='source_permission'
+                               else 'evidence_review_unavailable',
+                    'code':getattr(exc, 'code', 'assessment_evidence_review_unavailable'),
+                    'candidate_count':len(self.respondent_messages())})
         self.pending_comparison = None
         self.stop_reason = reason
         self.stage = 'summary'
@@ -2001,12 +2060,51 @@ class ChatSession:
             'explanation': 'There is not enough usable scoped evidence for an overall level.',
             'gaps': [], 'considered_evidence_ids': [], 'evidence_sufficiency': 'insufficient',
             'scoring_outcome':'not_run', 'external_verification': 'not_performed'}
-        originals = [{'id': m['id'], 'text': m['text'], 'objective': m['objective_id'],
-                      'evidence_mode':score_evidence_mode(m['objective_id']),
-                      'information_exposure_ids': m['information_exposure_ids']} for m in self.active_evidence()]
+        review_complete = True
+        if self.architecture_v2:
+            try:
+                if ((self.assessment_evidence_review or {}).get('status') == 'completed' and not any(
+                        row.get('evidence_status') == 'candidate_unreviewed'
+                        for row in self.respondent_messages())):
+                    reviewed = self.active_evidence()
+                elif (self.assessment_evidence_review or {}).get('status') == 'unavailable':
+                    review_complete = False
+                    reviewed = []
+                else:
+                    from .assessment_evidence import review_transcript
+                    reviewed = review_transcript(score_client, self)
+            except Exception as exc:
+                review_complete = False
+                self.assessment_evidence_review = {'status':'unavailable',
+                    'profile':self.profile, 'source':'screened_original_transcript',
+                    'revision':self.revision,
+                    'failure_code':getattr(exc, 'code', 'assessment_evidence_review_unavailable')}
+                self.failures.append({'stage':'assessment_evidence_review',
+                    'category':'source_permission' if getattr(exc, 'code', None)=='source_permission'
+                               else 'evidence_review_unavailable',
+                    'code':getattr(exc, 'code', 'assessment_evidence_review_unavailable'),
+                    'candidate_count':len(self.respondent_messages())})
+        else:
+            reviewed = self.active_evidence()
+        mode_by_id = {row['evidence_id']:row.get('modes',[])
+                      for row in (self.assessment_evidence_review or {}).get('messages', [])}
+        def assessment_mode(message):
+            modes = mode_by_id.get(message['id'], [])
+            if 'hypothetical_or_normative' in modes: return 'hypothetical_or_normative'
+            if 'uncertain' in modes: return 'uncertain'
+            if 'declined' in modes: return 'declined'
+            return 'reported_experience_or_prior_knowledge'
+        originals = [{'id': m['id'], 'text': m['text'], 'objective': m.get('objective_id'),
+                      'evidence_mode': (assessment_mode(m) if self.architecture_v2
+                                        else score_evidence_mode(m.get('objective_id'))),
+                      'information_exposure_ids': m.get('information_exposure_ids', [])}
+                     for m in reviewed]
         scope_ready = self.profile=='citizen' or (self.profile=='organisational' and self.context['organisation_or_unit'] and self.context['responsibilities']) or (self.profile=='technical' and self.context['technical_object'])
         scope_ready=scope_ready and self.context['scope_status']!='outside_remit'
-        if not score_client:
+        if not review_complete:
+            self.suggestion['scoring_outcome']='evidence_review_unavailable'
+            self.suggestion['gaps']=['The screened transcript could not be reviewed under the configured evidence permissions.']
+        elif not score_client:
             self.suggestion['scoring_outcome']='not_run_no_scorer'
         elif not scope_ready:
             self.suggestion['scoring_outcome']='not_run_scope_insufficient'
@@ -2014,7 +2112,7 @@ class ChatSession:
             self.suggestion['scoring_outcome']='not_run_no_respondent_evidence'
         elif self.calls + 4 > self.limits['calls']:
             self.suggestion['scoring_outcome']='not_run_operational_limit'
-        if score_client and scale and scope_ready and originals and self.calls + 4 <= self.limits['calls']:
+        if review_complete and score_client and scale and scope_ready and originals and self.calls + 4 <= self.limits['calls']:
             from .model_spec import thinking_enabled
             if not getattr(score_client, 'provider', None) and not thinking_enabled() and sum(len(m['text']) for m in originals) > 5000:
                 self.suggestion['gaps'] = ['Complete original evidence exceeds this bounded judgment request. No evidence was silently omitted.']
@@ -2376,8 +2474,9 @@ class ChatSession:
             if preference:intent=preference[0]
         retry_row = None
         if intent == 'retry':
-            retry_row=next((m for m in self.active_evidence()
-                            if m['id']==self.failed_turn_id and m['objective_id']==self.objective),None)
+            retry_row=next((m for m in self.respondent_messages()
+                            if m['id']==self.failed_turn_id and
+                            (self.architecture_v2 or m.get('objective_id')==self.objective)),None)
             self._user(text,False,'retry_request')
             if retry_row is None:
                 self._assistant('There is no failed answer waiting to retry. You can continue or finish.',act='recovery')
@@ -2385,8 +2484,9 @@ class ChatSession:
             text=retry_row['text']
         elif self.failed_turn_id and intent is None:
             # Resending the same retained answer is also an idempotent retry.
-            retry_row=next((m for m in self.active_evidence() if m['id']==self.failed_turn_id
-                            and m['objective_id']==self.objective and m['text']==text),None)
+            retry_row=next((m for m in self.respondent_messages() if m['id']==self.failed_turn_id
+                            and (self.architecture_v2 or m.get('objective_id')==self.objective)
+                            and m['text']==text),None)
         if intent == 'withdraw':
             bank,depth,synthetic,assisted,corpus = self.bank,self.depth,self.synthetic,self.assisted,self.corpus
             self.__init__(bank,depth,synthetic,assisted,corpus)
@@ -2433,7 +2533,7 @@ class ChatSession:
                 self._assistant('We can stop here. Download a copy if you would like to keep it.', act='end')
             else:
                 self.partial=True
-                self.finish('respondent_finish_partial')
+                self.finish('respondent_finish_partial', score_client)
             return
         if self.pending_comparison:
             match = re.match(r'^\s*(?:(?:i prefer|option|wording)\s+)?(?:the\s+)?(1|2|first|second|neither|no preference|either)\b(?:\s+(?:one|wording|option))?[.!,:;\s]*(.*)$', text, re.I | re.S)
@@ -2512,7 +2612,7 @@ class ChatSession:
             return
         if intent == 'back':
             self._user(text, False, 'back')
-            earlier = self.active_evidence()
+            earlier = self.respondent_messages() if self.architecture_v2 else self.active_evidence()
             if earlier:
                 self.pending_correction = earlier[-1]['id']
                 self._assistant('What would you like to change about this earlier point: “' + earlier[-1]['text'] + '”?', act='correction')
@@ -2549,7 +2649,8 @@ class ChatSession:
             self._assistant('Which earlier point should I correct, and what should it say? You can also say “no changes” to continue.', act='correction')
             return
         if self.pending_correction and self.pending_correction!='clarify':
-            target=next((m for m in self.active_evidence() if m['id']==self.pending_correction),None)
+            target=next((m for m in (self.respondent_messages() if self.architecture_v2 else self.active_evidence())
+                         if m['id']==self.pending_correction),None)
             if target:self._apply_correction(target,text)
             else:self.pending_correction=None
             return
@@ -2598,11 +2699,11 @@ class ChatSession:
         if intent in {'skip','advance'}:
             self._fn_turn(text,client,indicator_client,score_client,skipped=True)
             return
-        if len(self.active_evidence()) >= self.limits['turns'] or sum(m['wall_seconds'] for m in self.metrics) >= self.limits['processing_seconds'] or self.calls+4>self.limits['calls']:
+        if len(self.respondent_messages() if self.architecture_v2 else self.active_evidence()) >= self.limits['turns'] or sum(m['wall_seconds'] for m in self.metrics) >= self.limits['processing_seconds'] or self.calls+4>self.limits['calls']:
             self._user(text,True)
             self.failures.append({'stage':'chat_turn','code':'budget','category':'operational_limit','revision':self.revision})
             self.partial=True
-            self.finish('operational_limit_partial')
+            self.finish('operational_limit_partial', score_client)
             return
         if intent == 'comparison':
             self._user(text,False,'comparison_request')
@@ -2681,7 +2782,10 @@ class ChatSession:
                 'fn_interview':progression,
                 'objective_coverage':objective_coverage,'routing_events':deepcopy(self.routing_events),
                 'training_eligible': False, 'context': deepcopy(self.context),
-                'evidence_revision': self.revision, 'annotations': deepcopy(self.annotations), 'priorities':deepcopy(self.priorities),
+                'evidence_revision': self.revision, 'annotations': deepcopy(self.annotations),
+                'conversation_focus':self.conversation_focus,
+                'assessment_evidence_review':deepcopy(self.assessment_evidence_review),
+                'priorities':deepcopy(self.priorities),
                 'priority_history':deepcopy(self.priority_history),
                 'objectives': self._all_objectives(), 'information_exposures': deepcopy(self.exposures),
                 'response_preferences': deepcopy(self.preferences), 'initial_results': deepcopy(self.initial_results),

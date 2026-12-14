@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from ..fn_interview import FNInterview
 from ..settings import ROOT
 
-SNAPSHOT = 1
+SNAPSHOT = 2
 SESSION_FIELDS = frozenset('''
     edit_epoch model_provenance inference_configuration depth depth_selection depth_history
     architecture_v2 synthetic assisted withdrawn profile context stage objective covered partial
@@ -21,7 +21,9 @@ SESSION_FIELDS = frozenset('''
     metrics failures routing_events concerns adaptive_wordings adaptive_probes information_needs_handled
     failed_turn_id suggestion initial_results participant_review reviewer_feedback question_feedback
     indicator_results concern_projection stop_reason execution_turns developer_notes pending_question advancement_messages advancement_mode
+    conversation_focus assessment_evidence_review
 '''.split())
+LEGACY_SESSION_FIELDS = SESSION_FIELDS - {'conversation_focus', 'assessment_evidence_review'}
 
 
 def owner_key(owner):
@@ -44,8 +46,15 @@ def encode(chat, *, generation, receipts, pending, preview, retry):
 
 def restore(chat, body):
     body=deepcopy(body)
-    for key in ('execution_turns','developer_notes','pending_question','advancement_messages','advancement_mode'):
-        body['state'].setdefault(key, [] if key in {'execution_turns','advancement_messages'} else {} if key=='developer_notes' else False if key=='advancement_mode' else None)
+    legacy_snapshot = body.get('schema_version') == 1 and set(body.get('state', {})) == LEGACY_SESSION_FIELDS
+    if legacy_snapshot:
+        body['state']['conversation_focus'] = None
+        body['state']['assessment_evidence_review'] = None
+        body['schema_version'] = SNAPSHOT
+    for key in ('execution_turns','developer_notes','pending_question','advancement_messages','advancement_mode',
+                'conversation_focus','assessment_evidence_review'):
+        body['state'].setdefault(key, [] if key in {'execution_turns','advancement_messages'} else
+                                 {} if key=='developer_notes' else False if key=='advancement_mode' else None)
     if body['schema_version'] != SNAPSHOT or set(body['state']) != SESSION_FIELDS:
         raise ValueError('Unsupported persisted FN state.')
     identity = encode(chat, generation=0, receipts={}, pending=None, preview=None, retry=None)['source_identity']
@@ -57,6 +66,14 @@ def restore(chat, body):
     if (set(vars(chat.fn)) != set(body['fn']) or body['fn']['version'] != chat.fn.version
             or body['fn']['strategy'] != chat.fn.strategy):
         raise ValueError('Persisted FN progression uses another specification or strategy.')
+    saved_inference = body['state']['inference_configuration']
+    if legacy_snapshot and isinstance(saved_inference, dict):
+        old = deepcopy(saved_inference)
+        current = deepcopy(chat.inference_configuration)
+        old.pop('interviewer_prompt', None)
+        current.pop('interviewer_prompt', None)
+        if old == current:
+            body['state']['inference_configuration'] = deepcopy(chat.inference_configuration)
     if chat.inference_configuration != body['state']['inference_configuration']:
         raise ValueError('Persisted FN session uses another inference configuration.')
     for key in SESSION_FIELDS:
@@ -88,7 +105,11 @@ class SessionRepository:
             version = db.execute('PRAGMA user_version').fetchone()[0]
             if version == 0:
                 db.executescript(Path(__file__).with_name('migrations').joinpath('001_fn_sessions.sql').read_text())
-            elif version != SNAPSHOT:
+                version = 1
+            if version == 1:
+                db.executescript(Path(__file__).with_name('migrations').joinpath('002_minimal_interviewer.sql').read_text())
+                version = 2
+            if version != SNAPSHOT:
                 raise ValueError('Unsupported session database migration version.')
 
     @contextmanager

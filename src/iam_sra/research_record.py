@@ -63,6 +63,7 @@ class ResearchRecord(Strict):
     profile_assessment: dict | None
     indicator_assessments: list[IndicatorRecord] = Field(min_length=15, max_length=15)
     fn_coverage: dict
+    assessment_evidence_review: dict | None
     evidence_references: list[EvidenceReference]
     information_exposures: list[dict]
     participant_review: dict | None
@@ -114,6 +115,7 @@ def research_record(chat):
             {**{key: row[key] for key in EvidenceReference.model_fields if key!='interpretations'},
              'interpretations':[deepcopy(a) for a in chat.annotations if a['evidence_id']==row['id']]} for row in chat.messages
             if row['role'] == 'respondent' and row['evidence_status'] == 'respondent_provided'],
+        assessment_evidence_review=result.get('assessment_evidence_review'),
         information_exposures=result['information_exposures'], participant_review=result['participant_review'],
         assessment_scope={**result['context'], 'use_case': 'healthcare_drone_logistics'},
         model_provenance={**result['model_provenance'], 'inference_configuration': result['inference_configuration']},

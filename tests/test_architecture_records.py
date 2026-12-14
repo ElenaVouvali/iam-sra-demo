@@ -31,16 +31,20 @@ class SyntheticAdapter(ControllerAdapter):
                 return {'decisions': [{'indicator_id': item['indicator_id'], 'applicability': 'undetermined',
                                        'evidence': [], 'reason': 'No scoped basis in this synthetic fixture.', 'match': None}
                                       for item in request['indicators']]}
-            from fn_fixture import reply
-            fn = request['fn']
-            candidates = fn.get('eligible_next_objectives', [])
-            selected = candidates[0]['goal_id'] if candidates else None
-            answer = reply(request, kind='substantive')
-            interpretation = answer['interpretation']
-            interpretation.update(current_goal_addressed=True, next_goal_id=selected,
-                                  action='advance' if selected else 'conclude')
-            answer['message'] = ('What else would help you judge the proposed service?' if selected else 'Thank you.')
-            return natural_wire(answer) if 'reply' in _schema.get('properties', {}) else answer
+            if 'conversation' in request:
+                return {'reply':'Thank you. What would you like me to understand about that?',
+                        'action':'continue','focus':None}
+            if 'respondent_ids' in request:
+                transcript=request['transcript']
+                rows=[]
+                for evidence_id in request['respondent_ids']:
+                    source=next(row for row in transcript if row['id']==evidence_id)
+                    interaction=source['text']=='I am a citizen' or source['text']=='Coimbra'
+                    rows.append({'evidence_id':evidence_id,
+                        'disposition':'interaction_only' if interaction else 'testimony',
+                        'modes':[] if interaction else ['uncertain'] if 'not sure' in source['text'].lower() else ['reported']})
+                return {'messages':rows,'scope':[]}
+            return {'reply':'Thank you.','action':'continue','focus':None}
         super().__init__(engine_factory=lambda: None, readiness=lambda: {'privacy': 'synthetic', 'corpus': 'synthetic'},
                          provider=MockProvider(respond or wire))
 
@@ -75,7 +79,6 @@ def wait_jobs(manager, jobs):
 
 @pytest.mark.parametrize('count', [1, 5, 10, 50])
 def test_load_isolated_ordered_durable_browsers(tmp_path, count):
-    from fn_fixture import reply
     overlap = Lock()
     running, peak = 0, 0
     def answer(system, payload, schema):
@@ -86,10 +89,8 @@ def test_load_isolated_ordered_durable_browsers(tmp_path, count):
             peak = max(peak, running)
         try:
             time.sleep(.12)
-            result = reply(request, kind='yes')
-            result['message'] = 'Before today, had you heard about healthcare drone deliveries?'
-            result['interpretation'].update(current_goal_addressed=True, next_goal_id='healthcare_awareness')
-            return natural_wire(result) if 'reply' in schema.get('properties', {}) else result
+            return {'reply':'Before today, had you heard about healthcare drone deliveries?',
+                    'action':'continue','focus':None}
         finally:
             with overlap:
                 running -= 1

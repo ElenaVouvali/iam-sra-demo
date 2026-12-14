@@ -1,11 +1,9 @@
 """Small labelled synthetic rehearsal script for an offline browser demonstration."""
 import json
 
-from .fn_interview import FNInterview
-
 
 def demo_response(_system, payload, _schema):
-    """Drive the real harness through valid wire shapes without semantic scoring."""
+    """Model-shaped mock replies; it never invents assessment evidence."""
     user = json.loads(payload)
     if 'indicators' in user:
         return {'decisions': [
@@ -18,52 +16,39 @@ def demo_response(_system, payload, _schema):
                 'boundary': None, 'material_conflict': False, 'evidence_incomplete': True,
                 'consistency_check': 'consistent', 'consistency_evidence_ids': []}
     if _schema and 'reply' in _schema.get('properties', {}):
-        if user.get('answer','').strip().casefold() in {'what do you mean?','could you say that differently?'}:
-            return {'reply':'I mean the issues that matter to you; you can describe them in your own words.',
-                'action':'clarify','message_intent':'interaction_only','next_goal_id':None,
-                'coverage':[],'topics':[],'priorities':None,'context_facts':[],'information_exposures':[]}
-        if 'drone' in user.get('answer', '').lower() and ('explain' in user['answer'].lower() or 'what is' in user['answer'].lower()):
+        if 'respondent_ids' in user:
+            messages=[{'evidence_id':evidence_id,'disposition':'testimony','modes':['uncertain']}
+                      for evidence_id in user['respondent_ids']]
+            return {'messages':messages,'scope':[]}
+        conversation=user.get('conversation',[])
+        answer=next((row['content'] for row in reversed(conversation) if row['role']=='user'),'')
+        previous_question=next((row['content'] for row in reversed(conversation[:-1])
+                                if row['role']=='assistant'),'')
+        if (user.get('profile')=='citizen'
+                and answer.strip().casefold().rstrip('.!?') in {'no','no, i do not','no, i don\'t'}
+                and not any('without a pilot sitting inside it' in row['content'].casefold()
+                            for row in conversation if row['role']=='assistant')):
+            text=('A drone is an aircraft that can fly without a pilot sitting inside it. '
+                  'Drones can have different sizes and can be used for many different purposes.')
+            return {'reply':text+' Would a short explanation of healthcare deliveries by drone be helpful?',
+                    'action':'clarify','focus':None}
+        if answer.strip().casefold() in {'what do you mean?','could you say that differently?','please clarify'}:
+            return {'reply':f'I mean: {previous_question[:240]} You can answer in your own words.',
+                    'action':'clarify','focus':None}
+        if 'drone' in answer.lower() and ('explain' in answer.lower() or 'what is' in answer.lower()):
             text = ('A drone is an aircraft that can fly without a pilot sitting inside it. '
                     'Drones can have different sizes and can be used for many different purposes.')
-            return {'reply': text, 'action': 'respond', 'next_goal_id': None, 'coverage': [],
-                    'topics': [], 'priorities': None, 'context_facts': [],
-                    'information_exposures': [{'text':text, 'category':'drone_definition',
-                                               'request_span':[0,len(user['answer'])], 'source_ids':[]}]}
-        fn = user['fn']
-        candidates = fn.get('eligible_next_objectives')
-        if candidates is None:
-            # Before the model-led handoff the registered snapshot intentionally
-            # has no advance proposals. Simulate only its allowed onboarding
-            # goals, rather than assuming the substantive-turn wire shape.
-            closed = set(fn.get('covered_capabilities', {})) | {fn['evidence_goal']}
-            candidates = [{'goal_id': goal} for goal in fn['allowed_objectives'] if goal not in closed]
-        target = next((r['goal_id'] for r in candidates
-                       if r['goal_id'] != fn['evidence_goal']), None)
-        node = FNInterview().current(user['profile'], user['depth'], target)
-        current = FNInterview().current(user['profile'], user['depth'], fn['evidence_goal'])
-        field = (current or {}).get('context_field')
-        facts = [{'field':field, 'quote':user['answer']}] if field else []
-        return {'reply': node['canonical_question'] if node else 'Thank you for sharing your views.',
-                'action': 'ask' if target else 'conclude', 'next_goal_id': target,
-                'coverage': [{'goal': fn['evidence_goal'], 'evidence_id': user['current_answer_id'],
-                              'quote': user['answer'], 'status': 'unknown', 'answer_kind': 'uncertain'}],
-                'topics': [], 'priorities': None, 'context_facts': facts, 'information_exposures': []}
-    fn = user.get('fn', {})
-    if not user.get('answer'):
-        return {'message': user.get('last_question') or 'Which point would you like to clarify?'}
-    answer = user['answer']
-    goal = fn['evidence_goal']
-    eligible = fn.get('eligible_next_objectives', [])
-    target = eligible[0]['goal_id'] if eligible else None
-    node = FNInterview().current(user['profile'], user['depth'], target)
-    return {
-        'message': node['canonical_question'] if node else 'Thank you for sharing your views.',
-        'general_information': '',
-        'interpretation': {
-            'action': 'advance' if target else 'conclude', 'answer_kind': 'uncertain',
-            'current_goal_addressed': True, 'answer_quote': answer,
-            'coverage': [{'goal': goal, 'evidence_id': user['current_answer_id'],
-                          'quote': answer, 'status': 'unknown', 'answer_kind': 'uncertain'}],
-            'next_goal_id': target,
-        },
-    }
+            return {'reply':text,'action':'clarify','focus':None}
+        if any(term in answer.casefold() for term in ('who handles','who would handle','does this operate','already operating','authorised in')):
+            return {'reply':'I do not have verified information about a service or responsible body in your area. What would you want to know about it?',
+                    'action':'continue','focus':None}
+        tail=' '.join(answer.split())[:180]
+        if user.get('profile')=='organisational':
+            follow='What responsibilities does your organisation have in this area?'
+        elif user.get('profile')=='technical':
+            follow='What specific technology or component are you considering?'
+        else:
+            follow='What comes to mind for you about healthcare deliveries by drone?'
+        return {'reply':f'Thank you for explaining that{": "+tail if tail else ""}. {follow}',
+                'action':'continue','focus':None}
+    return {'reply':'Tell me what you would like to explore.', 'action':'continue','focus':None}

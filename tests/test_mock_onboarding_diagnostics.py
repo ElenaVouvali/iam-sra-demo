@@ -15,23 +15,15 @@ def test_actual_mock_progresses_from_onboarding(profile, selection):
     chat.architecture_v2=True;chat.fn.strategy='model_led_fn'
     client=ChatClient(provider=MockProvider(demo_response))
     chat.send(selection,client);chat.send('Madrid',client)
-    text='An organization flying drones'
-    # Use the actual registered scope questions; do not jump directly into a
-    # ready-for-model fixture, which hid this bug in earlier browser coverage.
-    replies={'organisation_context':text,'remit':'We operate aircraft and manage deliveries.',
-        'technical_role':'I test sample containers.','technical_object':'A sample container prototype.',
-        'expertise':'I evaluate temperature control.','drone_recognition':'No.'}
-    for _ in range(12):
-        if chat.fn.model_led_ready(profile):break
-        assert chat.stage=='conversation'
-        chat.send(replies.get(chat.objective,'I am not sure.'),client)
-        assert not chat.failed_turn_id
-    assert chat.fn.model_led_ready(profile)
+    administrative_coverage=chat.fn.coverage.copy()
+    chat.send('An organization flying drones',client)
+    assert chat.stage=='conversation' and not chat.failed_turn_id
     chat.send('Noise and safety concern me.',client)
     assert chat.stage=='conversation' and not chat.failed_turn_id
-    assert any(r['text']=='Noise and safety concern me.' for r in chat.active_evidence())
-    if profile=='organisational':
-        assert any(r['text']==text for r in chat.active_evidence())
+    assert any(r['text']=='Noise and safety concern me.' and
+               r['evidence_status']=='candidate_unreviewed' for r in chat.respondent_messages())
+    assert not chat.active_evidence()
+    assert chat.fn.coverage==administrative_coverage
 
 from test_observable_assistant import debug
 from test_architecture_records import SyntheticAdapter, new_service, application
@@ -197,13 +189,10 @@ def test_shared_hosted_adapter_does_not_relabel_python_error(monkeypatch):
 def test_safe_fallback_is_recorded_as_recovery_not_unconditional_failure(debug):
     from test_natural_conversation import session,response
     chat=session()
-    def respond(_system,payload,_schema):
-        request=json.loads(payload)
-        if 'rejected_transition' in request:return response('Thank you for explaining.')
-        return response('A proposed question.',action='ask',next_goal_id='routine_operation')
-    chat.send('Noise concerns me.',ChatClient(provider=MockProvider(respond)))
+    chat.send('Noise concerns me.',ChatClient(provider=MockProvider(lambda *_:response('Thank you for explaining.'))))
     turn=chat.execution_turns[-1]
     assert turn['outcome']=='passed'
-    assert turn['recovery']=={'attempted':True,'succeeded':True}
-    assert any(e['stage']=='repair' and e['outcome']=='failed' for e in turn['events'])
-    assert any(e['stage']=='recovery' and e['outcome']=='passed' for e in turn['events'])
+    assert turn['recovery']=={'attempted':False,'succeeded':None}
+    assert not any(e['stage']=='repair' for e in turn['events'])
+    assert any(e['stage']=='verify' and e['outcome']=='not_run' for e in turn['events'])
+    assert turn['counters']['model_generations']==1

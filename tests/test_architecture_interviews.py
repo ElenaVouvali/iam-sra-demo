@@ -1,4 +1,4 @@
-"""Full synthetic transport/controller journeys. No semantic judgments are calibrated here."""
+"""Synthetic journeys for natural interviewing and assessment-time evidence review."""
 import json
 
 import pytest
@@ -6,139 +6,100 @@ import pytest
 from iam_sra.chat_client import ChatClient
 from iam_sra.chat_score import ChatScoreClient
 from iam_sra.chat_session import ChatSession
-from iam_sra.fn_interview import FNInterview
 from iam_sra.indicator_client import IndicatorClient
 from iam_sra.inference import MockProvider
 from iam_sra.research_record import participant_view, research_record
 from iam_sra.settings import ROOT
-from fn_fixture import reply
-from natural_fixture import natural_wire
 from indicator_fixtures import bank
 
-FIXTURES = json.loads((ROOT/'eval/fn_golden_paths.json').read_text())['flows']
 
+@pytest.mark.parametrize('profile,selection,scope_answer,scope_fields', [
+    ('citizen','A. Citizen','I am concerned about noise and would want clear public information.',{}),
+    ('organisational','B. Organisation or institution','Our logistics unit is responsible for medical transport planning.',
+     {'organisation_or_unit':'Our logistics unit is responsible for medical transport planning.',
+      'responsibilities':'Our logistics unit is responsible for medical transport planning.'}),
+    ('technical','C. Technology expert or researcher','I am testing an insulated sample container prototype in a laboratory.',
+     {'technical_role':'I am testing an insulated sample container prototype in a laboratory.',
+      'technical_object':'I am testing an insulated sample container prototype in a laboratory.',
+      'intended_environment':'I am testing an insulated sample container prototype in a laboratory.'}),
+])
+def test_profile_onboarding_natural_turn_evidence_review_and_score(profile,selection,scope_answer,scope_fields):
+    calls=[]
+    def respond(system,prompt,schema):
+        request=json.loads(prompt)
+        calls.append(request)
+        if 'respondent_ids' in request:
+            transcript={row['id']:row for row in request['transcript']}
+            rows=[]
+            for evidence_id in request['respondent_ids']:
+                text=transcript[evidence_id]['text']
+                rows.append({'evidence_id':evidence_id,'disposition':'testimony',
+                             'modes':['hypothetical_or_normative'] if 'would want' in text else ['reported']})
+            scope=[{'field':field,'evidence_id':next(eid for eid in request['respondent_ids']
+                    if transcript[eid]['text']==value)} for field,value in scope_fields.items()]
+            return {'messages':rows,'scope':scope}
+        if 'anchors' in request:
+            anchor=request['anchors'][3]
+            evidence_id=request['originals'][0][0] if isinstance(request['originals'][0],list) else request['originals'][0]['id']
+            aliases={f'evidence-{n}': row[0] if isinstance(row,list) else row['id']
+                     for n,row in enumerate(request['originals'],1)}
+            alias=next(key for key,value in aliases.items() if value==evidence_id)
+            return {'selected_anchor_id':anchor['id'],'boundary_direction':'higher','alternative_anchor_id':None,
+                    'citations':[{'evidence_id':alias}],
+                    'explanation':'The respondent described a relevant activity within the stated scope.',
+                    'boundary':'The adjacent level requires evidence of a more established and sustained capability.',
+                    'material_conflict':False,'evidence_incomplete':False,'consistency_check':'consistent',
+                    'consistency_evidence_ids':[]}
+        if 'indicators' in request:
+            return {'decisions':[{'indicator_id':item['indicator_id'],'applicability':'undetermined',
+                                  'evidence':[],'reason':'No indicator-specific level is established by this synthetic test.',
+                                  'match':None} for item in request['indicators']]}
+        assert set(schema['properties'])=={'reply','action','focus'}
+        return {'reply':'That is helpful context. What else would you want me to understand?',
+                'action':'continue','focus':None}
 
-@pytest.mark.parametrize('flow', list(FIXTURES))
-def test_four_interviews_through_real_clients_with_mock_generation(flow):
-    profile = 'citizen' if flow.startswith('citizen') else flow
-    depth = 'extended' if flow.endswith('extended') else 'short'
-    answers = {row['id']: row for row in FIXTURES[flow]}
-    calls = []
-    def fixture(system, payload, schema):
-        value = json.loads(payload)
-        if 'anchors' in value:
-            calls.append('profile')
-            assert len(value['anchors']) == 9
-            if profile == 'citizen':
-                columns = value['original_columns']
-                support = next(i for i, row in enumerate(value['originals'], 1)
-                               if row[columns.index('objective')] == 'conditions')
-                return {'selected_anchor_id': value['anchors'][4]['id'], 'boundary_direction': 'higher',
-                        'citations': [{'evidence_id': f'evidence-{support}'}],
-                        'explanation': 'You proposed changes to how the service should operate before it becomes regular.',
-                        'boundary': 'Proposing changes is different from using evidence to compare the benefits, risks and trade-offs of service options.',
-                        'material_conflict': False, 'evidence_incomplete': False, 'consistency_check': 'consistent',
-                        'consistency_evidence_ids': []}
-            return {'selected_anchor_id': None, 'boundary_direction': None, 'citations': [],
-                    'explanation': 'This synthetic scoring fixture leaves the level undecided because the evidence boundary needs independent review.',
-                    'boundary': None, 'material_conflict': False, 'evidence_incomplete': True,
-                    'consistency_check': 'consistent', 'consistency_evidence_ids': []}
-        if 'indicators' in value:
-            calls.append('indicators')
-            assert all(len(item['statements']) == 9 for item in value['indicators'])
-            assert value['evidence']
-            return {'decisions': [{'indicator_id': item['indicator_id'], 'applicability': 'undetermined',
-                                   'evidence': [], 'match': None, 'reason': 'Unassessed in the synthetic fixture.'}
-                                  for item in value['indicators']]}
-        calls.append('interview')
-        goal = value['fn']['evidence_goal']
-        spec = answers.get(goal, {})
-        kind = spec.get('answer_kind', 'uncertain')
-        decision = reply(value, kind=kind, status='unknown' if kind == 'uncertain' else 'explored',
-                         topics=spec.get('topics', []))
-        candidates = [row['goal_id'] for row in value['fn'].get('eligible_next_objectives', [])]
-        target = next((key for key in answers if key in candidates), candidates[0] if candidates else None)
-        decision['interpretation'].update(current_goal_addressed=True, next_goal_id=target,
-                                          action='advance' if target else 'conclude')
-        decision['message'] = (FNInterview().current(profile, depth, target)['canonical_question']
-                               if target else 'Thank you for sharing your views.')
-        return natural_wire(decision) if 'reply' in schema.get('properties', {}) else decision
+    provider=MockProvider(respond)
+    chat_client=ChatClient(provider=provider)
+    score_client=ChatScoreClient(provider=provider)
+    indicator_client=IndicatorClient(provider=provider)
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True
+    chat.fn.strategy='model_led_fn'
+    chat.model_provenance={'provider':'mock','model':'scripted'}
+    chat.send(selection,chat_client,indicator_client,score_client)
+    assert chat.profile==profile
+    chat.send('Coimbra',chat_client,indicator_client,score_client)
+    chat.send(scope_answer,chat_client,indicator_client,score_client)
+    answer=next(row for row in chat.respondent_messages() if row['text']==scope_answer)
+    assert answer['evidence_status']=='candidate_unreviewed'
+    assert chat.active_evidence()==[]
+    assert chat.messages[-1]['text'].startswith('That is helpful context')
 
-    provider = MockProvider(fixture)
-    chat, scorer, indicator = ChatClient(provider=provider), ChatScoreClient(provider=provider), IndicatorClient(provider=provider)
-    s = ChatSession(bank(), depth, synthetic=True)
-    s.architecture_v2 = True
-    s.fn.strategy = 'model_led_fn'
-    s.model_provenance = {'provider': 'mock', 'model': 'scripted'}
-    s.send({'citizen': 'A', 'organisational': 'B', 'technical': 'C'}[profile], chat, indicator, scorer)
-    for _ in range(65):
-        if s.stage != 'conversation':
-            break
-        assert 'profile' not in calls and 'indicators' not in calls
-        answer = answers.get(s.objective, {}).get('answer', 'I am not sure.')
-        s.send(answer, chat, indicator, scorer)
-    assert s.stage == 'review', (flow, s.stop_reason, s.objective, s.messages[-2:])
-    assert calls.count('profile') == 1
-    assert calls.count('indicators') == 5
-    assert s.suggestion['status'] == ('suggested' if profile == 'citizen' else 'abstained'), s.suggestion
-    view = participant_view(s)
-    assert len(view['scale']['anchors']) == 9 and 'indicator_assessments' not in view
-    before = s.suggestion.copy()
-    if profile == 'citizen':
-        s.send('I disagree. The noise issue matters, but there is more to my situation.', chat)
-        s.send('I also discussed delivery routes at a public meeting.', chat)
-        if s.stage == 'review_addition':
-            s.send('no changes', chat)
-        assert s.participant_review['additional_evidence_ids']
-        assert s.suggestion == before
-    else:
-        s.send('no changes', chat)
-    assert s.stage == 'ended'
-    record = research_record(s)
-    assert record['classification'] == 'synthetic'
-    assert len(record['indicator_assessments']) == 15
-    assert not any(row['level'] for row in record['indicator_assessments'])
-    assert record['aggregation_eligibility']['eligible'] is False
+    chat.finish('synthetic_test',score_client)
+    assert chat.assessment_evidence_review['status']=='completed'
+    assert chat.stage=='summary'
+    assert chat.active_evidence()
+    for field in scope_fields:
+        assert chat.context[field]==scope_answer
+    chat.send('no changes',chat_client,indicator_client,score_client)
+    assert chat.stage=='review'
+    assert chat.suggestion['status']=='suggested'
+    assert chat.suggestion['level']==4
+    assert len(chat.indicator_results)==15
+    assert participant_view(chat)['suggestion']['level']==4
+    assert research_record(chat)['assessment_evidence_review']['status']=='completed'
+    assert sum('conversation' in request for request in calls)==1
+    assert sum('respondent_ids' in request for request in calls)==1
+    assert sum('anchors' in request for request in calls)==1
 
 
 @pytest.mark.presidio_live
 def test_architecture_interviewer_prompt_passes_real_privacy_screen():
     from iam_sra.privacy import PrivacyError, require_clean
-    prompt = (ROOT / 'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8')
+    prompt=(ROOT/'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8')
     try:
-        assert require_clean(prompt) == prompt
+        assert require_clean(prompt)==prompt
     except PrivacyError as exc:
-        if exc.code == 'privacy_unavailable':
+        if exc.code=='privacy_unavailable':
             pytest.skip('Pinned local privacy resources are unavailable.')
         raise
-
-
-@pytest.mark.parametrize('profile,objective,answer,scope,boundary', [
-    ('organisational', 'planning_detail',
-     'We identified the teams to involve and started drafting how deliveries would fit our operations.',
-     {'organisation_or_unit':'Logistics planning unit', 'responsibilities':'Coordinate delivery schedules.'},
-     'Putting resources and work arrangements in place would demonstrate preparation beyond the planning reported.'),
-    ('technical', 'controlled_environment',
-     'We validated the container in a laboratory with controlled temperature and vibration. We have no tests on representative routes.',
-     {'technical_object':'Insulated container', 'object_version':'Prototype', 'intended_environment':'Clinic transport'},
-     'Validation in a representative transport setting would need evidence beyond controlled laboratory testing.'),
-])
-def test_supported_non_citizen_profile_result_keeps_exact_scope(profile, objective, answer, scope, boundary):
-    def score(_system, payload, _schema):
-        request = json.loads(payload)
-        assert len(request['anchors']) == 9
-        assert all(request['scope'][key] == value for key, value in scope.items())
-        return {'selected_anchor_id':request['anchors'][3]['id'], 'boundary_direction':'higher',
-                'citations':[{'evidence_id':'evidence-1'}], 'explanation':'The activity you reported supports this provisional level.',
-                'boundary':boundary, 'material_conflict':False, 'evidence_incomplete':False,
-                'consistency_check':'consistent', 'consistency_evidence_ids':[]}
-    s = ChatSession(bank(), synthetic=True)
-    s.architecture_v2 = True
-    s.profile = profile
-    s.context.update(scope)
-    s.objective = objective
-    row = s._user(answer)
-    s._report(score_client=ChatScoreClient(provider=MockProvider(score)))
-    assert s.stage == 'review' and s.suggestion['status'] == 'suggested', s.suggestion
-    assert s.suggestion['level'] == 4
-    assert s.suggestion['citations'] == [{'evidence_id':row['id'], 'quote':answer}]
