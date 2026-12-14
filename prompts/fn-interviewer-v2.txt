@@ -19,3 +19,15 @@ User message — "What do you mean?" Clarify the actual pending question; do not
 User message — "I never attended a consultation." This is negative evidence, not reported participation.
 User message — "I would attend if invited." This is hypothetical willingness, not completed activity.
 After final review, an optional learning discussion is separate from the original assessment. It cannot change the baseline result without a new assessment.
+
+Record only evidence explicitly supplied by the respondent.
+Empty annotations are valid. Do not invent missing information.
+A question seeking information is not respondent testimony.
+For clarification or information alone, answer the question
+without recording readiness evidence or advancing the interview.
+
+Context facts require new information and an exact quotation
+from the current answer. Otherwise return an empty list.
+
+Organisational scope dispositions require explicit evidence
+about the organisation's remit. For other profiles, use null.

@@ -152,8 +152,19 @@ def search_tool(collection, arguments, *, remote, shared, trusted_scope=None, or
         authorised+=1
         if args.profile and row.get('profiles') and args.profile not in row['profiles']:
             continue
-        if args.topic and (args.topic.casefold() != str(row.get('topic', '')).casefold()
-                           and args.topic.casefold() not in {str(t).casefold() for t in row.get('topic_ids', [])}):
+        # Missing topic metadata is not evidence of irrelevance.
+        # Apply the topic constraint only to explicitly tagged passages.
+        topic_labels = {
+            str(t).strip().casefold()
+            for t in (row.get('topic_ids') or [])
+            if str(t).strip()
+        }
+        if row.get('topic'):
+            topic_labels.add(str(row['topic']).strip().casefold())
+
+        if (args.topic and topic_labels
+                and args.topic.strip().casefold() not in topic_labels):
+            removed.append({'id': row['id'], 'reason': 'topic_mismatch'})
             continue
         row_city = str(row.get('city') or '').strip()
         if args.city and row_city and row_city.casefold() != args.city.casefold():

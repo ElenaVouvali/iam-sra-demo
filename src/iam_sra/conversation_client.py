@@ -7,6 +7,20 @@ from .settings import config
 from .execution_trace import emit, digest
 from .model_spec import thinking_enabled,context_tokens,reasoning_tokens
 
+def _natural_schema(profile):
+    """Constrain deterministic profile-specific output fields."""
+    from .natural_turn import NaturalTurn
+
+    schema = NaturalTurn.model_json_schema()
+
+    if profile != 'organisational':
+        schema['properties']['scope_disposition'] = {
+            'type': 'null'
+        }
+
+    return schema
+
+
 class ConversationClient(LLMTransport):
     def __init__(self, *args, provider=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -229,7 +243,7 @@ class ConversationClient(LLMTransport):
             payload['answered_questions'] = []
             payload['previous_questions'] = []
             payload['information_history'] = [row for row in payload['information_history'] if row.get('model_generated')]
-        emit('prompt.build',data={'system':self._natural_system,'user':payload,'schema':NaturalTurn.model_json_schema(),
+        emit('prompt.build',data={'system':self._natural_system,'user':payload,'schema':_natural_schema(request.get('profile')),
              'tools':[TOOL], 'prompt_version':VERSION,'system_sha256':digest(self._natural_system)},component='conversation_client.natural_turn')
         self._natural_request = payload
         require_safe_data({'user': payload})
@@ -238,13 +252,13 @@ class ConversationClient(LLMTransport):
             # No native tool-call extension is assumed for the pinned server.
             with self.inference_lock(), httpx.Client(trust_env=False) as http:
                 return self._request(http, 'chat_turn', self._natural_system, payload,
-                    NaturalTurn.model_json_schema(), lambda raw: validate_turn(raw, request, {}))
+                    _natural_schema(request.get('profile')), lambda raw: validate_turn(raw, request, {}))
         prompt = json.dumps(payload, ensure_ascii=False)
         history = ()
         for round_number in range(2):
             self.last_metrics['generation_calls'] += 1
             reply = self.provider_generate(
-                self._natural_system, prompt, schema=NaturalTurn.model_json_schema(),
+                self._natural_system, prompt, schema=_natural_schema(request.get('profile')),
                 tools=(TOOL,) if round_number == 0 else (), history=history,
                 max_tokens=self.natural_output_limit(), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             self._natural_metrics(reply)
@@ -304,11 +318,11 @@ class ConversationClient(LLMTransport):
         if self.provider is None:
             with self.inference_lock(), httpx.Client(trust_env=False) as http:
                 repaired = self._request(http, 'chat_turn', self._natural_system, prompt,
-                    NaturalTurn.model_json_schema(), lambda raw: validate_turn(raw, request, self.knowledge_sources))
+                    _natural_schema(request.get('profile')), lambda raw: validate_turn(raw, request, self.knowledge_sources))
         else:
             self.last_metrics['generation_calls'] += 1
             result = self.provider_generate(self._natural_system, json.dumps(prompt),
-                schema=NaturalTurn.model_json_schema(), max_tokens=self.natural_output_limit(), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
+                schema=_natural_schema(request.get('profile')), max_tokens=self.natural_output_limit(), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             if result.tool_calls:
                 raise AssessmentError('No tool is permitted during transition repair.', code='schema')
             self._natural_metrics(result)
