@@ -81,7 +81,17 @@ def diagnostic(exc, *, stage, operation, provider=None, recovery_attempted=False
 def report(exc, *, stage, operation, provider=None, seconds=None, **recovery):
     """Only the existing gated context recorder can collect this payload."""
     from .execution_trace import active, emit
-    if active.get() is None:return
+    if active.get() is None:
+        if isinstance(exc, PrivacyError):
+            import logging
+            logging.getLogger(__name__).warning(
+                "Assessment privacy diagnostic: %s",
+                json.dumps(diagnostic(
+                    exc, stage=stage, operation=operation,
+                    provider=provider, **recovery
+                ))
+            )
+        return
     data=diagnostic(exc,stage=stage,operation=operation,provider=provider,**recovery)
     payload={'diagnostic':data}
     if seconds is not None:payload['seconds']=seconds

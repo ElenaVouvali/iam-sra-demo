@@ -157,7 +157,9 @@ def run_indicator_report(chat, client):
         try:
             if chat.calls + 4 > chat.limits['calls']:
                 raise AssessmentError('Assessment limit reached.', code='budget')
-            rows = assess_batch(client, group, scales, evidence, scope, dialogue)
+            from .privacy import trusted_assessment_context
+            with trusted_assessment_context(chat):
+                rows = assess_batch(client, group, scales, evidence, scope, dialogue)
         except PrivacyError:
             rows = {i: {'status': 'unavailable', 'reason': 'privacy'} for i in scales}
         except (AssessmentError, ValidationError, httpx.HTTPError, ValueError) as exc:

@@ -455,7 +455,7 @@ def require_safe_data(value, *, screening_receipts=None):
             # active session's controller-owned reference set. The same token
             # in prose or an arbitrary field remains subject to Presidio.
             assessment_reference_path = re.fullmatch(
-                r'root(?:\.user)?\.(?:respondent_ids\[\d+\]|transcript\[\d+\]\.(?:id|in_reply_to|supersedes|source_ids\[\d+\]|information_exposure_ids\[\d+\])|'
+                r'root(?:\.(?:user|text))?\.(?:respondent_ids\[\d+\]|transcript\[\d+\]\.(?:id|in_reply_to|supersedes|source_ids\[\d+\]|information_exposure_ids\[\d+\])|'
                 r'(?:originals|dialogue|turns)\[\d+\]\.(?:id|in_reply_to|supersedes|evidence_id|information_exposure_ids\[\d+\])|'
                 r'(?:messages|citations)\[\d+\]\.evidence_id|scope\[\d+\]\.evidence_ids\[\d+\]|'
                 r'supplied_information\[\d+\]\.(?:id|content_id)|information_catalog\[\d+\]\.content_id|'
