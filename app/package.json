@@ -8,7 +8,9 @@
     "preview": "vite preview",
     "serve": "python3 serve_app.py",
     "check": "node tests/browser_check.mjs",
-    "check:chat": "node --experimental-vm-modules tests/chat_conversation.test.mjs"
+    "check:chat": "node --experimental-vm-modules tests/chat_conversation.test.mjs",
+    "check:partner-browser": "node tests/partner_layout_browser.mjs",
+    "check:partner-concurrency": "node tests/partner_concurrency_browser.mjs"
   },
   "dependencies": {
     "vue": "3.5.43",

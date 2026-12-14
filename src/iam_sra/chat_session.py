@@ -23,6 +23,33 @@ from .fn_interview import FNInterview, specification, flow_key, literal_answer
 
 _log = logging.getLogger(__name__)
 
+QUESTION_FEEDBACK_ACTS = frozenset({
+    'question', 'authored_fallback', 'result_review', 'assessment_gap',
+    'correction', 'review_addition', 'review_clarification', 'scope_clarification', 'preference',
+})
+
+
+def question_feedback_eligible(message):
+    """Use explicit immutable message metadata, with a conservative legacy fallback."""
+    if not isinstance(message, dict) or message.get('role') != 'assistant':
+        return False
+    explicit = message.get('question_feedback_eligible')
+    if isinstance(explicit, bool):
+        return explicit
+    act=message.get('act')
+    return (act in {'question','authored_fallback'}
+            or (act in QUESTION_FEEDBACK_ACTS and '?' in str(message.get('text') or '')))
+
+
+def question_feedback_number(messages, message_id):
+    number = 0
+    for row in messages:
+        if question_feedback_eligible(row):
+            number += 1
+            if row.get('id') == message_id:
+                return number
+    return None
+
 
 def direct_intent(text):
     value = text.strip().lower().rstrip('.!?')
@@ -283,8 +310,16 @@ class ChatSession:
         require_safe_data({'text': text},screening_receipts=self._screening_receipts)
         from .privacy import screened_text_receipt
         self._screening_receipts.add(screened_text_receipt(text))
-        self.messages.append({'id': f'm{len(self.messages)+1}', 'role': 'assistant', 'text': text,
-                              'objective_id': objective, 'act': act, 'revision': self.revision})
+        # Acts identify the kind of message; punctuation distinguishes a
+        # reviewable question from completion/result notices using those acts.
+        eligible=(act in {'question','authored_fallback'}
+                  or (act in QUESTION_FEEDBACK_ACTS and '?' in str(text)))
+        row={'id': f'm{len(self.messages)+1}', 'role': 'assistant', 'text': text,
+             'objective_id': objective, 'act': act, 'revision': self.revision,
+             'question_feedback_eligible':eligible}
+        if eligible:
+            row['question_feedback_number']=1+sum(question_feedback_eligible(message) for message in self.messages)
+        self.messages.append(row)
         if objective and act in {'question','authored_fallback'}:
             self.pending_question={'id':self.messages[-1]['id'],'display_id':self.messages[-1]['id'],
                 'objective_id':objective,'text':text,'model_generated':False}
@@ -1877,18 +1912,19 @@ class ChatSession:
         self.reviewer_feedback={'text':value,'provided':bool(value),'evidence':False,
                                 'training_eligible':False,'readiness_revision':self.revision}
 
-    def record_question_feedback(self, question_number, text):
-        """Store a reviewer note against a displayed question, outside assessment evidence."""
-        message_id=f'm{question_number}'
+    def record_question_feedback(self, question_id, text):
+        """Store or clear feedback against an immutable displayed-message ID."""
+        message_id=question_id if isinstance(question_id,str) else f'm{question_id}'
         message=next((m for m in self.messages if m.get('id')==message_id),None)
-        if (not message or message.get('role')!='assistant' or '?' not in message.get('text','')
-                or message.get('act')=='introduction'):
+        number=question_feedback_number(self.messages,message_id)
+        if not message or not question_feedback_eligible(message) or number is None:
             raise ValueError('feedback must reference a displayed interview question')
         value=(text or '').strip()
         if not value:
-            raise ValueError('question feedback cannot be empty')
+            self.question_feedback.pop(message_id,None)
+            return
         require_safe_data({'text':value}, screening_receipts=self._screening_receipts)
-        self.question_feedback[message_id]={'question_number':question_number,'text':value,
+        self.question_feedback[message_id]={'question_number':number,'text':value,
             'provided':True,'evidence':False,'readiness_evidence':False,
             'training_eligible':False}
 
@@ -2817,7 +2853,7 @@ class ChatSession:
         return []
 
     def view(self):
-        participant_messages = [{key:message[key] for key in ('id','role','text','act','resource','scale','in_reply_to','active') if key in message}
+        participant_messages = [{key:message[key] for key in ('id','role','text','act','resource','scale','in_reply_to','active','question_feedback_eligible','question_feedback_number') if key in message}
                                 for message in self.messages]
         educational_exit=self.stop_reason=='ended_early_after_recognition'
         return {'mode': SCHEMA, 'stage': self.stage, 'depth': self.depth, 'profile': self.profile,

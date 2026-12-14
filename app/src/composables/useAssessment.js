@@ -17,10 +17,12 @@ export function useAssessment(options = {}) {
   const ended = ref(false)
   const jobStatus = ref('')
   const inferenceStatus = shallowRef(null)
+  const saveState = ref('saved')
   let inferenceTimer = null, inferenceRequest = null
   let csrf = ''
   let active = true
   let epoch = 0
+  let logicalAction = null
   const accept = (value, signal, mine) => {
     if (!active || signal.aborted || mine !== epoch) return
     if (!session.value || value.id !== session.value.id || value.version >= session.value.version) session.value = value
@@ -94,6 +96,8 @@ export function useAssessment(options = {}) {
         await api(TOOL, `/v1/sessions/${current.id}`, { method: 'DELETE', headers: { ...headers, 'X-Session-Version': String(current.version) }, signal })
         if (!signal.aborted && mine === epoch) { session.value = null; ended.value = true }
       } else if (kind === 'export') {
+        const latest=await read(signal,mine)
+        if(!latest || latest.busy_job || latest.retry_draft) throw new ApiError('Wait until the latest response is reconciled before downloading.',{code:'session_busy',status:409})
         const response = await api(TOOL, `/v1/sessions/${session.value.id}/export`, { query: { format: data.format }, raw: true, signal })
         const blob = await response.blob()
         if (signal.aborted || mine !== epoch || !active) return
@@ -102,18 +106,41 @@ export function useAssessment(options = {}) {
         link.href = url; link.download = `iam-sra2.${data.format}`; link.click()
         setTimeout(() => URL.revokeObjectURL(url), 1000)
       } else {
-        // A unique request ID and expected revision prevent accidental double advancement.
-        // Original input is not retained for retries: recover state, or use the server's screened retry draft.
+        // Keep one logical identity while the outcome of an answer/feedback
+        // request is uncertain. Server receipts deduplicate an accepted retry.
         const current = session.value
-        const body = { action: kind, data, expected_version: current.version, request_id: crypto.randomUUID() }
+        const replaySafe = ['chat_message','chat_question_feedback'].includes(kind)
+        const same = logicalAction && logicalAction.session_id===current?.id
+          && logicalAction.action===kind && JSON.stringify(logicalAction.data)===JSON.stringify(data)
+        const requestId = replaySafe && same ? logicalAction.request_id : crypto.randomUUID()
+        const expectedVersion = replaySafe && same ? logicalAction.expected_version : current.version
+        if(replaySafe && !same) logicalAction={session_id:current.id,action:kind,data:structuredClone(data),request_id:requestId,expected_version:expectedVersion}
+        if(kind==='chat_message') saveState.value='sending'
+        if(kind==='chat_question_feedback') saveState.value='sending'
+        const body = { action: kind, data, expected_version: expectedVersion, request_id: requestId }
         const result = await api(TOOL, `/v1/sessions/${current.id}/actions`, { method: 'POST', body, headers, signal })
         accept(result.session, signal, mine)
+        if(kind==='chat_message') saveState.value=result.job_id || result.session?.busy_job ? 'accepted' : result.session?.preview ? 'uncertain' : 'saved'
         if (result.job_id) await poll(result.job_id, signal, mine)
+        if(replaySafe){
+          logicalAction=null
+          if(kind==='chat_message'||kind==='chat_question_feedback')
+            saveState.value=result.session?.preview?'uncertain':'saved'
+        }
       }
       return true
     } catch (error) {
       if (!signal.aborted && mine === epoch && session.value) {
-        try { await read(signal, mine) } catch { /* retain the original safe error */ }
+        try {
+          const current=await read(signal,mine)
+          if(logicalAction && current?.busy_job) saveState.value='accepted'
+          else if(logicalAction && current?.retry_draft?.action===logicalAction.action) saveState.value='uncertain'
+          else if(logicalAction && logicalAction.action==='chat_message'
+            && current?.chat?.messages?.some((row)=>row.role==='respondent' && row.text===logicalAction.data.text)){
+            saveState.value='saved';logicalAction=null
+          } else if(logicalAction) saveState.value='uncertain'
+        } catch { saveState.value='uncertain' }
+        if(error?.code==='stale_action') {logicalAction=null;saveState.value='unsent'}
       }
       throw error
     } finally {
@@ -138,9 +165,9 @@ export function useAssessment(options = {}) {
   }
   function retry() {
     const draft = session.value?.retry_draft
-    if (draft && !session.value?.busy_job) return act(draft.action, draft.data)
+    if (draft && !session.value?.busy_job) {logicalAction=null;return act(draft.action, draft.data)}
     return act('refresh')
   }
   onBeforeUnmount(() => { clearInterval(inferenceTimer); inferenceRequest?.abort(); active = false; epoch++; csrf = ''; session.value = null; capabilities.value = null })
-  return { session, capabilities, expired, ended, jobStatus, inferenceStatus, boot, operation, working, allowed, initialize, act, reset, retry }
+  return { session, capabilities, expired, ended, jobStatus, inferenceStatus, saveState, boot, operation, working, allowed, initialize, act, reset, retry }
 }

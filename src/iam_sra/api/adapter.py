@@ -299,10 +299,14 @@ class ControllerAdapter:
     def validate_action(self, engine, action, data):
         if action == 'chat_question_feedback':
             chat=chat_session(engine)
-            question_id=f"m{data['question_number']}"
+            question_id=data.get('question_id')
+            if question_id is None and data.get('question_number') is not None:
+                # Compatibility for older clients. New clients bind feedback to
+                # the immutable original assistant message ID.
+                question_id=f"m{data['question_number']}"
             message=next((m for m in (chat.messages if chat else []) if m.get('id')==question_id),None)
-            if (not message or message.get('role')!='assistant' or '?' not in message.get('text','')
-                    or message.get('act')=='introduction'):
+            from ..chat_session import question_feedback_eligible
+            if not question_id or not message or not question_feedback_eligible(message):
                 raise APIError('invalid_action',409)
         elif action == 'start_assessment':
             baseline=engine.general.instrument
@@ -391,7 +395,7 @@ class ControllerAdapter:
         if action == 'chat_question_feedback':
             if chat is None:
                 raise APIError('invalid_action',409)
-            try: chat.record_question_feedback(data['question_number'],data['text'])
+            try: chat.record_question_feedback(data.get('question_id') or data.get('question_number'),data.get('text',''))
             except ValueError: raise APIError('invalid_action',409) from None
             return None
         clients = self.clients(engine, deadline)

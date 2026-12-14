@@ -7,7 +7,7 @@ const route = useRoute()
 </script>
 
 <template>
-  <div class="iq" :class="{ 'chat-shell': route.meta.chat }">
+  <div class="iq" :class="{ 'chat-shell': route.meta.chat, 'chat-workspace-shell': route.name === 'chat' }">
     <a class="skip" href="#main">Skip to content</a>
     <header class="tool-header">
       <RouterLink :to="route.meta.chat ? '/chat' : toolsLink" aria-label="IAM-SRA home" style="display: contents">
@@ -38,4 +38,7 @@ main:focus { outline: none; }
 .chat-shell .tool-footer .eu { min-width: 0; max-width: 100%; }
 .chat-shell .tool-footer .eu img { max-width: 100%; height: auto; width: min(12rem, 100%); }
 .chat-shell .tool-footer .eu p { min-width: 0; overflow-wrap: anywhere; }
+.chat-workspace-shell{height:100dvh;min-height:0;overflow:hidden}
+.chat-workspace-shell>main{display:flex;flex:1;min-height:0;min-width:0;padding:0;overflow:hidden}
+.chat-workspace-shell>.tool-header,.chat-workspace-shell>.tool-footer{flex:0 0 auto}
 </style>

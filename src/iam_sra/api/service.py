@@ -497,7 +497,7 @@ class AssessmentService:
                 record.version += 1
                 return self._receipt(record, key, fingerprint, (200, {'session': self._view(record)}))
             self.adapter.validate_action(record.engine, action, cleaned)
-            if action in {'chat_message','chat_feedback','chat_question_feedback'} and isinstance(cleaned.get('text'),str):
+            if action in {'chat_message','chat_feedback','chat_question_feedback'} and isinstance(cleaned.get('text'),str) and cleaned.get('text'):
                 from ..privacy import register_screened_text
                 register_screened_text(record.engine,cleaned['text'])
             if changed:
@@ -505,6 +505,28 @@ class AssessmentService:
                 record.preview = {'id': secrets.token_hex(24), 'action': action,
                                   'data': cleaned, 'binding': self._binding(record)}
                 return self._receipt(record, key, fingerprint, (200, {'session': self._view(record)}))
+            if action == 'chat_question_feedback':
+                # Feedback is a privacy-screened, session-owned metadata edit.
+                # Commit it synchronously so it cannot occupy an inference
+                # worker or race a queued model generation.
+                chat=chat_session(record.engine)
+                old_version,old_view=record.version,record.view
+                old_feedback=deepcopy(chat.question_feedback)
+                old_receipts=deepcopy(record.receipts)
+                try:
+                    chat.record_question_feedback(cleaned.get('question_id') or cleaned.get('question_number'),
+                                                  cleaned.get('text',''))
+                    record.version+=1
+                    record.view=self.adapter.present(record.engine,record.id,record.version)
+                    return self._receipt(record,key,fingerprint,(200,{'session':self._view(record)}))
+                except ValueError:
+                    chat.question_feedback=old_feedback
+                    record.version,record.view,record.receipts=old_version,old_view,old_receipts
+                    raise APIError('invalid_action',409) from None
+                except Exception:
+                    chat.question_feedback=old_feedback
+                    record.version,record.view,record.receipts=old_version,old_view,old_receipts
+                    raise
             if action == 'reset':
                 # Factory/resource checks run without holding the shared store.
                 pass

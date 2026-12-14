@@ -140,7 +140,21 @@ def participant_view(chat):
         value['scale'] = public_scale(value['scale'])
     for name in ('suggestion', 'initial_suggestion'):
         item = value[name]
-        value[name] = {key: item[key] for key in ('status', 'level', 'explanation', 'boundary','gaps') if key in item} if item else None
+        if item:
+            public={key:item[key] for key in ('status','level','explanation','boundary','gaps') if key in item}
+            anchor=item.get('anchor')
+            if isinstance(anchor,dict) and isinstance(anchor.get('label'),str):
+                public['anchor']={'label':anchor['label']}
+            citations=item.get('citations')
+            if isinstance(citations,list):
+                public['citations']=[{'evidence_id':row['evidence_id']} for row in citations
+                                     if isinstance(row,dict) and isinstance(row.get('evidence_id'),str)][:4]
+            estimate=item.get('model_estimate')
+            if isinstance(estimate,dict):
+                public['model_estimate']={key:estimate[key] for key in ('status','profile_code','level','anchor_label')
+                                          if key in estimate}
+            value[name]=public
+        else:value[name]=None
     value['summary'] = [{key:row[key] for key in ('quote','question') if key in row}
                         for row in value['summary'] if 'quote' in row]
     value['answer_processing'].pop('evidence_id', None)

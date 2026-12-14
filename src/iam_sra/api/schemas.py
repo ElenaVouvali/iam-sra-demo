@@ -29,8 +29,9 @@ class ChatFeedback(Strict):
 
 
 class ChatQuestionFeedback(Strict):
-    question_number: int = Field(ge=1, le=1000)
-    text: str = Field(min_length=1, max_length=1200)
+    question_id: str | None = Field(default=None, pattern=r'^m[1-9]\d{0,5}$')
+    question_number: int | None = Field(default=None, ge=1, le=1000)
+    text: str = Field(default='', max_length=1200)
 
 
 class DeveloperAssessmentRetry(Strict):

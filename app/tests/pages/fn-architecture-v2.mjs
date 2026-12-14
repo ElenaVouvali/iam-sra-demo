@@ -52,14 +52,20 @@ export const flows = {
     await sendAndWait('No.', 'without a pilot sitting inside it')
     await sendAndWait('What is a drone?', 'without a pilot sitting inside it')
     await sendAndWait('Noise worries me, and who would handle complaints?', 'do not have verified information')
-    await sendAndWait('stop', 'Here is a copy of the points you shared')
-    await sendAndWait('no changes', 'assessment could not be completed')
+    await sendAndWait('stop', 'Is there anything you would like to correct or add')
+    expect(await page.$eval('.messages', el => !el.textContent.includes('Here is a copy of the points you shared')),
+      'The end-of-interview handoff should not reproduce a long automatic summary')
+    await sendAndWait('no changes', 'not a finding about your readiness')
     expect(await page.$eval('.messages', el => el.textContent.includes('This is not a finding about readiness')),
       'An unavailable mock assessment must not be presented as a readiness finding')
     await sendAndWait('no changes', 'recorded')
-    await page.waitForSelector('#reviewer-feedback')
+    await page.waitForSelector('.question-feedback-panel')
+    const feedbackId=await page.$eval('#feedback-question-select',el=>el.value)
+    expect(feedbackId,'A completed interviewer question should be available for partner feedback')
+    await page.$eval(`#question-feedback-${feedbackId}`,el=>{el.value='The question is relevant.';el.dispatchEvent(new Event('input',{bubbles:true}))})
+    await page.waitForFunction(()=>document.querySelector('.feedback-status')?.textContent.includes('Saved'),{timeout:10000})
     const downloaded = page.waitForResponse(response => response.url().includes('/export?format=jsonl'), { timeout: 10000 })
-    await clickText(page, 'button', 'Save')
+    await clickText(page, 'button', 'Save copy')
     const response = await downloaded
     expect(response.status() === 200, 'The browser download request failed')
     expect(response.headers()['content-type']?.includes('application/x-ndjson'),
@@ -69,6 +75,8 @@ export const flows = {
     const exported = await page.evaluate(async (url) => (await fetch(url.replace('format=jsonl', 'format=json'))).json(), response.url())
     expect(exported.export_profile === 'participant_conversation' && !exported.indicator_assessments,
       'The browser export should contain participant information only')
+    expect(exported.conversation.question_feedback[feedbackId]?.text==='The question is relevant.',
+      'The saved question comment should be included against the original message ID')
     await clickText(page, 'button', 'Restart')
     await page.$eval('dialog[open] .row button:last-child', el => el.click())
     await page.waitForSelector('[data-testid="chat-introduction"]')

@@ -5,18 +5,49 @@ import { useAssessment } from '@/composables/useAssessment'
 const emit=defineEmits(['session-change'])
 const props = defineProps({ developer: Boolean })
 const partnerReview = import.meta.env?.VITE_PARTNER_REVIEW === '1'
-const reviewerTools=ref(false), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
+const reviewPanelOpen=ref(partnerReview && window.matchMedia('(min-width: 821px)').matches), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
 const flow = useAssessment({ mode: 'chat', depth: 'short', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
-const { session, boot, operation, working, inferenceStatus, expired, ended: sessionEnded } = flow
+const { session, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
 defineExpose({refreshSession:()=>flow.act('refresh')})
 const chat = computed(() => session.value?.chat)
-const draft = ref(''), feedbackDraft = ref(''), questionFeedbackDrafts = ref({}), notice = ref(''), endDialog = ref(null), ending = ref(false)
+const draft = ref(''), questionFeedbackDrafts = ref({}), questionFeedbackState=ref({}), notice = ref(''), endDialog = ref(null), ending = ref(false)
 const ended = computed(() => chat.value?.stage === 'ended')
 const introducedSession = ref(null), conversationStart = ref(null)
+const followingConversation=ref(true), showJumpLatest=ref(false)
+const feedbackTimers=new Map()
 const introduction = computed(() => chat.value?.messages.find((m) => m.act === 'introduction'))
 const showIntroduction = computed(() => introduction.value && !sessionEnded.value
  && introducedSession.value !== session.value?.id && !chat.value.messages.some((m) => m.role === 'respondent'))
 const conversationMessages = computed(() => chat.value?.messages.filter((m) => m.act !== 'introduction') || [])
+function reviewable(message) {
+ if(message?.role!=='assistant') return false
+ if(typeof message.question_feedback_eligible==='boolean') return message.question_feedback_eligible
+ return ['question','authored_fallback'].includes(message.act)
+  || (['result_review','assessment_gap','correction','review_addition','review_clarification','scope_clarification','preference'].includes(message.act) && message.text?.includes('?'))
+}
+const eligibleQuestions = computed(() => (chat.value?.messages || []).filter(reviewable).map((message,index)=>({
+ ...message, question_number:message.question_feedback_number || index+1
+})))
+const latestQuestion = computed(() => eligibleQuestions.value.at(-1) || null)
+const selectedQuestion = computed(() => eligibleQuestions.value.find(row=>row.id===selectedQuestionId.value) || null)
+const selectedQuestionId=ref(null)
+const selectedQuestionIndex = computed(() => eligibleQuestions.value.findIndex(row=>row.id===selectedQuestionId.value))
+const selectedFeedback = computed(() => selectedQuestionId.value ? questionFeedbackDrafts.value[selectedQuestionId.value] ?? '' : '')
+const selectedFeedbackState = computed(() => selectedQuestionId.value ? questionFeedbackState.value[selectedQuestionId.value] || 'saved' : 'saved')
+const savedQuestionCount = computed(() => Object.values(chat.value?.question_feedback || {}).filter(row=>row?.text).length)
+const unsavedFeedback = computed(() => Object.values(questionFeedbackState.value).some(state=>state==='dirty'||state==='pending'||state==='saving'))
+const saveStatusText = computed(() => {
+ if(expired.value) return 'Session expired'
+ if(session.value?.preview) return 'Review the cleaned message before saving'
+ if(operation.error.value) return session.value?.retry_draft ? 'Not saved — retry available' : 'Offline — changes pending'
+ if(saveState.value==='sending') return 'Saving…'
+ if(saveState.value==='accepted') return 'Answer received — preparing response'
+ if(saveState.value==='uncertain') return 'Reconnecting…'
+ if(working.value) return 'Saving…'
+ if(draft.value.trim()) return 'Draft not sent'
+ if(unsavedFeedback.value) return 'Feedback pending'
+ return 'All changes saved'
+})
 const assessmentResultMessage = computed(() => [...conversationMessages.value].reverse()
  .find((message) => ['result_review', 'assessment_gap'].includes(message.act)))
 const supportingPassages = computed(() => {
@@ -31,9 +62,28 @@ const supportingPassages = computed(() => {
  })
 })
 watch(() => session.value?.version, () => emit('session-change',{id:session.value?.id,version:session.value?.version,busy:working.value}))
+watch(() => eligibleQuestions.value.map(row=>row.id).join(','), (value,previous='') => {
+ for(const row of eligibleQuestions.value){
+  if(!(row.id in questionFeedbackDrafts.value)) questionFeedbackDrafts.value[row.id]=chat.value?.question_feedback?.[row.id]?.text || ''
+ }
+ const oldLatest=previous.split(',').filter(Boolean).at(-1)
+ if(latestQuestion.value && (!selectedQuestionId.value || selectedQuestionId.value===oldLatest)) selectedQuestionId.value=latestQuestion.value.id
+},{immediate:true})
+watch(() => chat.value?.question_feedback, (value={}) => {
+ for(const [id,row] of Object.entries(value||{})){
+  if(!(id in questionFeedbackDrafts.value)) questionFeedbackDrafts.value[id]=row?.text || ''
+  questionFeedbackState.value[id]='saved'
+ }
+},{deep:true,immediate:true})
 watch(() => chat.value?.messages.at(-1)?.id, async () => {
- const el=conversationStart.value, bottom=!el || el.scrollHeight-el.scrollTop-el.clientHeight<80
- await nextTick(); if(bottom && conversationStart.value) conversationStart.value.scrollTop=conversationStart.value.scrollHeight
+ await nextTick()
+ if(followingConversation.value && conversationStart.value) conversationStart.value.scrollTop=conversationStart.value.scrollHeight
+ showJumpLatest.value=!followingConversation.value
+})
+watch(working,(busy,wasBusy)=>{
+ if(wasBusy && !busy){
+  for(const [id,state] of Object.entries(questionFeedbackState.value)) if(state==='pending') flushQuestionFeedback(id)
+ }
 })
 function composerKey(event) {
  if(event.key==='Enter' && !event.shiftKey && !event.isComposing){event.preventDefault();send()}
@@ -45,7 +95,7 @@ watch(working, (busy) => {
  clearTimeout(longWaitTimer); longWait.value = false
  if (busy) longWaitTimer = setTimeout(() => { longWait.value = true }, 30000)
 })
-onBeforeUnmount(() => clearTimeout(longWaitTimer))
+onBeforeUnmount(() => {clearTimeout(longWaitTimer);for(const timer of feedbackTimers.values())clearTimeout(timer)})
 async function beginConversation() {
  introducedSession.value = session.value.id
  await nextTick()
@@ -53,6 +103,10 @@ async function beginConversation() {
 }
 async function send() {
  if (!draft.value.trim() || working.value) return
+ if(partnerReview && !await flushAllQuestionFeedback()){
+  notice.value='Your answer was not sent because question feedback is still unsaved. Retry the feedback save or continue once connected.';return
+ }
+ if(working.value) return
  const submitted = draft.value
  pendingSend.value=true
  const ok = await flow.act('chat_message', { text: submitted })
@@ -62,27 +116,64 @@ async function send() {
  if (!session.value) return
  notice.value = ok ? 'Response ready below.' : 'Your draft is retained. Please check the error.'
 }
-async function submitFeedback() {
- if (working.value || chat.value?.reviewer_feedback) return
- const ok = await flow.act('chat_feedback', { text: feedbackDraft.value })
- if (ok) notice.value = feedbackDraft.value.trim() ? 'Thank you. Your feedback was recorded separately.' : 'Feedback skipped.'
+function setQuestionFeedback(event){
+ const id=selectedQuestionId.value
+ if(!id)return
+ questionFeedbackDrafts.value[id]=event.target.value
+ questionFeedbackState.value[id]='dirty'
+ const prior=feedbackTimers.get(id);if(prior)clearTimeout(prior)
+ if(working.value){questionFeedbackState.value[id]='pending';return}
+ feedbackTimers.set(id,setTimeout(()=>flushQuestionFeedback(id),850))
 }
-function questionNumber(message) {
- const match = /^m(\d+)$/.exec(message?.id || '')
- return match ? Number(match[1]) : null
+async function flushQuestionFeedback(id=selectedQuestionId.value){
+ if(!id || !(id in questionFeedbackDrafts.value))return true
+ const timer=feedbackTimers.get(id);if(timer)clearTimeout(timer);feedbackTimers.delete(id)
+ const selected=eligibleQuestions.value.find(row=>row.id===id)
+ if(!selected)return false
+ if(working.value){questionFeedbackState.value[id]='pending';return false}
+ const text=questionFeedbackDrafts.value[id]
+ const saved=chat.value?.question_feedback?.[id]?.text || ''
+ if(text===saved){questionFeedbackState.value[id]='saved';return true}
+ questionFeedbackState.value[id]='saving'
+ const ok=await flow.act('chat_question_feedback',{question_id:id,question_number:selected.question_number,text})
+ if(ok && !session.value?.preview){questionFeedbackState.value[id]='saved';return true}
+ questionFeedbackState.value[id]='pending';return false
 }
-function canCommentOnQuestion(message) {
- return (props.developer || partnerReview) && reviewerTools.value && message?.role === 'assistant' && message.act !== 'introduction' && message.text?.includes('?')
+async function flushAllQuestionFeedback(){
+ for(const [id,state] of Object.entries(questionFeedbackState.value))
+  if((state==='dirty'||state==='pending') && !await flushQuestionFeedback(id))return false
+ return true
 }
-async function submitQuestionFeedback(message) {
- const number = questionNumber(message), text = questionFeedbackDrafts.value[message.id]?.trim()
- if (!number || !text || working.value) return
- const ok = await flow.act('chat_question_feedback', { question_number: number, text })
- if (ok) notice.value = 'Question feedback saved separately from your answer and readiness result.'
+async function selectQuestion(id){
+ const old=selectedQuestionId.value
+ if(old && old!==id)await flushQuestionFeedback(old)
+ selectedQuestionId.value=id
+ reviewPanelOpen.value=true
+}
+function navigateQuestion(offset){
+ const next=eligibleQuestions.value[selectedQuestionIndex.value+offset]
+ if(next)selectQuestion(next.id)
+}
+async function jumpToLatest(){
+ followingConversation.value=true;showJumpLatest.value=false
+ await nextTick();if(conversationStart.value)conversationStart.value.scrollTop=conversationStart.value.scrollHeight
+}
+function conversationScrolled(){
+ const el=conversationStart.value;if(!el)return
+ followingConversation.value=el.scrollHeight-el.scrollTop-el.clientHeight<90
+ showJumpLatest.value=!followingConversation.value
 }
 async function confirmCleaned() {
+ const previewAction=session.value?.preview?.action
+ const previewData=session.value?.preview?.data
  const ok = await flow.act('confirm_cleaned', { preview_id: session.value.preview.id })
- if (ok && !session.value?.preview) draft.value = ''
+ if(ok && !session.value?.preview){
+  if(previewAction==='chat_message' && draft.value===previewData?.text)draft.value=''
+  if(previewAction==='chat_question_feedback' && previewData?.question_id){
+   const saved=chat.value?.question_feedback?.[previewData.question_id]?.text
+   if(saved!==undefined){questionFeedbackDrafts.value[previewData.question_id]=saved;questionFeedbackState.value[previewData.question_id]='saved'}
+  }
+ }
 }
 async function start() {
  await flow.initialize()
@@ -95,122 +186,169 @@ async function endSession() {
  ending.value = false
  if (ok) {
   draft.value = ''
+  questionFeedbackDrafts.value={};questionFeedbackState.value={};selectedQuestionId.value=null
+  for(const timer of feedbackTimers.values())clearTimeout(timer);feedbackTimers.clear()
   notice.value = 'This temporary session has ended. Downloaded copies remain with you.'
  }
 }
 async function save() {
+ if(working.value){notice.value='Wait for the current response to finish before downloading the latest committed copy.';return}
+ if(!await flushAllQuestionFeedback()){
+  notice.value='The latest copy was not downloaded because question feedback is still unsaved.';return
+ }
+ if(operation.error.value){notice.value='The latest copy was not downloaded because the session could not be reconciled.';return}
  const ok = await flow.act('export', { format: 'jsonl' })
  notice.value = ok ? 'JSONL copy downloaded. The interview remains open.' : 'The copy could not be downloaded. Please try again.'
 }
 async function conclude() {
+ if(partnerReview && !await flushAllQuestionFeedback()){
+  notice.value='The interview was not concluded because question feedback is still unsaved.';return
+ }
  endDialog.value.close()
  await flow.act('chat_message', { text: 'stop' })
 }
 async function restart() {
+ if(partnerReview && !await flushAllQuestionFeedback()){
+  notice.value='The interview was not restarted because question feedback is still unsaved.';return
+ }
  restartDialog.value.close()
  const ok = session.value ? await flow.reset() : await flow.act('new')
- if (ok) { draft.value = ''; introducedSession.value = null }
+ if (ok) {
+  draft.value = ''; introducedSession.value = null;selectedQuestionId.value=null
+  questionFeedbackDrafts.value={};questionFeedbackState.value={};followingConversation.value=true
+  for(const timer of feedbackTimers.values())clearTimeout(timer);feedbackTimers.clear()
+ }
 }
 onMounted(start)
 </script>
 
 <template>
  <AccessGate v-if="boot.error.value?.status === 403" @ready="start" />
- <article class="chat wrap" data-testid="chat-conversation">
-  <header><nav class="session-controls" aria-label="Session controls"><button class="btn secondary sm" :disabled="!session" @click="restartDialog.showModal()">Restart</button><button class="btn secondary sm" :disabled="!session" @click="endDialog.showModal()">End</button><button class="btn secondary sm" :disabled="!session || working" @click="save">Save</button></nav><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></header>
-  <section v-if="showIntroduction" class="introduction" aria-labelledby="chat-welcome-title" data-testid="chat-introduction">
-   <h2 id="chat-welcome-title">Before we begin</h2>
-   <details><summary>Full introduction and processing notice</summary><p>{{ introduction.text }}</p></details>
-   <p>This AI-assisted research conversation explores healthcare drone deliveries and what matters to you. You can ask questions, decline to answer, pause or leave at any time. Please avoid names, private addresses and sensitive details. Interpretations and results are provisional.</p>
-   <p v-if="operation.error.value" role="alert">{{ operation.error.value.userMessage }}</p>
-   <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
-   <div class="row"><button class="btn accent" :disabled="working" @click="beginConversation">Continue to the conversation</button></div>
-  </section>
-  <template v-else>
-  <div ref="conversationStart" class="conversation-scroll" tabindex="0" aria-label="Conversation history">
-  <p v-if="inferenceStatus?.mode === 'on_demand'" role="status">
-   <template v-if="inferenceStatus.state === 'loading'">Preparing your response…</template>
-   <template v-else-if="inferenceStatus.state === 'unavailable'">I could not prepare a response just now. Your earlier answers are safe; please try again shortly.</template>
-   <template v-else></template>
-  </p>
-  <p v-if="chat?.completion?.partial" role="status">This is a partial interview. Unexplored or uncertain points do not automatically lower readiness.</p>
-  <p v-if="chat?.completion?.evidence_sufficiency === 'unassessed'" role="status">This interview ended without a readiness assessment.</p>
-  <details class="sra-disclosure"><summary>Privacy, help and conversation options</summary>
-   <p>Please avoid names, contact details and sensitive information. This AI-assisted research prototype screens messages before processing. Your words are self-reports; generated interpretations and results are provisional.</p>
-   <p v-if="chat?.retention === 'authorised_browser_until_expiry'">Committed progress is retained until expiry. Refresh can resume it in this browser; closing the browser may lose ownership access. Save a JSONL copy to keep it. You can delete the conversation or download a copy. Nothing here enables training.</p>
-   <p v-else>Progress is temporary unless server persistence is configured. Browser restart resume is not guaranteed. Save a JSONL copy to keep your committed conversation. Nothing here enables training.</p>
-   <p>You can type “I don't know”, “skip this question”, “stop”, “simplify”, “go back”, “keep it short”, “more detail”, or ask to change topic. You do not need to remember commands; ordinary language is welcome. To see two alternative wordings, ask “show two ways of asking that”. English is the tested language.</p>
-   <p v-if="chat?.assisted">Facilitator mode: type the respondent's own words. Do not supply answers for them. This assistance is recorded in the report.</p>
-   <label v-if="developer || partnerReview"><input v-model="reviewerTools" type="checkbox" /> Show optional question-review tools</label>
-   <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
-
-  </details>
-  <p v-if="sessionEnded" role="status">Your temporary session has ended. Downloaded copies remain with you.</p>
-  <p v-if="boot.state.value === 'loading'" role="status">Opening the conversation…</p>
-  <div v-if="boot.error.value" role="alert"><p>{{ boot.error.value.userMessage }}</p><button class="btn secondary" @click="start">Retry opening</button></div>
-  <div v-if="expired" role="status"><p>Your temporary interview session has expired. Start a new conversation to continue.</p><button class="btn secondary" :disabled="working" @click="flow.act('new')">Start a new interview</button></div>
-  <div v-if="operation.error.value" role="alert"><p>{{ operation.error.value.userMessage }} Earlier answers are retained.</p><button class="btn secondary" :disabled="working" @click="session?.retry_draft ? flow.retry() : flow.act('refresh')">{{ session?.retry_draft ? 'Retry this response' : 'Refresh conversation' }}</button></div>
-  <div v-if="session?.retry_draft && !operation.error.value && !working" role="status">
-   <p>The last reply was interrupted. You can retry the saved message or type a new one.</p>
-   <button class="btn secondary" @click="flow.retry()">Retry saved message</button>
+ <article class="chat-workspace" data-testid="chat-conversation">
+  <header class="chat-topbar">
+   <div><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></div>
+   <nav class="session-controls" aria-label="Session controls">
+    <span class="save-status" role="status" aria-live="polite">{{ saveStatusText }}</span>
+    <button v-if="partnerReview" class="btn secondary sm" :aria-expanded="reviewPanelOpen" @click="reviewPanelOpen=!reviewPanelOpen">{{ reviewPanelOpen ? 'Hide question feedback' : 'Question feedback' }}</button>
+    <button class="btn secondary sm" :disabled="!session" @click="restartDialog.showModal()">Restart</button>
+    <button class="btn secondary sm" :disabled="!session" @click="endDialog.showModal()">End</button>
+    <button class="btn secondary sm" :disabled="!session || working" @click="save">Save copy</button>
+   </nav>
+  </header>
+  <div class="chat-stage" :class="{'with-feedback':partnerReview && reviewPanelOpen}">
+   <section class="chat-main">
+    <section v-if="showIntroduction" class="introduction" aria-labelledby="chat-welcome-title" data-testid="chat-introduction">
+     <h2 id="chat-welcome-title">Before we begin</h2>
+     <details><summary>Full introduction and processing notice</summary><p>{{ introduction.text }}</p></details>
+     <p>This AI-assisted research conversation explores healthcare drone deliveries and what matters to you. You can ask questions, decline to answer, pause or leave at any time. Please avoid names, private addresses and sensitive details. Interpretations and results are provisional.</p>
+     <p v-if="operation.error.value" role="alert">{{ operation.error.value.userMessage }}</p>
+     <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
+     <div class="row"><button class="btn accent" :disabled="working" @click="beginConversation">Continue to the conversation</button></div>
+    </section>
+    <template v-else>
+     <div ref="conversationStart" class="conversation-scroll" tabindex="0" aria-label="Conversation history" @scroll.passive="conversationScrolled">
+      <p v-if="inferenceStatus?.mode === 'on_demand'" role="status">
+       <template v-if="inferenceStatus.state === 'loading'">Preparing your response…</template>
+       <template v-else-if="inferenceStatus.state === 'unavailable'">I could not prepare a response just now. Your earlier answers are safe; please try again shortly.</template>
+      </p>
+      <p v-if="chat?.completion?.partial" role="status">This is a partial interview. Unexplored or uncertain points do not automatically lower readiness.</p>
+      <p v-if="chat?.completion?.evidence_sufficiency === 'unassessed'" role="status">This interview ended without a readiness assessment.</p>
+      <details class="sra-disclosure"><summary>Privacy, help and conversation options</summary>
+       <p>Please avoid names, contact details and sensitive information. This AI-assisted research prototype screens messages before processing. Your words are self-reports; generated interpretations and results are provisional.</p>
+       <p v-if="chat?.retention === 'authorised_browser_until_expiry'">Your progress is automatically saved after each accepted message and retained until this session expires. Refresh can resume it while the session remains valid. Save copy downloads a JSONL record; conclude keeps the record, while withdraw deletes the server session. Nothing here enables training.</p>
+       <p v-else>Progress is temporary unless server persistence is configured. The latest committed progress is automatically saved; browser restart resume is not guaranteed. Save copy downloads a JSONL record. Concluding keeps the record; withdrawing deletes the server session.</p>
+       <p>You can type “I don't know”, “skip this question”, “stop”, “simplify”, “go back”, “keep it short”, “more detail”, or ask to change topic. You do not need to remember commands; ordinary language is welcome. To see two alternative wordings, ask “show two ways of asking that”. English is the tested language.</p>
+       <p v-if="chat?.assisted">Facilitator mode: type the respondent's own words. Do not supply answers for them. This assistance is recorded in the report.</p>
+       <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
+      </details>
+      <p v-if="sessionEnded" role="status">Your temporary session has ended. Downloaded copies remain with you.</p>
+      <p v-if="boot.state.value === 'loading'" role="status">Opening the conversation…</p>
+      <div v-if="boot.error.value" role="alert"><p>{{ boot.error.value.userMessage }}</p><button class="btn secondary" @click="start">Retry opening</button></div>
+      <div v-if="expired" role="status"><p>Your temporary interview session has expired. Start a new conversation to continue.</p><button class="btn secondary" :disabled="working" @click="flow.act('new')">Start a new interview</button></div>
+      <div v-if="operation.error.value" role="alert"><p>{{ operation.error.value.userMessage }} Earlier answers are retained.</p><button class="btn secondary" :disabled="working" @click="session?.retry_draft ? flow.retry() : flow.act('refresh')">{{ session?.retry_draft ? 'Retry this response' : 'Refresh conversation' }}</button></div>
+      <div v-if="session?.retry_draft && !operation.error.value && !working" role="status"><p>The last reply was interrupted. Your accepted message is retained; choose when to retry it.</p><button class="btn secondary" @click="flow.retry()">Retry saved message</button></div>
+      <ol v-if="chat" class="messages" aria-label="Conversation">
+       <li v-for="message in conversationMessages" :key="message.id" :class="message.role" :data-message-id="message.id">
+        <span class="sr-only">{{ message.role === 'assistant' ? 'AI assistant' : 'You' }}</span>
+        <section v-if="chat?.suggestion && message.id === assessmentResultMessage?.id" class="assessment-result" aria-label="Assessment result">
+         <h2>{{ chat.suggestion.level ? 'Provisional result' : 'Assessment result' }}</h2>
+         <p v-if="chat.suggestion.level"><b>Provisional {{ {citizen:'CRL',organisational:'ORL',technical:'TRL'}[chat.profile] }} {{ chat.suggestion.level }} · {{ chat.suggestion.anchor?.label }}</b></p>
+         <template v-else-if="chat.suggestion.model_estimate"><p><b>Unvalidated model estimate: {{ chat.suggestion.model_estimate.profile_code }} {{ chat.suggestion.model_estimate.level }} · {{ chat.suggestion.model_estimate.anchor_label }}</b></p><p>This estimate is not a validated readiness result and is not treated as an accepted assessment.</p></template>
+         <p v-else-if="chat.suggestion.status === 'unavailable'">The assessment could not be completed because of a processing or permission problem. This is not a finding about readiness.</p>
+         <p v-else>No provisional number is shown because the interview did not establish enough reliable, relevant evidence for a defensible readiness level.</p>
+         <template v-if="chat.suggestion.level"><p>{{ chat.suggestion.explanation }}</p><p v-if="chat.suggestion.boundary">{{ chat.suggestion.boundary }}</p><p v-if="chat.suggestion.gaps?.length"><b>Important uncertainty:</b> {{ chat.suggestion.gaps.join(' ') }}</p>
+          <details v-if="supportingPassages.length"><summary>Why this result?</summary><article v-for="passage in supportingPassages" :key="passage.id"><p v-if="passage.question" class="muted">{{ passage.question }}</p><blockquote>{{ passage.text }}</blockquote></article></details>
+          <p v-if="chat.self_assessment_available" class="assessment-instruction">Please read the full scale below, then choose the level that best describes your current situation. You may choose this level or another one and explain your view.</p>
+         </template>
+        </section>
+        <p v-if="!(message.act==='result_review' && chat?.suggestion?.level)">{{ message.text }}</p>
+        <p v-if="message.resource?.id === 'easa_basics'"><a :href="message.resource.url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{{ message.resource.label }}</a></p>
+        <button v-if="partnerReview && reviewable(message)" class="review-message-button" type="button" @click="selectQuestion(message.id)">{{ selectedQuestionId===message.id ? 'Selected for feedback' : `Review question ${message.question_feedback_number || eligibleQuestions.findIndex(row=>row.id===message.id)+1}` }}</button>
+        <section v-if="(message.scale || chat?.scale) && ['scale_disclosure', 'methodology', 'self_assessment_scale'].includes(message.act)" aria-label="Scale disclosure"><h2>Readiness scale</h2><p>This registered scale describes levels of readiness. The tool's suggestion is provisional and based on the interview.</p><ol><li v-for="anchor in (message.scale || chat.scale).anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></section>
+       </li>
+       <li v-if="pendingSend" class="respondent" role="status">Answer received · preparing a reply…</li>
+      </ol>
+      <section v-if="chat?.pending_comparison" aria-label="Optional wording preference"><p v-for="(variant, index) in chat.pending_comparison.variants" :key="variant.response_id"><b>{{ index + 1 }}.</b> {{ variant.text }}</p></section>
+      <section v-if="chat?.initial_suggestion" aria-label="Initial provisional result"><h2>Initial result · reassessment not performed</h2><p>{{ chat.initial_suggestion.level ? `Initial provisional level ${chat.initial_suggestion.level}` : 'The initial result was an abstention.' }}</p><p>{{ chat.initial_suggestion.explanation }}</p><p>Additional information has been recorded separately. This has not been reassessed.</p></section>
+      <section v-if="chat?.participant_review" aria-label="Your review"><h2>Your review</h2><p>{{ chat.participant_review.text }}</p><p v-if="chat.participant_review.status==='agreed'">You agreed with the provisional result.</p><p v-else-if="chat.participant_review.status==='completed_without_numeric_result'">Your review is recorded; no numerical result was available.</p><p v-else-if="chat.participant_review.status==='pending_after_new_evidence'">Your additional information is recorded. The original result is preserved and has not been reassessed.</p><p v-else>Your self-assessment and comments are recorded separately from the model's provisional result.</p></section>
+      <div v-if="session?.preview" class="alert" data-testid="chat-cleaned-preview"><h2>Check the cleaned message</h2><p>Some private details were removed. Use this only if it still says what you meant.</p><p>{{ session.preview.fields.text }}</p><div class="row"><button class="btn secondary" :disabled="working" @click="confirmCleaned">Use cleaned message</button><button class="btn secondary" :disabled="working" @click="flow.act('discard_preview')">Return to editing</button></div></div>
+      <p v-if="working" role="status">{{ longWait ? 'Your response is still being prepared…' : 'AI assistant is preparing a reply…' }}</p>
+     </div>
+     <button v-if="showJumpLatest && !showIntroduction" class="jump-latest" @click="jumpToLatest">Jump to latest</button>
+     <form v-if="chat && !ended && !session.preview" class="composer" @submit.prevent="send">
+      <label for="chat-message">Your message</label><textarea id="chat-message" ref="composerInput" placeholder="Write your message..." v-model="draft" @keydown="composerKey" @input="grow" class="input" rows="1" maxlength="1800" aria-describedby="chat-hint" />
+      <p id="chat-hint" class="t-small">Write in your own words or ask a question. Enter sends; Shift+Enter adds a new line.</p><button class="btn accent" :disabled="working || !draft.trim()">Send</button>
+     </form>
+     <p v-if="notice" class="notice" role="status" aria-live="polite">{{ notice }}</p>
+    </template>
+   </section>
+   <aside v-if="partnerReview && reviewPanelOpen" class="question-feedback-panel" aria-labelledby="feedback-panel-title">
+    <header><div><h2 id="feedback-panel-title">Question feedback</h2><p>{{ savedQuestionCount }} of {{ eligibleQuestions.length }} questions reviewed</p></div><button class="panel-close" type="button" aria-label="Hide question feedback" @click="reviewPanelOpen=false">×</button></header>
+    <label for="feedback-question-select">Choose a question</label>
+    <select id="feedback-question-select" :value="selectedQuestionId || ''" @change="selectQuestion($event.target.value)">
+     <option v-if="!eligibleQuestions.length" value="">Questions will appear here</option>
+     <option v-for="question in eligibleQuestions" :key="question.id" :value="question.id">Question {{ question.question_number }} · {{ question.text.slice(0,72) }}{{ question.text.length>72?'…':'' }}</option>
+    </select>
+    <template v-if="selectedQuestion">
+     <p class="feedback-question-number">Question {{ selectedQuestion.question_number }}</p>
+     <blockquote class="feedback-question-text">{{ selectedQuestion.text }}</blockquote>
+     <label :for="`question-feedback-${selectedQuestion.id}`">Your comment</label>
+     <textarea :id="`question-feedback-${selectedQuestion.id}`" class="input feedback-editor" rows="8" maxlength="1200" :value="selectedFeedback" @input="setQuestionFeedback" @blur="flushQuestionFeedback(selectedQuestion.id)" placeholder="Was it clear, relevant, or repetitive?" />
+     <p class="feedback-status" role="status" aria-live="polite">{{ selectedFeedbackState==='saving' ? 'Saving…' : selectedFeedbackState==='pending' || selectedFeedbackState==='dirty' ? 'Not saved yet' : chat?.question_feedback?.[selectedQuestion.id] ? 'Saved · separate from readiness evidence' : 'No feedback saved' }}</p>
+     <button v-if="selectedFeedbackState==='pending' && !working" class="btn secondary sm" type="button" @click="flushQuestionFeedback(selectedQuestion.id)">Retry feedback save</button>
+     <div class="feedback-navigation"><button class="btn secondary sm" :disabled="selectedQuestionIndex<=0" @click="navigateQuestion(-1)">Previous</button><button class="btn secondary sm" :disabled="selectedQuestionIndex<0 || selectedQuestionIndex>=eligibleQuestions.length-1" @click="navigateQuestion(1)">Next</button></div>
+     <button v-if="latestQuestion && selectedQuestion.id!==latestQuestion.id" class="latest-question" @click="selectQuestion(latestQuestion.id)">Return to latest question</button>
+    </template>
+    <p v-else class="feedback-empty">The interviewer's questions will be available here for comments.</p>
+    <p class="feedback-separation">Comments are saved separately and are never used as interview evidence or in readiness scoring.</p>
+   </aside>
   </div>
-  <ol v-if="chat" class="messages" aria-label="Conversation">
-   <li v-for="message in conversationMessages" :key="message.id" :class="message.role">
-    <span class="sr-only">{{ message.role === 'assistant' ? 'AI assistant' : 'You' }}</span>
-  <section v-if="chat?.suggestion && message.id === assessmentResultMessage?.id" aria-label="Assessment result"><h2>{{ chat.suggestion.level ? 'Provisional result' : 'Assessment result' }}</h2><p v-if="chat.suggestion.level"><b>Provisional {{ {citizen:'CRL',organisational:'ORL',technical:'TRL'}[chat.profile] }} {{ chat.suggestion.level }} · {{ chat.suggestion.anchor?.label }}</b></p><template v-else-if="chat.suggestion.model_estimate"><p><b>Unvalidated model estimate: {{ chat.suggestion.model_estimate.profile_code }} {{ chat.suggestion.model_estimate.level }} · {{ chat.suggestion.model_estimate.anchor_label }}</b></p><p>This is not a validated readiness result. Please use the registered scale and your own review; this estimate is not treated as an accepted assessment.</p></template><p v-else-if="chat.suggestion.status === 'unavailable'">The assessment could not be completed because of a processing or permission problem. This is not a finding about readiness.</p><p v-else>No provisional number is shown because the interview did not establish enough reliable, relevant evidence for a defensible readiness level.</p><template v-if="chat.suggestion.level"><p>{{ chat.suggestion.explanation }}</p><p v-if="chat.suggestion.boundary">{{ chat.suggestion.boundary }}</p><p v-if="chat.suggestion.gaps?.length"><b>Important uncertainty:</b> {{ chat.suggestion.gaps.join(' ') }}</p><details v-if="supportingPassages.length"><summary>Why this result?</summary><article v-for="passage in supportingPassages" :key="passage.id"><p v-if="passage.question" class="muted">{{ passage.question }}</p><blockquote>{{ passage.text }}</blockquote></article></details></template></section>
-    <p>{{ message.text }}</p>
-    <p v-if="message.resource?.id === 'easa_basics'"><a :href="message.resource.url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{{ message.resource.label }}</a></p>
-    <details v-if="canCommentOnQuestion(message)" class="question-feedback">
-     <summary>{{ chat?.question_feedback?.[message.id] ? 'Question feedback (saved)' : 'Leave feedback on this question' }}</summary>
-     <label :for="`question-feedback-${message.id}`">Optional reviewer comment</label>
-     <p v-if="chat?.question_feedback?.[message.id]" class="saved-question-feedback">Saved comment: “{{ chat.question_feedback[message.id].text }}”</p>
-     <textarea :id="`question-feedback-${message.id}`" v-model="questionFeedbackDrafts[message.id]" class="input" rows="2" maxlength="1200" placeholder="Was this question clear, relevant or repetitive?" />
-     <p class="t-small">Saved separately from the respondent's answer and readiness evidence.</p>
-     <button class="btn secondary sm" :disabled="working || !questionFeedbackDrafts[message.id]?.trim()" @click="submitQuestionFeedback(message)">{{ chat?.question_feedback?.[message.id] ? 'Update feedback' : 'Save feedback' }}</button>
-    </details>
-  <section v-if="(message.scale || chat?.scale) && ['scale_disclosure', 'methodology', 'self_assessment_scale'].includes(message.act)" aria-label="Scale disclosure"><h2>Readiness scale</h2><p>This registered scale describes levels of readiness. The tool's suggestion is provisional and based on the interview.</p><ol><li v-for="anchor in (message.scale || chat.scale).anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></section>
-
-   </li>
-   <li v-if="pendingSend" class="respondent" role="status">Message sent · preparing a reply…</li>
-  </ol>
-  <section v-if="chat?.pending_comparison" aria-label="Optional wording preference">
-   <p v-for="(variant, index) in chat.pending_comparison.variants" :key="variant.response_id"><b>{{ index + 1 }}.</b> {{ variant.text }}</p>
-  </section>
-  <section v-if="chat?.initial_suggestion" aria-label="Initial provisional result"><h2>Initial result · review pending</h2><p>{{ chat.initial_suggestion.level ? `Initial provisional level ${chat.initial_suggestion.level}` : 'The initial result was an abstention.' }}</p><p>{{ chat.initial_suggestion.explanation }}</p><p>Additional information has been recorded separately. This has not been reassessed.</p></section>
-  <section v-if="chat?.participant_review" aria-label="Your review"><h2>Your review</h2><p>{{ chat.participant_review.text }}</p><p>{{ chat.participant_review.status === 'agreed' ? 'You explicitly agreed with the provisional result.' : chat.participant_review.status === 'completed_without_numeric_result' ? 'Completed without a numeric result.' : 'Review pending. Your view and additional evidence are recorded separately; the initial result is unchanged.' }}</p></section>
-  <div v-if="session?.preview" class="alert" data-testid="chat-cleaned-preview"><h2>Check the cleaned message</h2><p>Some private details were removed. Use this only if it still says what you meant.</p><p>{{ session.preview.fields.text }}</p><div class="row"><button class="btn secondary" :disabled="working" @click="confirmCleaned">Use cleaned message</button><button class="btn secondary" :disabled="working" @click="flow.act('discard_preview')">Return to editing</button></div></div>
-  <p v-if="working" role="status">{{ longWait ? 'Your response is still being prepared…' : 'AI assistant is preparing a reply…' }}</p>
-  </div>
-  <form v-if="chat && !ended && !session.preview" class="composer" @submit.prevent="send">
-   <label for="chat-message">Your message</label><textarea id="chat-message" ref="composerInput" placeholder="Write your message..." v-model="draft" @keydown="composerKey" @input="grow" class="input" rows="1" maxlength="1800" aria-describedby="chat-hint" />
-   <p id="chat-hint" class="t-small">Write in your own words or ask a question. Enter sends; Shift+Enter adds a new line.</p>
-   <button class="btn accent" :disabled="working || !draft.trim()">Send</button>
-  </form>
-  <details v-if="ended && chat?.participant_review"><summary>Explore your questions further</summary><p>The baseline assessment is complete. Further learning is separate from this result; it does not increase readiness automatically. A new assessment would be needed to evaluate later progress.</p></details>
-  <section v-if="ended && chat?.participant_review && !chat?.reviewer_feedback" class="composer" aria-label="Optional feedback about the conversation">
-   <h2>Optional feedback about this conversation</h2><p>Would you like to tell us whether the questions were clear, repetitive, helpful or difficult to answer? This does not change your interview answers or result.</p>
-   <label for="reviewer-feedback">Your feedback (optional)</label><textarea id="reviewer-feedback" v-model="feedbackDraft" class="input" rows="3" maxlength="1200" />
-   <div class="row"><button class="btn accent" :disabled="working" @click="submitFeedback">{{ feedbackDraft.trim() ? 'Send feedback' : 'Skip feedback' }}</button></div>
-  </section>
-  <p v-if="ended && chat?.reviewer_feedback" role="status">{{ chat.reviewer_feedback.provided ? 'Thank you. Your optional feedback is stored separately from the readiness evidence.' : 'Optional feedback skipped.' }}</p>
-
-  <p class="notice" role="status" aria-live="polite">{{ notice }}</p>
-
-  </template>
   <dialog ref="restartDialog" aria-labelledby="restart-title"><h2 id="restart-title">Restart the conversation?</h2><p>This clears your conversation and assessment progress. Save a copy first if you want to keep it.</p><div class="row"><button class="btn secondary" :disabled="working" @click="save">Save a copy</button><button class="btn secondary" @click="restartDialog.close()">Cancel</button><button class="btn secondary" @click="restart">Restart</button></div></dialog>
   <dialog ref="endDialog" aria-labelledby="chat-end-title"><h2 id="chat-end-title">End the conversation?</h2><p>Conclude to retain your partial or complete record. Withdraw to delete this server session. Downloaded copies remain with you.</p><p v-if="working">A reply is pending. You can withdraw now, or close this page and return to the committed interview while retention permits.</p><div class="row"><button class="btn secondary" @click="endDialog.close()">Keep talking</button><button class="btn secondary" :disabled="working || ended" @click="conclude">Conclude interview</button><button class="btn secondary" @click="endSession">Withdraw and delete</button></div></dialog>
  </article>
 </template>
 <style scoped>
-.chat{display:flex;flex-direction:column;height:calc(100dvh - 11rem);min-height:26rem;max-width:56rem;margin:auto;padding:var(--sp4);overflow-wrap:anywhere;gap:var(--sp2)}
-.chat header h1{font-size:var(--fs-h2);margin:0}.chat header p,.t-small{color:var(--c-slate);font-size:var(--fs-caption)}
-.session-controls{display:flex;justify-content:flex-end;gap:var(--sp2);margin-bottom:var(--sp2)}
-.conversation-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:var(--sp2)}
-.messages{list-style:none;padding:0;margin:0}.messages>li{width:fit-content;max-width:90%;padding:var(--sp4);margin:var(--sp3) 0;border-radius:var(--r-lg);line-height:1.6}.messages>.respondent{margin-left:auto;background:var(--c-a50)}
+.chat-workspace{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;min-width:0;margin:0;padding:clamp(.5rem,1.3vw,1.25rem);gap:var(--sp2);overflow:hidden}
+.chat-topbar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp3);flex:0 0 auto;min-width:0}
+.chat-topbar h1{font-size:var(--fs-h2);margin:0}.chat-topbar p,.t-small{color:var(--c-slate);font-size:var(--fs-caption);margin-block:.15rem}
+.session-controls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:var(--sp2)}
+.save-status{font-size:var(--fs-caption);color:var(--c-slate);white-space:nowrap;margin-inline-end:var(--sp2)}
+.chat-stage{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-width:0;min-height:0;gap:var(--sp3)}
+.chat-stage.with-feedback{grid-template-columns:minmax(0,7fr) minmax(18rem,3fr)}
+.chat-main{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.conversation-scroll{flex:1;min-height:0;min-width:0;overflow-y:auto;overscroll-behavior:contain;padding:var(--sp2) clamp(.25rem,1vw,.8rem);scrollbar-gutter:stable}
+.messages{list-style:none;padding:0;margin:0}.messages>li{width:fit-content;max-width:min(78ch,94%);padding:var(--sp3) var(--sp4);margin:var(--sp3) 0;border-radius:var(--r-lg);line-height:1.65;overflow-wrap:anywhere}.messages>.respondent{margin-left:auto;background:var(--c-a50)}
 .messages p,blockquote,.introduction p{white-space:pre-wrap}.sra-disclosure{font-size:var(--fs-caption);margin-bottom:var(--sp3)}
-.composer{flex-shrink:0;display:grid;grid-template-columns:1fr auto;gap:var(--sp2);padding:var(--sp3);border:var(--bw) solid var(--c-light);border-radius:var(--r-lg);background:var(--c-surface)}
-.composer label,.composer .t-small{grid-column:1/-1}.composer textarea{width:100%;min-height:2.5rem;max-height:11rem;resize:none}.composer button{align-self:end;grid-column:2;grid-row:2}.composer textarea{grid-column:1;grid-row:2}.composer .t-small{grid-row:3}.introduction{overflow-y:auto}.row{display:flex;flex-wrap:wrap;gap:var(--sp2)}
-.chat .btn{min-height:2.5rem;white-space:normal}.notice{font-size:var(--fs-caption);margin:0}.notice:empty{display:none}dialog{max-width:min(32rem,94vw);border:var(--bw) solid var(--c-light);border-radius:var(--r-lg);padding:var(--sp6)}
-.chat :is(button,summary,textarea,a,[tabindex]):focus-visible{outline:var(--ring) solid var(--c-azure);outline-offset:var(--sp1)}
-@media(max-width:600px){.chat{padding:var(--sp2);height:calc(100dvh - 13rem)}.messages>li{max-width:96%;padding:var(--sp3)}.session-controls{justify-content:flex-end}.chat header h1{font-size:1.35rem}}
+.composer{flex:0 0 auto;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--sp2);padding:var(--sp3);border:var(--bw) solid var(--c-light);border-radius:var(--r-lg);background:var(--c-surface);box-shadow:var(--sh-sm)}
+.composer label,.composer .t-small{grid-column:1/-1}.composer textarea{width:100%;min-height:2.8rem;max-height:11rem;resize:vertical}.composer button{align-self:end;grid-column:2;grid-row:2}.composer textarea{grid-column:1;grid-row:2}.composer .t-small{grid-row:3}.introduction{overflow-y:auto;max-width:68rem;padding:clamp(1rem,3vw,3rem)}.row{display:flex;flex-wrap:wrap;gap:var(--sp2)}
+.chat-workspace .btn{min-height:2.5rem;white-space:normal}.notice{font-size:var(--fs-caption);margin:0}.notice:empty{display:none}.chat-workspace dialog{max-width:min(32rem,94vw);border:var(--bw) solid var(--c-light);border-radius:var(--r-lg);padding:var(--sp6)}
+.chat-workspace :is(button,summary,textarea,a,select,[tabindex]):focus-visible{outline:var(--ring) solid var(--c-azure);outline-offset:var(--sp1)}
+.question-feedback-panel{display:flex;flex-direction:column;gap:var(--sp3);min-width:0;min-height:0;overflow:auto;padding:var(--sp4);border:var(--bw) solid var(--c-a100);border-radius:var(--r-lg);background:var(--c-surface)}
+.question-feedback-panel>header{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--sp2)}.question-feedback-panel h2{font-size:var(--fs-card);margin:0}.question-feedback-panel header p,.feedback-status,.feedback-separation{font-size:var(--fs-caption);color:var(--c-slate);margin:0}
+.question-feedback-panel label{font-size:var(--fs-caption);font-weight:600}.question-feedback-panel select,.feedback-editor{width:100%;min-width:0}.question-feedback-panel select{min-height:2.5rem;padding:var(--sp2);border:var(--bw) solid var(--c-light);border-radius:var(--r-sm);background:var(--c-surface);color:inherit}
+.feedback-question-number{font-size:var(--fs-caption);font-weight:600;color:var(--c-slate);margin:0}.feedback-question-text{margin:0;padding:var(--sp3);border-inline-start:.2rem solid var(--c-coral);background:var(--c-a50);white-space:pre-wrap;overflow-wrap:anywhere}
+.feedback-editor{min-height:9rem;max-height:35vh;resize:vertical}.feedback-navigation{display:flex;justify-content:space-between;gap:var(--sp2)}.latest-question,.panel-close,.review-message-button,.jump-latest{border:0;background:transparent;color:var(--c-azure);text-decoration:underline;text-underline-offset:.15em;cursor:pointer}.panel-close{font-size:1.5rem;line-height:1}.review-message-button{font-size:var(--fs-caption);padding:0}.messages>li.assistant .review-message-button{display:block;margin-top:var(--sp2)}.jump-latest{position:absolute;z-index:2;bottom:7.5rem;left:calc(35% - 3rem);padding:var(--sp2) var(--sp3);border-radius:var(--r-lg);background:var(--c-surface);box-shadow:var(--sh-sm)}
+.assessment-result{padding:var(--sp4);border:var(--bw) solid var(--c-a100);border-radius:var(--r-lg);background:var(--c-a50)}.assessment-result h2{font-size:var(--fs-card);margin-block-start:0}.assessment-result details{margin-block:var(--sp3)}.assessment-result blockquote{margin:var(--sp2) 0;padding-inline-start:var(--sp3);border-inline-start:.15rem solid var(--c-coral)}.assessment-instruction{font-weight:500}.assessment-result+ p{margin-block-start:0}.feedback-empty{color:var(--c-slate)}
+@media(max-width:820px){.chat-stage.with-feedback{position:relative;grid-template-columns:minmax(0,1fr)}.question-feedback-panel{position:absolute;z-index:4;left:var(--sp2);right:var(--sp2);bottom:calc(var(--sp2) + 5.5rem);max-height:min(42dvh,26rem);box-shadow:var(--sh-sm)}.chat-topbar{align-items:flex-start}.chat-topbar h1{font-size:1.3rem}.chat-workspace{padding:var(--sp2)}.messages>li{max-width:96%}.jump-latest{left:50%;transform:translateX(-50%)}}
+@media(max-width:520px){.chat-topbar{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp2)}.session-controls{justify-content:flex-start}.save-status{flex-basis:100%}.session-controls .btn{min-height:2.2rem;padding-inline:var(--sp2)}.question-feedback-panel{max-height:38dvh;padding:var(--sp3);bottom:calc(var(--sp2) + 5rem)}.feedback-editor{min-height:5rem}.messages>li{padding:var(--sp3)}.composer{padding:var(--sp2)}.composer textarea{max-height:8rem}.introduction{padding:var(--sp3)}}
 </style>

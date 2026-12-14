@@ -78,14 +78,17 @@ def test_profile_onboarding_natural_turn_evidence_review_and_score(profile,selec
     chat.finish('synthetic_test',score_client)
     assert chat.assessment_evidence_review is None
     assert chat.stage=='summary'
-    assert chat.view()['summary'] and all(row['quote'] for row in chat.view()['summary'])
+    assert chat.view()['summary']==[]
     chat.send('no changes',chat_client,indicator_client,score_client)
     assert chat.assessment_evidence_review['status']=='completed'
     assert chat.stage=='review'
     assert chat.suggestion['status']=='suggested'
     assert chat.suggestion['level']==4
     assert len(chat.indicator_results)==15
-    assert participant_view(chat)['suggestion']['level']==4
+    public_result=participant_view(chat)['suggestion']
+    assert public_result['level']==4
+    assert public_result['anchor']['label']==chat.suggestion['anchor']['label']
+    assert public_result['citations'][0]['evidence_id']==chat.suggestion['citations'][0]['evidence_id']
     assert research_record(chat)['assessment_evidence_review']['status']=='completed'
     assert any('dialogue' in request for request in calls if 'anchors' in request)
     score_request=next(request for request in calls if 'anchors' in request)

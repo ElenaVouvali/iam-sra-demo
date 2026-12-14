@@ -27,16 +27,19 @@ function node(type, text = '') {
 async function mount(initial = snapshot(), env = {}) {
  const calls = [], session = Vue.shallowRef(initial)
  const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(null) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
-  working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), initialize: async () => {},
+  working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), saveState: Vue.ref('saved'), initialize: async () => {},
   reset: async () => { calls.push({ action: 'reset' }); session.value = snapshot(); return true },
   act: async (action, data) => {
    calls.push({ action, data })
+   if (action === 'chat_question_feedback') session.value = { ...session.value, version: session.value.version + 1,
+    chat: { ...session.value.chat, question_feedback: { ...(session.value.chat.question_feedback || {}),
+     ...(data.text ? { [data.question_id]: { question_number: data.question_number, text: data.text } } : Object.fromEntries(Object.entries(session.value.chat.question_feedback || {}).filter(([id])=>id!==data.question_id))) } } }
    if (action === 'chat_message') session.value = { ...session.value, chat: { ...session.value.chat, response_options: [],
     messages: [...session.value.chat.messages, { id: 'm4', role: 'respondent', text: data.text },
      { id: 'm5', role: 'assistant', act: 'question', text: 'Which EU city or urban area?' }] } }
    return true
   } }
- const context = vm.createContext({ location: { search: '' }, URLSearchParams, setTimeout, clearTimeout })
+ const context = vm.createContext({ location: { search: '' }, window:{matchMedia:()=>({matches:true})}, URLSearchParams, setTimeout, clearTimeout })
  const component = new vm.SourceTextModule(compiled, { context, initializeImportMeta(meta) { meta.env = env } })
  const vueModule = new vm.SyntheticModule(Object.keys(Vue), function () {
   for (const [key, value] of Object.entries(Vue)) this.setExport(key, value)
@@ -74,15 +77,63 @@ test('participant information precedes free-text conversation without a model re
   assert.ok(ui.byId('chat-message')); assert.equal(ui.calls.length, 0)
   assert.equal(ui.all().filter(n => n.props.type === 'radio').length, 0)
   assert.ok(!ui.text().includes('Show optional question-review tools'))
+  assert.ok(!ui.text().includes('Question feedback'))
+  assert.equal(ui.all().some(n=>n.type==='textarea' && n.props.id==='reviewer-feedback'),false)
  } finally { ui.unmount() }
 })
 test('partner-review build exposes optional question feedback tools', async () => {
  const ui = await mount(snapshot(), { VITE_PARTNER_REVIEW: '1' })
  try {
   await ui.click(ui.button('Continue to the conversation'))
-  assert.ok(ui.text().includes('Show optional question-review tools'))
+  assert.ok(ui.text().includes('Hide question feedback'))
+  assert.ok(ui.text().includes('Question feedback'))
+  assert.ok(ui.byId('question-feedback-m3'))
  }
  finally { ui.unmount() }
+})
+test('question feedback saves against the immutable question ID and stays outside the answer', async () => {
+ const ui=await mount(snapshot([],true),{VITE_PARTNER_REVIEW:'1'})
+ try{
+  const field=ui.byId('question-feedback-m3')
+  assert.ok(field)
+  field.props.onInput({target:{value:'Clear and relevant.'}});await Vue.nextTick()
+  await field.props.onBlur()
+  const save=ui.calls.find(call=>call.action==='chat_question_feedback')
+  assert.equal(save.data.question_id,'m3');assert.equal(save.data.question_number,1);assert.equal(save.data.text,'Clear and relevant.')
+  assert.ok(!ui.flow.session.value.chat.messages.some(row=>row.text==='Clear and relevant.'))
+ }finally{ui.unmount()}
+})
+test('switching review targets saves and restores each question draft independently', async()=>{
+ const initial=snapshot([],true)
+ initial.chat.messages.push({id:'m4',role:'assistant',act:'question',text:'What would help you decide?',question_feedback_eligible:true,question_feedback_number:2})
+ const ui=await mount(initial,{VITE_PARTNER_REVIEW:'1'})
+ try{
+  const first=ui.byId('question-feedback-m4')
+  first.props.onInput({target:{value:'Latest question comment.'}})
+  const select=ui.all().find(n=>n.type==='select')
+  await select.props.onChange({target:{value:'m3'}});await Vue.nextTick()
+  assert.ok(ui.calls.some(row=>row.action==='chat_question_feedback'&&row.data.question_id==='m4'))
+  assert.ok(ui.byId('question-feedback-m3'))
+  await select.props.onChange({target:{value:'m4'}});await Vue.nextTick()
+  assert.equal(ui.byId('question-feedback-m4').props.value,'Latest question comment.')
+ }finally{ui.unmount()}
+})
+test('feedback edited during generation stays bound to its original question and saves afterward',async()=>{
+ const ui=await mount(snapshot([],true),{VITE_PARTNER_REVIEW:'1'})
+ try{
+  const field=ui.byId('question-feedback-m3')
+  ui.flow.working.value=true
+  field.props.onInput({target:{value:'This earlier question was unclear.'}})
+  ui.flow.session.value={...ui.flow.session.value,chat:{...ui.flow.session.value.chat,messages:[...ui.flow.session.value.chat.messages,
+   {id:'m4',role:'assistant',act:'question',text:'What would help next?',question_feedback_eligible:true,question_feedback_number:2}]}}
+  await Vue.nextTick()
+  ui.flow.working.value=false
+  await Vue.nextTick();await Vue.nextTick()
+  const write=ui.calls.find(call=>call.action==='chat_question_feedback')
+  assert.equal(write.data.question_id,'m3')
+  assert.equal(write.data.text,'This earlier question was unclear.')
+  assert.equal(ui.all().find(n=>n.type==='select').props.value,'m4')
+ }finally{ui.unmount()}
 })
 test('Save exports one JSONL copy without submitting an answer', async () => {
  const ui = await mount(snapshot([], true))
@@ -167,11 +218,26 @@ test('validated result passages stay collapsed and resolve from original message
   assert.ok(ui.text().includes('Why this result?'))
   assert.ok(ui.text().includes('What evidence would help you compare the options?'))
   assert.ok(ui.text().includes('I would compare delivery time, safety, noise and the road alternative.'))
+  assert.equal(ui.text().split('A concise supported result.').length-1,1)
+  assert.equal(ui.text().split('The adjacent level requires evidence of actual influence.').length-1,1)
   assert.ok(!ui.text().includes('This model-generated quotation must not be used.'))
   assert.ok(!ui.text().includes('Your responses so far'))
   const disclosure=ui.all().find(n=>n.type==='details' && ui.text(n).includes('Why this result?'))
   assert.ok(disclosure); assert.equal(disclosure.props.open,undefined)
  }finally{ui.unmount()}
+})
+test('the structured score card uses the registered label for citizen, organisation and technology',async()=>{
+ for(const [profile,code,label,level] of [['citizen','CRL','Awareness',2],['organisational','ORL','Planning',4],['technical','TRL','Demonstration',6]]){
+  const initial=snapshot([],true)
+  Object.assign(initial.chat,{profile,self_assessment_available:true,suggestion:{status:'suggested',level,anchor:{label},explanation:`${code} explanation`,boundary:'Adjacent boundary.'}})
+  initial.chat.messages.push({id:'m9',role:'assistant',act:'result_review',text:'Please review the scale and choose your view.'})
+  const ui=await mount(initial)
+  try{
+   assert.ok(ui.text().includes(`Provisional ${code} ${level} · ${label}`))
+   assert.ok(ui.text().includes('Please read the full scale below'))
+   assert.ok(!ui.text().includes('Please review the scale and choose your view.'))
+  }finally{ui.unmount()}
+ }
 })
 test('scientific abstention is distinct from assessment processing failure', async () => {
  for (const [status, expected] of [
@@ -211,11 +277,7 @@ test('post-review UX feedback is optional and sent through the separate feedback
  Object.assign(initial.chat, { stage: 'ended', profile: 'citizen', participant_review: { status: 'agreed' }, reviewer_feedback: null })
  const ui = await mount(initial)
  try {
-  assert.ok(ui.text().includes('does not change your interview answers or result'))
-  const field = ui.all().find((n) => n.type === 'textarea' && n.props.id === 'reviewer-feedback')
-  field.value = 'The questions were clear.'; field.listeners.input({ target: field }); await Vue.nextTick()
-  await ui.click(ui.button('Send feedback'))
-  assert.equal(ui.calls.at(-1).action, 'chat_feedback')
-  assert.equal(ui.calls.at(-1).data.text, 'The questions were clear.')
+  assert.ok(!ui.text().includes('does not change your interview answers or result'))
+  assert.equal(ui.all().some(n=>n.type==='textarea' && n.props.id==='reviewer-feedback'),false)
  } finally { ui.unmount() }
 })

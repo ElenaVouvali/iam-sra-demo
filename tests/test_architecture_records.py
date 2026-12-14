@@ -218,6 +218,83 @@ def test_chat_refresh_jsonl_export_and_ttl_expiry_are_owner_scoped(tmp_path):
         service.close()
 
 
+def test_question_feedback_is_synchronous_private_versioned_and_restart_persistent(tmp_path):
+    service=new_service(tmp_path)
+    app=application(service)
+    browser=Browser(app)
+    created=browser.new({'mode':'chat'})
+    sid=created['id']
+    other_browser=Browser(app)
+    other_sid=other_browser.new({'mode':'chat'})['id']
+    assert browser.client.get(f'/v1/sessions/{other_sid}').status_code==404
+    record=service.records[sid]
+    chat=record.engine
+    question=next(row for row in chat.messages if row.get('question_feedback_eligible'))
+    before_calls=chat.calls
+    before_revision=chat.revision
+    before_evidence=deepcopy(chat.active_evidence())
+    before_jobs=set(service.jobs)
+    number=question['question_feedback_number']
+    # Message IDs are resolved only inside the owned session URL. A foreign
+    # session's unused ID cannot be injected into this session's feedback map.
+    other_question=next(row for row in service.records[other_sid].engine.messages
+                        if row.get('question_feedback_eligible'))
+    response=browser.submit('chat_question_feedback',{'question_id':'m999999',
+        'text':'This must not attach to another session.'})
+    assert response.status_code==409
+    assert other_question['id'] not in service.records[other_sid].engine.question_feedback
+    sensitive=browser.submit('chat_question_feedback',{'question_id':question['id'],
+        'text':'Please email sample@example.org about this question.'})
+    assert sensitive.status_code==200
+    preview=browser.read()['preview']
+    assert preview['action']=='chat_question_feedback'
+    assert 'sample@example.org' not in json.dumps(browser.read())
+    assert question['id'] not in chat.question_feedback
+    assert chat.calls==before_calls and chat.revision==before_revision
+    browser.act('discard_preview')
+    response=browser.submit('chat_question_feedback',{'question_id':question['id'],
+        'question_number':number,'text':'Please clarify the purpose of this question.'})
+    assert response.status_code==200,response.json
+    assert set(service.jobs)==before_jobs
+    assert chat.calls==before_calls and chat.revision==before_revision
+    assert chat.active_evidence()==before_evidence
+    saved=browser.read()['chat']['question_feedback'][question['id']]
+    assert saved['question_number']==number
+    assert saved['text']=='Please clarify the purpose of this question.'
+    assert saved['evidence'] is False and saved['readiness_evidence'] is False
+    exported=browser.client.get(f'/v1/sessions/{sid}/export?format=jsonl')
+    assert exported.status_code==200
+    record_json=json.loads(exported.data.decode().splitlines()[0])
+    exported_feedback=record_json['conversation']['question_feedback'][question['id']]
+    assert exported_feedback['text']==saved['text']
+    assert any(row['id']==question['id'] for row in record_json['conversation']['messages'])
+    research=research_record(chat)
+    assert research['question_feedback'][question['id']]['text']==saved['text']
+    assert research['question_feedback'][question['id']]['training_eligible'] is False
+
+    # Clearing a comment is an explicit update and still uses the same ID.
+    response=browser.submit('chat_question_feedback',{'question_id':question['id'],'text':''})
+    assert response.status_code==200
+    assert question['id'] not in browser.read()['chat']['question_feedback']
+
+    # Re-add, restart the service over the disposable SQLite file, and verify
+    # owner-scoped state survives without writing a second transcript store.
+    browser.act('chat_question_feedback',{'question_id':question['id'],'question_number':number,
+        'text':'Persisted comment.'})
+    cookie=browser.client.get_cookie('iam_sra_owner').value
+    service.close()
+    restored=new_service(tmp_path,adapter=service.adapter)
+    try:
+        resumed=application(restored).test_client()
+        resumed.set_cookie('iam_sra_owner',cookie)
+        state=resumed.get(f'/v1/sessions/{sid}')
+        assert state.status_code==200
+        assert state.json['session']['chat']['question_feedback'][question['id']]['text']=='Persisted comment.'
+        assert resumed.get(f'/v1/sessions/{other_sid}').status_code==404
+    finally:
+        restored.close()
+
+
 def test_research_export_authorisation_and_deletion(tmp_path, monkeypatch):
     token = 'external-research-token-for-the-test-only'
     monkeypatch.setenv('IAM_SRA_RESEARCH_EXPORT_TOKEN', token)
