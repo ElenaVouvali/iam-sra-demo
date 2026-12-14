@@ -530,6 +530,45 @@ def test_model_led_request_evidence_reference_exemption_is_structural_only(monke
 
 
 @pytest.mark.presidio_live
+def test_assessment_reuses_exact_screened_messages_but_not_new_sensitive_content():
+    pytest.importorskip('presidio_analyzer');pytest.importorskip('en_core_web_sm')
+    from iam_sra.chat_session import ChatSession
+    from iam_sra.privacy import trusted_assessment_context, screened_text_receipt
+    chat=ChatSession({'indicators':[]},synthetic=True)
+    chat.messages=[{'id':'m16','role':'assistant','text':'Which city area is relevant?'},
+                   {'id':'m17','role':'respondent','text':'I work for a city mobility authority.'}]
+    chat._screening_receipts={screened_text_receipt(row['text']) for row in chat.messages}
+    payload={'respondent_ids':['m1','m2','m3','m17'],
+             'transcript':[{'id':'m16','in_reply_to':None,'text':chat.messages[0]['text']},
+                           {'id':'m17','in_reply_to':'m16','text':chat.messages[1]['text']}]}
+    chat.messages.extend([{'id':f'm{i}','role':'respondent','text':'A safe original answer.'} for i in range(1,4)])
+    chat._screening_receipts.update(screened_text_receipt(row['text']) for row in chat.messages)
+    with pytest.raises(PrivacyError) as rejected:
+        require_safe_data({'user':payload},screening_receipts=chat._screening_receipts)
+    assert rejected.value.findings[0]=={'field_path':'root.user.respondent_ids[3]',
+        'entity_type':'PERSON','recognizer':'SpacyRecognizer','confidence':0.85}
+    with trusted_assessment_context(chat):
+        require_safe_data({'user':payload})
+        with pytest.raises(PrivacyError):
+            require_safe_data({'user':{'transcript':[{'id':'m17','text':'My name is Alice Example.'}]}})
+        with pytest.raises(PrivacyError):
+            require_safe_data({'answer':'Email alice@example.com'})
+
+
+@pytest.mark.presidio_live
+def test_untrusted_or_unregistered_assessment_reference_is_not_exempt():
+    pytest.importorskip('presidio_analyzer');pytest.importorskip('en_core_web_sm')
+    from iam_sra.chat_session import ChatSession
+    from iam_sra.privacy import trusted_assessment_context
+    chat=ChatSession({'indicators':[]},synthetic=True)
+    chat.messages=[{'id':'m16','role':'respondent','text':'A general answer.'}]
+    with trusted_assessment_context(chat):
+        require_safe_data({'user':{'transcript':[{'id':'m16'}]}})
+        with pytest.raises(PrivacyError):
+            require_safe_data({'user':{'respondent_ids':['m17']}})
+
+
+@pytest.mark.presidio_live
 def test_real_privacy_questionnaire_module_reference_false_positive():
     pytest.importorskip('presidio_analyzer'); pytest.importorskip('en_core_web_sm')
     require_safe_data({'indicator_assessment': {'current': {'module_id': 'indicator-01-crl',

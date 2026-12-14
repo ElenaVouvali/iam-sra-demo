@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from ..fn_interview import FNInterview
 from ..settings import ROOT
 
-SNAPSHOT = 2
+SNAPSHOT = 3
+DATABASE_SCHEMA = 2
 SESSION_FIELDS = frozenset('''
     edit_epoch model_provenance inference_configuration depth depth_selection depth_history
     architecture_v2 synthetic assisted withdrawn profile context stage objective covered partial
@@ -21,9 +22,10 @@ SESSION_FIELDS = frozenset('''
     metrics failures routing_events concerns adaptive_wordings adaptive_probes information_needs_handled
     failed_turn_id suggestion initial_results participant_review reviewer_feedback question_feedback
     indicator_results concern_projection stop_reason execution_turns developer_notes pending_question advancement_messages advancement_mode
-    conversation_focus assessment_evidence_review
+    conversation_focus assessment_evidence_review _screening_receipts
 '''.split())
-LEGACY_SESSION_FIELDS = SESSION_FIELDS - {'conversation_focus', 'assessment_evidence_review'}
+V2_SESSION_FIELDS = SESSION_FIELDS - {'_screening_receipts'}
+LEGACY_SESSION_FIELDS = V2_SESSION_FIELDS - {'conversation_focus', 'assessment_evidence_review'}
 
 
 def owner_key(owner):
@@ -33,9 +35,13 @@ def owner_key(owner):
 def encode(chat, *, generation, receipts, pending, preview, retry):
     rubric = json.dumps(chat.source_scales, sort_keys=True, ensure_ascii=False)
     bank = json.dumps(chat.bank, sort_keys=True, ensure_ascii=False)
+    state={}
+    for key in SESSION_FIELDS:
+        value=getattr(chat,key,[] if key in {'execution_turns','advancement_messages'} else {} if key=='developer_notes' else False if key=='advancement_mode' else None)
+        state[key]=sorted(value) if key=='_screening_receipts' and isinstance(value,set) else deepcopy(value)
     return {
         'schema_version': SNAPSHOT,
-        'state': {key: deepcopy(getattr(chat, key, [] if key in {'execution_turns','advancement_messages'} else {} if key=='developer_notes' else False if key=='advancement_mode' else None)) for key in SESSION_FIELDS},
+        'state': state,
         'source_identity': {'rubrics': sha256(rubric.encode()).hexdigest(),
                             'bank': sha256(bank.encode()).hexdigest(), 'corpus': chat.corpus_sha256},
         'fn': {key: deepcopy(getattr(chat.fn, key)) for key in vars(FNInterview())},
@@ -46,11 +52,16 @@ def encode(chat, *, generation, receipts, pending, preview, retry):
 
 def restore(chat, body):
     body=deepcopy(body)
-    legacy_snapshot = body.get('schema_version') == 1 and set(body.get('state', {})) == LEGACY_SESSION_FIELDS
-    if legacy_snapshot:
+    snapshot=body.get('schema_version')
+    old_v1=snapshot==1 and set(body.get('state',{}))==LEGACY_SESSION_FIELDS
+    old_v2=snapshot==2 and set(body.get('state',{}))==V2_SESSION_FIELDS
+    legacy_snapshot=old_v1
+    if old_v1:
         body['state']['conversation_focus'] = None
         body['state']['assessment_evidence_review'] = None
-        body['schema_version'] = SNAPSHOT
+    if old_v1 or old_v2:
+        body['state']['_screening_receipts']=[]
+    body['schema_version']=SNAPSHOT
     for key in ('execution_turns','developer_notes','pending_question','advancement_messages','advancement_mode',
                 'conversation_focus','assessment_evidence_review'):
         body['state'].setdefault(key, [] if key in {'execution_turns','advancement_messages'} else
@@ -78,6 +89,26 @@ def restore(chat, body):
         raise ValueError('Persisted FN session uses another inference configuration.')
     for key in SESSION_FIELDS:
         setattr(chat, key, body['state'][key])
+    # Older snapshots did not carry receipts. Re-screen their committed
+    # original messages once under the current policy before minting receipts;
+    # subsequent assessment, validation and export can reuse the exact hashes.
+    from ..privacy import screened_text_receipt, require_clean, VERSION as PRIVACY_VERSION
+    stored=body['state'].get('_screening_receipts')
+    texts={row.get('text') for row in chat.messages if row.get('role') in {'respondent','assistant'}
+           and isinstance(row.get('text'),str)}
+    expected={screened_text_receipt(text) for text in texts}
+    valid=(isinstance(stored,list) and len(stored)<=4096 and
+           all(isinstance(item,str) and item.startswith(PRIVACY_VERSION+':') for item in stored)
+           and set(stored)==expected)
+    if valid:
+        chat._screening_receipts=set(stored)
+    else:
+        checked=set()
+        for text in texts:
+            if text not in checked:
+                require_clean(text)
+                checked.add(text)
+        chat._screening_receipts=expected
     for key, value in body['fn'].items():
         setattr(chat.fn, key, value)
     return chat
@@ -109,7 +140,7 @@ class SessionRepository:
             if version == 1:
                 db.executescript(Path(__file__).with_name('migrations').joinpath('002_minimal_interviewer.sql').read_text())
                 version = 2
-            if version != SNAPSHOT:
+            if version != DATABASE_SCHEMA:
                 raise ValueError('Unsupported session database migration version.')
 
     @contextmanager

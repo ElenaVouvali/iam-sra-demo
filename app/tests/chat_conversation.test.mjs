@@ -142,6 +142,29 @@ test('a fallback estimate is visibly separate from a validated readiness result'
   assert.ok(!ui.text().includes('Supporting words and uncertainty'))
  } finally { ui.unmount() }
 })
+
+test('validated result passages stay collapsed and resolve from original messages', async () => {
+ const initial=snapshot([],true)
+ Object.assign(initial.chat,{stage:'review',profile:'citizen',suggestion:{status:'suggested',level:6,
+  anchor:{label:'Informed evaluation'},explanation:'A concise supported result.',
+  boundary:'The adjacent level requires evidence of actual influence.',gaps:['No previous opportunity was reported.'],
+  citations:[{evidence_id:'m8',quote:'This model-generated quotation must not be used.'}]}})
+ initial.chat.messages.push({id:'m7',role:'assistant',act:'question',text:'What evidence would help you compare the options?'},
+  {id:'m8',role:'respondent',act:'answer',active:true,in_reply_to:'m7',text:'I would compare delivery time, safety, noise and the road alternative.'},
+  {id:'m9',role:'assistant',act:'result_review',text:'Do you agree or disagree with this result?'})
+ const ui=await mount(initial)
+ try{
+  assert.ok(ui.text().includes('Provisional CRL 6 · Informed evaluation'))
+  assert.ok(ui.text().includes('No previous opportunity was reported.'))
+  assert.ok(ui.text().includes('Why this result?'))
+  assert.ok(ui.text().includes('What evidence would help you compare the options?'))
+  assert.ok(ui.text().includes('I would compare delivery time, safety, noise and the road alternative.'))
+  assert.ok(!ui.text().includes('This model-generated quotation must not be used.'))
+  assert.ok(!ui.text().includes('Your responses so far'))
+  const disclosure=ui.all().find(n=>n.type==='details' && ui.text(n).includes('Why this result?'))
+  assert.ok(disclosure); assert.equal(disclosure.props.open,undefined)
+ }finally{ui.unmount()}
+})
 test('scientific abstention is distinct from assessment processing failure', async () => {
  for (const [status, expected] of [
   ['abstained', 'not establish enough reliable, relevant evidence'],

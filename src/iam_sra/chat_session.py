@@ -1808,21 +1808,9 @@ class ChatSession:
             self._route_fn()
 
     def _summary(self):
-        """Compact exact-passages overview; scoring always uses all originals."""
+        """Legacy summary for the controller-led interview; minimal flow uses chat history."""
         if self.architecture_v2:
-            by_id={m['id']:m for m in self.messages}
-            rows=[m for m in self.respondent_messages()
-                  if m.get('act') in {'answer','correction'}]
-            selected=[];size=0
-            for message in rows:
-                question=by_id.get(message.get('in_reply_to'),{})
-                cost=len(message.get('text',''))+len(question.get('text',''))
-                if len(selected)>=16 or size+cost>7000:
-                    continue
-                selected.append({'evidence_id':message['id'],'quote':message['text'],
-                    'question':question.get('text',''),'source':'original_screened_response'})
-                size+=cost
-            return selected
+            return []
         originals = [m for m in self.active_evidence()
                      if m.get('objective_id') not in {'perspective','area','citizen_duration'}
                      and not (m.get('context_fields') and 'city' in m.get('context_fields',[]))]
@@ -1858,7 +1846,7 @@ class ChatSession:
         self.pending_comparison = None
         self.stop_reason = reason
         self.stage = 'summary'
-        self._assistant('Here is a copy of the points you shared, including uncertainties. Please tell me anything to correct or add. If nothing needs changing, write “no changes” to see the scale and provisional summary.', act='summary')
+        self._assistant('We have completed our conversation. Is there anything you would like to correct or add before I suggest your readiness level? You can also say “no changes” to continue.', act='summary')
 
     def retry_assessment(self, indicator_client=None, score_client=None):
         """Retry only unavailable assessment stages for a saved synthetic session."""
@@ -2185,10 +2173,16 @@ class ChatSession:
                            'dialogue':dialogue, 'exploration_gaps': self.fn.unresolved_gaps, 'partial_interview': self.partial}
                 started = time.monotonic()
                 try:
-                    value = score_client.match_profile(payload)
+                    from .privacy import trusted_assessment_context
+                    from .chat_score import evidence_aliases, exposure_aliases
+                    aliases=(*evidence_aliases(payload),*exposure_aliases(payload),
+                             *(f'turn-{index}' for index,_ in enumerate(payload.get('dialogue',[]),1)),
+                             *(f'information-{index}' for index in range(1,len(payload.get('supplied_information',[]))+1)))
+                    with trusted_assessment_context(self,aliases=aliases):
+                        value = score_client.match_profile(payload)
+                        value = validate_profile_match(value, payload)
                     self._last_decision['score_flag_diagnostics'] = deepcopy(
                         getattr(score_client, 'last_score_diagnostics', {}))
-                    value = validate_profile_match(value, payload)
                     value['explanation']=participant_score_text(value.get('explanation'))
                     alternative=next((a for a in scale['anchors'] if a['id']==value['alternative_anchor_id']),None)
                     code={'citizen':'CRL','organisational':'ORL','technical':'TRL'}[self.profile]
@@ -2823,7 +2817,7 @@ class ChatSession:
         return []
 
     def view(self):
-        participant_messages = [{key:message[key] for key in ('id','role','text','act','resource','scale') if key in message}
+        participant_messages = [{key:message[key] for key in ('id','role','text','act','resource','scale','in_reply_to','active') if key in message}
                                 for message in self.messages]
         educational_exit=self.stop_reason=='ended_early_after_recognition'
         return {'mode': SCHEMA, 'stage': self.stage, 'depth': self.depth, 'profile': self.profile,

@@ -1,5 +1,7 @@
 """Mandatory local privacy screening, failing closed when resources are unavailable."""
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache, wraps
 from hashlib import sha256
 import inspect
@@ -8,6 +10,34 @@ import re
 from .assessment import AssessmentError
 
 VERSION = 'privacy-1.1.0'
+_screening_context = ContextVar('iam_privacy_screening_context', default=(None, frozenset()))
+
+
+@contextmanager
+def trusted_assessment_context(chat, *, aliases=()):
+    """Reuse exact receipts and controller-owned references for one assessment.
+
+    Only immutable IDs present in this session may bypass prose screening, and
+    only in the structural fields enumerated below. Text still uses its exact
+    policy-versioned screening receipt; fresh text is screened normally.
+    """
+    references={m.get('id') for m in getattr(chat,'messages',()) if isinstance(m.get('id'),str)}
+    def add_references(values):
+        if isinstance(values,(list,tuple,set)):
+            references.update(x for x in values if isinstance(x,str))
+    for message in getattr(chat,'messages',()):
+        add_references(message.get('source_ids',[]))
+        add_references(message.get('information_exposure_ids',[]))
+    for exposure in getattr(chat,'exposures',()):
+        if isinstance(exposure,dict):
+            if isinstance(exposure.get('id'),str):references.add(exposure['id'])
+            add_references(exposure.get('source_ids',[]))
+    references.update(x for x in aliases if isinstance(x,str))
+    token=_screening_context.set((getattr(chat,'_screening_receipts',None),frozenset(references)))
+    try:
+        yield
+    finally:
+        _screening_context.reset(token)
 
 
 def screening_enabled():
@@ -268,6 +298,10 @@ def broad_city_preview(text):
 
 def require_safe_data(value, *, screening_receipts=None):
     """Batch strings through the local NLP engine; no content-result cache."""
+    scoped_receipts, scoped_references = _screening_context.get()
+    if screening_receipts is None:
+        screening_receipts = scoped_receipts
+    trusted_references=scoped_references
     strings = []
     def collect(item,path='root'):
         if hasattr(item, 'model_dump'): item = item.model_dump()
@@ -416,6 +450,18 @@ def require_safe_data(value, *, screening_receipts=None):
                 re.fullmatch(r'm[1-9]\d{0,5}',item) is not None and chat_reference_container
                 and re.search(r'\.(?:id|answer_id|evidence_id|supersedes|response_id|in_reply_to|message_id|last_turn_id|current_answer_id|priority_evidence_id|(?:evidence_ids|context_ids|omitted_context_ids|considered_evidence_ids|supporting_evidence_ids|respondent_evidence_ids)\[\d+\])$',path) is not None
             )
+            # Assessment payloads carry original message IDs through explicit
+            # structural fields. A value is exempt only when it is also in the
+            # active session's controller-owned reference set. The same token
+            # in prose or an arbitrary field remains subject to Presidio.
+            assessment_reference_path = re.fullmatch(
+                r'root(?:\.user)?\.(?:respondent_ids\[\d+\]|transcript\[\d+\]\.(?:id|in_reply_to|supersedes|source_ids\[\d+\]|information_exposure_ids\[\d+\])|'
+                r'(?:originals|dialogue|turns)\[\d+\]\.(?:id|in_reply_to|supersedes|evidence_id|information_exposure_ids\[\d+\])|'
+                r'(?:messages|citations)\[\d+\]\.evidence_id|scope\[\d+\]\.evidence_ids\[\d+\]|'
+                r'supplied_information\[\d+\]\.(?:id|content_id)|information_catalog\[\d+\]\.content_id|'
+                r'scope_context\.scope_evidence_ids\.[A-Za-z_][A-Za-z0-9_]*\[\d+\])',path) is not None
+            assessment_reference=(assessment_reference_path and item in trusted_references
+                and re.fullmatch(r'(?:m[1-9]\d{0,5}|x[1-9]\d{0,5}|evidence-[1-9]\d{0,4}|exposure-[1-9]\d{0,4}|turn-[1-9]\d{0,4}|information-[1-9]\d{0,4})',item) is not None)
             # Server-owned routing and information-exposure records refer back
             # to immutable respondent-message IDs. Exempt only their exact
             # reference fields and generated m<N> syntax; participant text and
@@ -440,7 +486,7 @@ def require_safe_data(value, *, screening_receipts=None):
                     exposure_base+r'\.(?:information_exposures|supplied_information)\[\d+\]\.id',
                     r'root\.turns\[\d+\]\.controller_execution\.postcondition\.exposure_id',
                 )))
-            if item not in reviewed_bibliographic_values() and not chat_schema_reference and not research_schema_reference and not trace_schema_reference and not generated_chat_message_reference and not generated_request_evidence_reference and not generated_exposure_reference and not generated_digest and not generated_claim_reference and not generated_request_id and not generated_preview_id and not generated_session_id and not generated_completion_id and not readiness_cell_reference and not readiness_review_reference and not questionnaire_module_reference and not generated_fn_anchor_reference and not generated_fn_review_message and not generated_fn_wording_reference:
+            if item not in reviewed_bibliographic_values() and not assessment_reference and not chat_schema_reference and not research_schema_reference and not trace_schema_reference and not generated_chat_message_reference and not generated_request_evidence_reference and not generated_exposure_reference and not generated_digest and not generated_claim_reference and not generated_request_id and not generated_preview_id and not generated_session_id and not generated_completion_id and not readiness_cell_reference and not readiness_review_reference and not questionnaire_module_reference and not generated_fn_anchor_reference and not generated_fn_review_message and not generated_fn_wording_reference:
                 strings.append((item,path))
         elif isinstance(item, dict):
             for key, val in item.items():

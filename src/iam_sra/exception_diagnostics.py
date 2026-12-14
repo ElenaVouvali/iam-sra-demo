@@ -54,6 +54,25 @@ def diagnostic(exc, *, stage, operation, provider=None, recovery_attempted=False
         'code':safe_code if isinstance(safe_code,str) and safe_code in SAFE_CODES else None,
         'frames':frames[-8:],'location':frames[-1] if frames else None,
         'recovery_attempted':recovery_attempted,'recovery_succeeded':recovery_succeeded}
+    if isinstance(exc,PrivacyError):
+        safe_findings=[]
+        allowed_entities={'PERSON','LOCATION','EMAIL_ADDRESS','PHONE_NUMBER','CREDIT_CARD','IBAN_CODE',
+                          'US_BANK_NUMBER','CRYPTO','AUTH_SECRET','PRIVATE_ADDRESS','IDENTIFIABLE_MEDICAL'}
+        for finding in exc.findings[:8]:
+            path=finding.get('field_path')
+            entity=finding.get('entity_type')
+            recognizer=finding.get('recognizer')
+            confidence=finding.get('confidence')
+            if (not isinstance(path,str) or len(path)>180
+                    or not re.fullmatch(r'root(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])*',path)
+                    or entity not in allowed_entities
+                    or not isinstance(recognizer,str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}',recognizer)
+                    or isinstance(confidence,bool) or not isinstance(confidence,(int,float))
+                    or not 0<=confidence<=1):
+                continue
+            safe_findings.append({'field_path':path,'entity_type':entity,'recognizer':recognizer,
+                                  'confidence':round(float(confidence),3)})
+        if safe_findings:result['privacy_findings']=safe_findings
     if provider is not None:
         result.update(provider=provider.name,model=provider.model)
     return result

@@ -8,15 +8,22 @@ handoff. The registered FN interview examples and CRL/ORL/TRL anchors remain the
 methodological authority. An unsupported or unreviewed message is not silently
 turned into accepted readiness evidence.
 
-The requested first hosted organisational experiment was described as a Madrid
-synthetic interview with 22 hosted attempts and 57,843 provider-reported tokens.
-The specified local database, `.runtime/minimal-gpt-first/sessions.sqlite`, is
-currently integrity-valid but contains **zero `fn_session` rows** (577 SQLite
-pages, 574 free pages). The runtime also has service/process metadata; it was
-left untouched. Consequently, this checkout cannot replay or assess that
-original session. Recover its authorised session backup/export before running
-the assessment-only command below. No score or transcript has been reconstructed
-from the database's free pages.
+The first hosted organisational interview remains a separate historical
+experiment. The earlier note that its session could not be located was
+superseded on 14 December 2026: a matching synthetic citizen session is present
+in `.runtime/assessment-live/sessions.sqlite`. It was read-only inspected and
+never modified. The supplied external JSON/JSONL files were not present in this
+checkout. The exact evidence-review request was reconstructed from the saved
+session, and the original review error was reproduced with the pinned live
+Presidio/spaCy detector. The saved database remains intact.
+
+For session `881dac69-5999-47c4-9f64-8156c293728b`, the archived trace reports
+32 respondent candidates and a `PERSON` false positive at
+`root.user.respondent_ids[3]` from `SpacyRecognizer` (0.85 confidence). The value
+was a controller-owned reference, not participant prose. Screening now reuses
+exact text receipts and validates structural references against the session's
+actual message IDs. The exact reconstructed 32-candidate request passes with
+the pinned detector after that correction.
 
 ## Failure analysis
 
@@ -54,19 +61,19 @@ improvement sharing is still separate from external processing permission.
 
 ```text
 Natural FN interview
-  -> deterministic transcript-derived summary (original Q&A excerpts)
-  -> participant correction/addition or confirmation
+  -> participant invited to correct or add anything
   -> transcript evidence review (original screened transcript + message IDs)
   -> profile score (complete dialogue + registered profile anchors)
   -> optional indicator batches (independent of profile result)
-  -> registered scale and result shown for participant review
+  -> concise registered-scale result; supporting passages collapsed by default
   -> separate participant self-assessment / agreement / disagreement
 ```
 
-The summary no longer depends on successful assessment review. It pairs each
-screened respondent answer with the interviewer question it answered, and labels
-the excerpts as original responses rather than an interpreted score. It uses no
-generated summary and introduces no invented facts.
+The interface does not automatically reproduce the transcript before or after
+assessment; the complete conversation remains visible in chat. Participants are
+invited to correct or add information before the assessment. The full readiness
+scale remains available during result review, while decisive original passages
+are placed in a collapsed “Why this result?” section.
 
 The evidence review returns references to original respondent messages and
 scope references to one or more original messages. The full chronological
@@ -100,7 +107,7 @@ having a source or knowing its hash does not grant approval.
 | Stage | Data sent to hosted provider | Required explicit setting |
 | --- | --- | --- |
 | `chat_evidence_review` | Screened original transcript, profile, context/scope and immutable message IDs | `IAM_REMOTE_EVIDENCE_REVIEW_APPROVED=1` |
-| `chat_profile_match` | Screened original Q&A dialogue, reviewed respondent evidence references, supplied-information exposure metadata, assessed scope, complete profile anchors and scoring guidance | `IAM_REMOTE_PROFILE_SCORING_APPROVED=1` plus all three source hashes below |
+| `chat_profile_match` | Screened original Q&A dialogue, reviewed respondent evidence references, supplied-information exposure metadata, assessed scope, complete profile anchors and scoring guidance | Profile-specific approval below plus the exact three source hashes for that profile |
 | `fn_indicator_batch` | Screened original dialogue/scope, relevant evidence references and registered profile-specific indicator statements | `IAM_REMOTE_INDICATOR_SCORING_APPROVED=1` plus both indicator hashes below |
 
 The transcript-review operation does not require the readiness workbook or FN
@@ -109,8 +116,28 @@ profile's FN example; it does not send unrelated interview examples or the
 indicator workbook. The indicator stage sends only its registered indicator
 definitions/bank alongside the relevant interview evidence.
 
-For the currently installed registered files, the **organisational profile**
-source hashes are:
+Use the three hashes for the selected profile and interview depth. The derived
+rubric hash is shared. These values are computed from the currently registered
+sources and exact compact scoring payloads; recheck them through the authenticated
+permission endpoint before an authorised request.
+
+| Profile/depth | Explicit setting | Required SHA-256 values |
+| --- | --- | --- |
+| Citizen short | `IAM_REMOTE_CITIZEN_SCORING_APPROVED=1` | `12e926bde6074d98a74022865adb6386b2463fffbeec61023ddf9c4afba81f77`, `61c0ad0db1b17ed4199ce426c84e450b7b9790dccca4826ddcaf29aee2df7ddf`, `fcb943440c64444738bdec1950be6bec36ba9e4066eca2635091bbe6a0a5d165` |
+| Citizen extended | `IAM_REMOTE_CITIZEN_SCORING_APPROVED=1` | `12e926bde6074d98a74022865adb6386b2463fffbeec61023ddf9c4afba81f77`, `75953ae14e76566238cd1914b17a147bd51d9c5dfba24db3ec9fb46da224f091`, `c401db9eac3117834be910611396f8cc18b2e20e97820548fcee0969c9efba31` |
+| Organisation | `IAM_REMOTE_ORGANISATIONAL_SCORING_APPROVED=1` | `093351fdd56a3931e603fb451b907d2790af0a6c0ed653436a4dd9e38c35ef6d`, `12e926bde6074d98a74022865adb6386b2463fffbeec61023ddf9c4afba81f77`, `66b50889d6144e1e2f3fdcf651873b6dddf76f0492ebbf3b193538f17791778f` |
+| Technology | `IAM_REMOTE_TECHNICAL_SCORING_APPROVED=1` | `12e926bde6074d98a74022865adb6386b2463fffbeec61023ddf9c4afba81f77`, `401cd6b0d87a154d217de548eb0f3bd2b0c92f783630d9a07c3eeef9e2f4581c`, `7d7ac7865fe846ca36b8c281444acc14edc06cca6ff367ac1492a81d131aa071` |
+
+The previous general `IAM_REMOTE_PROFILE_SCORING_APPROVED=1` remains a
+compatibility approval for any selected profile. Prefer the narrower
+profile-specific variables. `--approve-profile-scoring citizen|organisational|technical|all`
+on the local launcher sets only the selected profile approval; it does not
+approve evidence review, source hashes, institutional processing or provider
+sharing.
+
+The active runtime does not include unrelated interview PDFs or the indicator
+workbook in the profile-score request. For reference, the current organisation
+hash components are:
 
 ```text
 FN Organisation interview example.pdf
@@ -191,22 +218,24 @@ Latest executed results in this worktree:
   assessment-unavailable state, participant review/export and research-record
   validation. It used the local mock provider, not GPT.
 
-## First prepare a recovered session copy
+## First prepare a private copy of the saved synthetic session
 
-Do not point a retry service at the original session database. First recover
-the actual authorised database backup from its owner. Copy it using SQLite's
-read-only backup API while no writer is changing it, into a new private runtime
-directory. This example does not run until a real backup has been recovered:
+The saved synthetic citizen session is present in
+`.runtime/assessment-live/sessions.sqlite`. Keep that original directory
+unchanged. Make an isolated copy for the updated checkout, including the local
+usage journal and owner-only runtime credentials:
 
 ```bash
 cd ~/IAM_CC/iam-sraa-minimal-interviewer
 umask 077
-mkdir -m 700 -p .runtime/org-assessment-retry
+mkdir -m 700 -p .runtime/citizen-assessment-retry
+cp .runtime/assessment-live/operator-secrets.json .runtime/citizen-assessment-retry/operator-secrets.json
+chmod 600 .runtime/citizen-assessment-retry/operator-secrets.json
 ../iam-sra-observable-assistant/.venv-api/bin/python -c '
 import sqlite3
 for source_path, target_path in [
-    ("/path/to/recovered/sessions.sqlite", ".runtime/org-assessment-retry/sessions.sqlite"),
-    ("/path/to/recovered/usage.sqlite", ".runtime/org-assessment-retry/usage.sqlite"),
+    (".runtime/assessment-live/sessions.sqlite", ".runtime/citizen-assessment-retry/sessions.sqlite"),
+    (".runtime/assessment-live/usage.sqlite", ".runtime/citizen-assessment-retry/usage.sqlite"),
 ]:
     source = sqlite3.connect("file:" + source_path + "?mode=ro", uri=True)
     target = sqlite3.connect(target_path)
@@ -214,13 +243,12 @@ for source_path, target_path in [
     target.close()
     source.close()
 '
-chmod 600 .runtime/org-assessment-retry/sessions.sqlite
-chmod 600 .runtime/org-assessment-retry/usage.sqlite
+chmod 600 .runtime/citizen-assessment-retry/sessions.sqlite
+chmod 600 .runtime/citizen-assessment-retry/usage.sqlite
 ```
 
-The `/path/to/recovered/...` values must be replaced with actual recovered
-backups. The session database must contain the original session and its screened
-transcript. Copying the usage journal preserves the app's local usage accounting;
+The SQLite backup API reads the existing session and usage journals and writes
+only the new files. Copying the usage journal preserves local request accounting;
 it is not a provider-wide balance or billing record. Do not edit rows manually
 to approve evidence or reset a score. Start the isolated service against these
 private copies only.
@@ -235,23 +263,24 @@ from a secure credential store. Do not type it into shell history.
 ```bash
 cd ~/IAM_CC/iam-sraa-minimal-interviewer
 export IAM_REMOTE_EVIDENCE_REVIEW_APPROVED=1
-export IAM_REMOTE_PROFILE_SCORING_APPROVED=1
-export IAM_REMOTE_SCORING_SOURCE_SHA256='093351fdd56a3931e603fb451b907d2790af0a6c0ed653436a4dd9e38c35ef6d,12e926bde6074d98a74022865adb6386b2463fffbeec61023ddf9c4afba81f77,66b50889d6144e1e2f3fdcf651873b6dddf76f0492ebbf3b193538f17791778f'
+export IAM_REMOTE_CITIZEN_SCORING_APPROVED=1
+export IAM_REMOTE_SCORING_SOURCE_SHA256='12e926bde6074d98a74022865adb6386b2463fffbeec61023ddf9c4afba81f77,61c0ad0db1b17ed4199ce426c84e450b7b9790dccca4826ddcaf29aee2df7ddf,fcb943440c64444738bdec1950be6bec36ba9e4066eca2635091bbe6a0a5d165'
 export IAM_HOSTED_USAGE_MODE=synthetic_private
 export IAM_OPENAI_MODEL=gpt-5.6-sol
-mkdir -m 700 -p .runtime/org-assessment-retry
 ```
 
-The launcher creates separate owner-only runtime credentials and uses the
-`sessions.sqlite` file inside the selected runtime directory. Keep the recovered
-copy there:
+The launcher uses the copied owner-only credentials and session/usage files.
+The profile-scoring flag is only one part of the approval boundary; methodology
+hashes, institutional processing approval, disabled provider sharing and evidence
+review approval must also be verified separately.
 
 ```bash
 PYTHONPATH=src ../iam-sra-observable-assistant/.venv-api/bin/python \
   scripts/start-observable-assistant.py \
   --mode openai --authorise-hosted --profile full --full-debug \
   --api-port 18515 --ui-port 15515 \
-  --runtime .runtime/org-assessment-retry
+  --runtime .runtime/citizen-assessment-retry \
+  --approve-profile-scoring citizen
 ```
 
 This starts only its own loopback API and UI children. It does not start or
@@ -267,8 +296,8 @@ cd ~/IAM_CC/iam-sraa-minimal-interviewer
 ../iam-sra-observable-assistant/.venv-api/bin/python \
   scripts/retry-chat-assessment.py \
   --api http://127.0.0.1:18515 \
-  --runtime .runtime/org-assessment-retry \
-  --session-id '<restored-session-id>' \
+  --runtime .runtime/citizen-assessment-retry \
+  --session-id 881dac69-5999-47c4-9f64-8156c293728b \
   --check-permissions
 ```
 
@@ -282,12 +311,14 @@ cd ~/IAM_CC/iam-sraa-minimal-interviewer
 ../iam-sra-observable-assistant/.venv-api/bin/python \
   scripts/retry-chat-assessment.py \
   --api http://127.0.0.1:18515 \
-  --runtime .runtime/org-assessment-retry \
-  --session-id '<restored-session-id>'
+  --runtime .runtime/citizen-assessment-retry \
+  --session-id 881dac69-5999-47c4-9f64-8156c293728b
 ```
 
-The script refuses to submit unless the selected session is an organisational
-synthetic session and evidence review/profile scoring permissions are effective.
+The script refuses to submit unless the selected session has a supported
+citizen, organisational or technical profile and evidence review/profile scoring
+permissions are effective. It checks permissions for that session's depth and
+does not enable indicator scoring.
 It prints reviewed assessment status, provisional score or abstention, indicator
 statuses, stage metrics and provider-reported usage. It does not print the
 transcript, API credential or developer token. Expected successful flow is one
@@ -332,8 +363,8 @@ system's score.
 
 ## Remaining limitations and follow-up
 
-- The saved interview itself cannot be replayed until its missing session row is
-  recovered from a legitimate backup/export.
+- The saved interview is available in the original runtime database. The
+  documented hosted retry uses an isolated SQLite backup; no retry has been run.
 - No hosted model call, source transmission, public deployment or browser-based
   GPT interview was run here.
 - Deterministic mock tests do not establish semantic score validity; an expert

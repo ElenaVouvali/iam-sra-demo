@@ -24,6 +24,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--mode',choices=['mock','openai','anthropic','local'],default='mock')
     p.add_argument('--authorise-hosted',action='store_true')
+    p.add_argument('--approve-profile-scoring',choices=['citizen','organisational','technical','all'],action='append',default=[],
+                   help='Explicitly approve hosted profile scoring for this synthetic run. Required source hashes and institutional permissions remain separate.')
     p.add_argument('--full-debug',action='store_true')
     p.add_argument('--profile',choices=['smoke','full'],default='smoke')
     p.add_argument('--api-port',type=int,default=18510);p.add_argument('--ui-port',type=int,default=15510)
@@ -81,6 +83,12 @@ def main():
         'IAM_SRA_UI_PORT':str(a.ui_port),'IAM_SRA_API_TARGET':f'http://127.0.0.1:{a.api_port}',
         'IAM_SRA_ALLOWED_ORIGINS':f'http://127.0.0.1:{a.ui_port}',
         'IAM_SRA_SESSION_DB':str(runtime/'sessions.sqlite'),'IAM_LLM_USAGE_JOURNAL':str(runtime/'usage.sqlite')}
+    approved=set(a.approve_profile_scoring)
+    if 'all' in approved:approved.update({'citizen','organisational','technical'})
+    for profile,variable in {'citizen':'IAM_REMOTE_CITIZEN_SCORING_APPROVED',
+                             'organisational':'IAM_REMOTE_ORGANISATIONAL_SCORING_APPROVED',
+                             'technical':'IAM_REMOTE_TECHNICAL_SCORING_APPROVED'}.items():
+        if profile in approved:env[variable]='1'
     for key,value in {'IAM_LLM_MAX_REQUESTS':maximum,'IAM_LLM_MAX_INTERVIEW_REQUESTS':maximum,
         'IAM_LLM_TEST_TOKEN_BUDGET':reservation,'IAM_LLM_DAILY_TOKEN_LIMIT':reservation,
         'IAM_LLM_MAX_OUTPUT_TOKENS':2400,'IAM_HOSTED_TURN_MAX_OUTPUT':2400,

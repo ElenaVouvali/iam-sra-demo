@@ -14,6 +14,11 @@ STAGE_ENV = {
     'chat_profile_match': 'IAM_REMOTE_PROFILE_SCORING_APPROVED',
     'fn_indicator_batch': 'IAM_REMOTE_INDICATOR_SCORING_APPROVED',
 }
+PROFILE_SCORING_ENV = {
+    'citizen': 'IAM_REMOTE_CITIZEN_SCORING_APPROVED',
+    'organisational': 'IAM_REMOTE_ORGANISATIONAL_SCORING_APPROVED',
+    'technical': 'IAM_REMOTE_TECHNICAL_SCORING_APPROVED',
+}
 SHARED_ENV = {
     'chat_evidence_review': 'IAM_SHARED_EVIDENCE_REVIEW_APPROVED',
     'chat_profile_match': 'IAM_SHARED_PROFILE_SCORING_APPROVED',
@@ -53,10 +58,14 @@ def stage_permissions(chat, provider):
         required_count={'chat_evidence_review':0,'chat_profile_match':3,'fn_indicator_batch':2}[stage]
         hashes_present=(not hosted or
             (len(hashes)==required_count and all(value.lower() in approved_hashes for value in hashes)))
-        explicit=(not hosted) or os.getenv(approval_env)=='1'
+        effective_approval=approval_env
+        if stage=='chat_profile_match' and chat.profile in PROFILE_SCORING_ENV:
+            effective_approval=PROFILE_SCORING_ENV[chat.profile]
+        explicit=(not hosted) or os.getenv(effective_approval)=='1' or (
+            stage=='chat_profile_match' and os.getenv(approval_env)=='1')
         shared_ok=not sharing or os.getenv(SHARED_ENV[stage])=='1'
         result[stage]={'allowed':explicit and hashes_present and shared_ok,
-            'approval_setting':approval_env,'explicitly_approved':explicit,
+            'approval_setting':effective_approval,'explicitly_approved':explicit,
             'required_source_hashes':hashes,'hashes_configured':hashes_present,
             'provider_data_sharing':sharing,
             'sharing_approval_setting':SHARED_ENV[stage] if sharing else None,

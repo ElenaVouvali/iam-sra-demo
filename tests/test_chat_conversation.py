@@ -1141,14 +1141,14 @@ def test_navigation_preserves_selected_priority_without_duplicating_current_answ
     assert request['current_answer_id'] and request['current_answer_id'] not in request['omitted_context_ids']
 
 
-def test_summary_is_compact_original_passages_not_a_replacement_for_evidence():
-    s,c=chat()
-    for text in ['I know drones can carry things.','I heard about medical supplies.','Noise and privacy matter.','Noise first.','Repeated flights affect rest.','People should see plans early.','I propose quiet hours.']:
-        s.send(text,c)
-    s.send('stop',c)
-    summary=s.view()['summary']
-    assert len(summary)<len(s.active_evidence())
-    assert all(any(m['id']==r['evidence_id'] and m['text']==r['quote'] for m in s.active_evidence()) for r in summary)
+def test_minimal_interviewer_does_not_repeat_transcript_before_assessment():
+    s=ChatSession(bank(),synthetic=True)
+    s.architecture_v2=True
+    for text in ['Noise and privacy matter.','I would compare two route options.','I have not joined a consultation.']:
+        s._user(text,True,'answer')
+    s.finish()
+    assert s.view()['summary']==[]
+    assert 'Is there anything you would like to correct or add' in s.messages[-1]['text']
     assert len(s.export()['messages'])==len(s.messages)
 
 

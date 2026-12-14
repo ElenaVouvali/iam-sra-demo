@@ -69,7 +69,9 @@ def review_transcript(client, chat):
     import time
     started = time.monotonic()
     try:
-        result = client.review_transcript(payload)
+        from .privacy import trusted_assessment_context
+        with trusted_assessment_context(chat):
+            result = client.review_transcript(payload)
         if not isinstance(result,dict):
             raise AssessmentError('Transcript review must be an object.',code='schema')
         raw_scope=result.get('scope',[])

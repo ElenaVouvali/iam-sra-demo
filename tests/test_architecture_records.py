@@ -139,6 +139,7 @@ def test_load_isolated_ordered_durable_browsers(tmp_path, count):
             refreshed = client.get('/v1/sessions/'+sid)
             assert refreshed.status_code == 200
             assert expected[sid][0] in [m['text'] for m in refreshed.json['session']['chat']['messages']]
+            assert restored.records[sid].engine._screening_receipts
         client = app.test_client()
         client.set_cookie('iam_sra_owner', cookie_values[0])
         sid = next(iter(expected))

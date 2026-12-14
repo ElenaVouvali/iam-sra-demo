@@ -111,6 +111,17 @@ def test_exception_categories_no_messages_or_locals():
         assert 'private' not in json.dumps(data)
         assert 'locals' not in data and 'message' not in data
 
+    privacy=PrivacyError('private',findings=[{'field_path':'root.user.respondent_ids[3]',
+        'entity_type':'PERSON','recognizer':'SpacyRecognizer','confidence':0.85},
+        {'field_path':'root.user.transcript[2].text','entity_type':'PERSON','recognizer':'SpacyRecognizer',
+         'confidence':0.91,'matched_text':'Alice Example'}])
+    data=diagnostic(privacy,stage='assessment.evidence_review',operation='ConversationClient._request')
+    assert data['privacy_findings']==[{'field_path':'root.user.respondent_ids[3]',
+        'entity_type':'PERSON','recognizer':'SpacyRecognizer','confidence':0.85},
+        {'field_path':'root.user.transcript[2].text','entity_type':'PERSON','recognizer':'SpacyRecognizer',
+         'confidence':0.91}]
+    assert 'Alice Example' not in json.dumps(data)
+
 
 @pytest.mark.presidio_live
 def test_real_privacy_safe_exception_metadata(debug):

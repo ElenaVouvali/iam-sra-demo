@@ -1,6 +1,6 @@
 """Assessment-stage permission and retry regressions for natural transcripts."""
 from iam_sra.assessment import AssessmentError
-from iam_sra.assessment_permissions import SHARED_ENV, STAGE_ENV, required_source_hashes, stage_permissions
+from iam_sra.assessment_permissions import SHARED_ENV, STAGE_ENV, PROFILE_SCORING_ENV, required_source_hashes, stage_permissions
 from iam_sra.chat_session import ChatSession
 from iam_sra.inference import Generation
 from indicator_fixtures import bank
@@ -69,6 +69,22 @@ def test_hosted_shaped_provider_can_run_unprofiled_onboarding_without_rubric_loo
     assert provider.calls==1
     assert chat.messages[-1]['text']=='Which perspective would you like to use?'
     assert chat.profile is None and chat.suggestion is None
+
+
+def test_profile_scoring_approval_is_explicit_and_profile_specific_for_all_scales(monkeypatch):
+    provider=HostedProvider()
+    variables=[*STAGE_ENV.values(),*PROFILE_SCORING_ENV.values(),'IAM_REMOTE_SCORING_SOURCE_SHA256']
+    for name in variables:monkeypatch.delenv(name,raising=False)
+    for profile,depth in [('citizen','short'),('citizen','extended'),('organisational','short'),('technical','short')]:
+        chat=ChatSession(bank(),depth,synthetic=True);chat.profile=profile
+        hashes=required_source_hashes(chat,'chat_profile_match')
+        assert len(hashes)==3
+        monkeypatch.setenv('IAM_REMOTE_SCORING_SOURCE_SHA256',','.join(hashes))
+        assert not stage_permissions(chat,provider)['chat_profile_match']['allowed']
+        monkeypatch.setenv(PROFILE_SCORING_ENV[profile],'1')
+        permission=stage_permissions(chat,provider)['chat_profile_match']
+        assert permission['allowed'] and permission['approval_setting']==PROFILE_SCORING_ENV[profile]
+        monkeypatch.delenv(PROFILE_SCORING_ENV[profile])
 
 
 def test_natural_turn_answers_link_to_actual_prior_interviewer_turns():

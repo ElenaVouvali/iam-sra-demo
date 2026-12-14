@@ -55,8 +55,8 @@ def main():
     prefix='/v1/dev/sessions/'+args.session_id
     permissions=call(args.api,token,prefix+'/assessment-permissions')['permissions']
     before=call(args.api,token,prefix+'/assessment-result')['result']
-    if before.get('profile')!='organisational':
-        raise SystemExit('The selected session is not the expected organisational case.')
+    if before.get('profile') not in {'citizen','organisational','technical'}:
+        raise SystemExit('The selected session does not have a supported assessment profile.')
     if args.check_permissions:
         safe={stage:{key:value for key,value in row.items()
                      if key!='sharing_explicitly_approved'}
