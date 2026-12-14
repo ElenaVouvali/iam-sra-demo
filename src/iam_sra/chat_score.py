@@ -63,7 +63,9 @@ def transcript_review_schema(payload):
         'reported','hypothetical_or_normative','uncertain','declined','corrected_or_superseded']
     fields = (['organisation_or_unit', 'responsibilities'] if payload['profile'] == 'organisational'
               else ['technical_role', 'technical_object', 'object_version', 'intended_environment']
-              if payload['profile'] == 'technical' else [])
+              if payload['profile'] == 'technical' else
+              ['organisation_or_unit', 'responsibilities', 'technical_role', 'technical_object',
+               'object_version', 'intended_environment'])
     scope_schema=ScopeReference.model_json_schema()
     scope_schema['properties']['field']['enum']=fields
     scope_schema['properties']['evidence_ids']['items']['enum']=ids
@@ -175,7 +177,18 @@ def parse_profile_match(raw):
     # These fields belonged to the prior contract. Ignore them if an offline
     # fixture or cached result still contains them; none affects the judgment.
     legacy={'alternative_anchor_id','consistency_check','consistency_evidence_ids'}
-    return ProfileMatch.model_validate({key:value for key,value in raw.items() if key not in legacy})
+    try:
+        return ProfileMatch.model_validate({key:value for key,value in raw.items() if key not in legacy})
+    except Exception as exc:
+        from pydantic import ValidationError
+        if isinstance(exc,ValidationError):
+            details=exc.errors(include_input=False)
+            path='.'.join(str(part) for part in details[0].get('loc',())) if details else ''
+            field=path if path in {'selected_anchor_id','boundary_direction','citations','explanation',
+                                   'boundary','material_conflict','evidence_incomplete','gaps'} else None
+            raise AssessmentError('Profile assessment did not match the structured result contract.',
+                                  code='schema',field=field) from None
+        raise
 
 
 def validate_profile_match(raw, payload):
@@ -233,7 +246,7 @@ def validate_profile_match(raw, payload):
     for field in ('explanation','boundary'):
         if result[field] and re.search(r'\b(?:PDFs?|workbook|rubric|source document|interview example)\b|\.(?:pdf|xlsx|docx)\b', result[field], re.I):
             result[field] = None
-    if not result['explanation'].strip():
+    if not isinstance(result.get('explanation'), str) or not result['explanation'].strip():
         raise AssessmentError('A score needs a participant-readable evidence explanation.',
                               code='evidence',field='explanation')
     if selected is None:
@@ -245,7 +258,7 @@ def validate_profile_match(raw, payload):
             raise AssessmentError('An abstention explanation contains an internal reference.',
                                   code='evidence',field='explanation')
     if selected is not None:
-        if not (result['boundary'] or '').strip():
+        if not isinstance(result.get('boundary'), str) or not result['boundary'].strip():
             raise AssessmentError('A score needs a participant-readable adjacent-anchor boundary.',
                                   code='evidence',field='boundary')
         result['alternative_anchor_id']=alternative_id

@@ -21,12 +21,12 @@ function snapshot(options = roles, resumed = false) {
 }
 function node(type, text = '') {
  return { type, text, children: [], props: {}, listeners: {}, parent: null, value: '', tagName: type.toUpperCase(),
-  getRootNode() { return globalThis.document }, focus() { this.focused = true }, addEventListener(name, fn) { this.listeners[name] = fn }, removeEventListener(name) { delete this.listeners[name] },
+  getRootNode() { return globalThis.document }, style: {}, focus() { this.focused = true }, addEventListener(name, fn) { this.listeners[name] = fn }, removeEventListener(name) { delete this.listeners[name] },
   showModal() { this.open = true }, close() { this.open = false } }
 }
 async function mount(initial = snapshot()) {
  const calls = [], session = Vue.shallowRef(initial)
- const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(null) }, operation: { error: Vue.ref(null) },
+ const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(null) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
   working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), initialize: async () => {},
   reset: async () => { calls.push({ action: 'reset' }); session.value = snapshot(); return true },
   act: async (action, data) => {
@@ -65,58 +65,53 @@ async function mount(initial = snapshot()) {
  const click = async (n) => { assert.ok(n); await n.props.onClick(); await Vue.nextTick() }
  return { flow, calls, all, text, button, byId, click, unmount: () => app.unmount() }
 }
-test('full introduction is separate until Continue, without submitting an answer', async () => {
+
+test('participant information precedes free-text conversation without a model request', async () => {
  const ui = await mount()
  try {
-  assert.ok(ui.text().includes(intro)); assert.ok(!ui.text().includes('Which point of view'))
-  assert.equal(ui.all().filter((n) => n.type === 'input' || n.type === 'textarea').length, 0)
+  assert.ok(ui.text().includes(intro)); assert.ok(!ui.byId('chat-message'))
   await ui.click(ui.button('Continue to the conversation'))
-  assert.ok(!ui.text().includes(intro)); assert.ok(ui.text().includes('Which point of view'))
-  assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 3)
-  assert.ok(ui.all().some((n) => n.type === 'fieldset' && n.props['data-testid'] === 'chat-answer-options'))
-  assert.ok(ui.byId('chat-message'))
-  assert.ok(!ui.text().includes('Leave feedback on this question'))
-  assert.equal(ui.calls.length, 0); assert.ok(ui.all().find((n) => n.type === 'ol').focused)
+  assert.ok(ui.byId('chat-message')); assert.equal(ui.calls.length, 0)
+  assert.equal(ui.all().filter(n => n.props.type === 'radio').length, 0)
+  assert.ok(!ui.text().includes('Show optional question-review tools'))
  } finally { ui.unmount() }
 })
-test('perspective selection uses the current chat action, then restores free text', async () => {
- const ui = await mount()
+test('Save exports one JSONL copy without submitting an answer', async () => {
+ const ui = await mount(snapshot([], true))
  try {
-  await ui.click(ui.button('Continue to the conversation')); assert.ok(ui.button('Send answer').props.disabled)
-  ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'B').props.onChange(); await Vue.nextTick()
-  assert.ok(!ui.button('Send answer').props.disabled); await ui.click(ui.button('Send answer'))
-  assert.equal(ui.calls[0].action, 'chat_message'); assert.equal(ui.calls[0].data.text, 'B')
-  assert.ok(ui.byId('chat-message'))
-  assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 0)
+  await ui.click(ui.button('Save'))
+  assert.equal(ui.calls.length, 1); assert.equal(ui.calls[0].action, 'export')
+  assert.equal(ui.calls[0].data.format, 'jsonl'); assert.ok(ui.byId('chat-message'))
  } finally { ui.unmount() }
 })
-for (const [name, options] of [
- ['educational exit', [{ value: 'A', label: 'Explanation and continue' }, { value: 'B', label: 'Educational resource and finish' }]],
- ['FN validation', 'ABCDE'.split('').map((value) => ({ value, label: `Synthetic validation ${value}` }))],
-]) test(`${name} is selectable on a resumed conversation`, async () => {
- const ui = await mount(snapshot(options, true))
+test('End distinguishes non-destructive conclusion from withdrawal', async () => {
+ const ui = await mount(snapshot([], true))
  try {
-  assert.ok(!ui.button('Continue to the conversation'))
-  assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, options.length)
-  assert.ok(ui.byId('chat-message'))
-  const value = options.at(-1).value
-  ui.all().find((n) => n.props.type === 'radio' && n.props.value === value).props.onChange()
-  await Vue.nextTick(); await ui.click(ui.button('Send answer')); assert.equal(ui.calls[0].data.text, value)
+  await ui.click(ui.button('Conclude interview'))
+  assert.equal(ui.calls[0].action, 'chat_message'); assert.equal(ui.calls[0].data.text, 'stop')
+  await ui.click(ui.button('Withdraw and delete'))
+  assert.equal(ui.calls[1].action, 'end')
  } finally { ui.unmount() }
 })
-test('multiple-choice shortcuts preserve the free-text composer', async () => {
- const ui = await mount(snapshot(roles, true))
+test('Restart resets the real state and restores participant information', async () => {
+ const ui = await mount(snapshot([], true))
  try {
-  assert.ok(ui.byId('chat-message'))
-  assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 3)
-  assert.equal(ui.all().filter((n) => n.type === 'form').length, 1)
-  assert.equal(ui.text().includes('Optional answer suggestions'), false)
-  assert.ok(ui.text().includes('Choose one answer'))
-  ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'A').props.onChange(); await Vue.nextTick()
-  await ui.click(ui.button('Send answer'))
-  assert.equal(ui.calls[0].action, 'chat_message'); assert.equal(ui.calls[0].data.text, 'A')
+  await ui.click(ui.button('Restart'))
+  const buttons = ui.all().filter(n => n.type === 'button' && n.props.onClick)
+  const restart = buttons.filter(n => (n.text + n.children.map(c=>c.text).join('')).trim() === 'Restart').at(-1)
+  await ui.click(restart)
+  assert.equal(ui.calls[0].action, 'reset'); assert.ok(ui.text().includes(intro))
  } finally { ui.unmount() }
 })
+test('original alternatives remain visible as text', async () => {
+ const initial = snapshot(roles, true)
+ const question = 'Choose a perspective: A. Citizen, B. Organisation, or C. Researcher.'
+ initial.chat.messages.at(-1).text = question
+ const ui = await mount(initial)
+ try { assert.ok(ui.text().includes(question)); assert.ok(ui.byId('chat-message')) }
+ finally { ui.unmount() }
+})
+
 test('an open question retains the free-text composer', async () => {
  const ui = await mount(snapshot(roles, true))
  try {
@@ -126,27 +121,6 @@ test('an open question retains the free-text composer', async () => {
   assert.notEqual(composer.props.disabled, true)
   assert.ok(ui.button('Send'))
   assert.ok(ui.text().includes('Write in your own words or ask a question.'))
- } finally { ui.unmount() }
-})
-for (const [depth, command, target] of [
- ['short', 'extended conversation', 'Use extended citizen interview (~35 min)'],
- ['extended', 'keep it short', 'Use short citizen interview (~20 min)'],
-]) test(`citizen ${depth} has no interview-length control in the participant UI`, async () => {
- const initial = snapshot([], true)
- Object.assign(initial.chat, { profile: 'citizen', depth, depth_selection: { depth } })
- const ui = await mount(initial)
- try {
-  assert.equal(ui.button(target), undefined)
-  assert.equal(ui.text().includes('20 min'), false); assert.equal(ui.text().includes('35 min'), false)
-  assert.equal(ui.calls.length, 0)
- } finally { ui.unmount() }
-})
-test('ordinary questions stay open-form and New conversation restores introduction', async () => {
- const ui = await mount(snapshot([], true))
- try {
-  assert.ok(ui.byId('chat-message'))
-  assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 0)
-  await ui.click(ui.button('New conversation')); assert.ok(ui.text().includes(intro)); assert.ok(!ui.text().includes('Which point of view'))
  } finally { ui.unmount() }
 })
 
@@ -183,28 +157,6 @@ test('scientific abstention is distinct from assessment processing failure', asy
   finally { ui.unmount() }
  }
 })
-test('a new question clears the previous selection', async () => {
- const ui = await mount(snapshot(roles, true))
- try {
-  ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'B').props.onChange()
-  await Vue.nextTick(); await ui.click(ui.button('Send answer'))
-  ui.flow.session.value = { ...ui.flow.session.value, chat: { ...ui.flow.session.value.chat,
-   response_options: [{ value: 'short', label: 'Short — focused on the most relevant issues' }, { value: 'extended', label: 'Extended — explores selected issues in more depth' }],
-   messages: [...ui.flow.session.value.chat.messages, { id: 'm6', role: 'assistant', act: 'question', text: 'How much time?' }] } }
-  await Vue.nextTick()
-  assert.ok(ui.all().filter((n) => n.props.type === 'radio').every((n) => !n.props.checked))
-  assert.ok(ui.button('Send answer').props.disabled)
- } finally { ui.unmount() }
-})
-test('a selection cannot submit twice while an operation is running', async () => {
- const ui = await mount(snapshot(roles, true))
- try {
-  ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'A').props.onChange(); await Vue.nextTick()
-  ui.flow.working.value = true; await Vue.nextTick()
-  await ui.click(ui.button('Send answer'))
-  assert.equal(ui.calls.length, 0)
- } finally { ui.unmount() }
-})
 test('welcome-screen session-clear errors remain visible', async () => {
  const ui = await mount()
  try {
@@ -212,6 +164,17 @@ test('welcome-screen session-clear errors remain visible', async () => {
   assert.ok(ui.text().includes('Synthetic session-clear error'))
  } finally { ui.unmount() }
 })
+
+test('an expired session offers a new temporary interview without implying recovery', async () => {
+ const ui = await mount(snapshot([], true))
+ try {
+  ui.flow.session.value = null; ui.flow.expired.value = true; await Vue.nextTick()
+  assert.ok(ui.text().includes('temporary interview session has expired'))
+  await ui.click(ui.button('Start a new interview'))
+  assert.equal(ui.calls[0].action, 'new')
+ } finally { ui.unmount() }
+})
+
 test('post-review UX feedback is optional and sent through the separate feedback action', async () => {
  const initial = snapshot([], true)
  Object.assign(initial.chat, { stage: 'ended', profile: 'citizen', participant_review: { status: 'agreed' }, reviewer_feedback: null })
@@ -223,97 +186,5 @@ test('post-review UX feedback is optional and sent through the separate feedback
   await ui.click(ui.button('Send feedback'))
   assert.equal(ui.calls.at(-1).action, 'chat_feedback')
   assert.equal(ui.calls.at(-1).data.text, 'The questions were clear.')
- } finally { ui.unmount() }
-})
-test('per-question reviewer note uses its own screened API action and stays off respondent messages', async () => {
- const ui = await mount()
- try {
-  await ui.click(ui.button('Continue to the conversation'))
-  const toggle=ui.all().find(n=>n.type==='input' && n.props.type==='checkbox')
-  toggle.props['onUpdate:modelValue']?.(true)
-  toggle.props.onChange?.({target:{checked:true}})
-  toggle.checked=true; toggle.listeners.change?.({target:toggle}); await Vue.nextTick()
-  const question = ui.flow.session.value.chat.messages.at(-1)
-  const field = ui.byId(`question-feedback-${question.id}`)
-  assert.ok(field)
-  field.value = 'This opening question is clear.'; field.listeners.input({ target: field }); await Vue.nextTick()
-  await ui.click(ui.button('Save feedback'))
-  assert.equal(ui.calls.at(-1).action, 'chat_question_feedback')
-  assert.equal(ui.calls.at(-1).data.question_number, Number(question.id.slice(1)))
-  assert.equal(ui.calls.at(-1).data.text, 'This opening question is clear.')
-  assert.ok(!ui.text().includes('This opening question is clear.'))
- } finally { ui.unmount() }
-})
-test('profile labels and explanatory descriptions appear once, inside selectable cards', async () => {
- const initial = snapshot(roles, true)
- const guidance = 'If more than one applies, choose the perspective you prefer today.'
- initial.chat.messages.at(-1).text = 'Which perspective?\n\nA. Citizen\nA resident answering personally.\n\nB. Organisation or institution\nAn organisation representative.\n\nC. Technology expert or researcher\nSomeone developing drone technology.\n\n' + guidance
- const ui = await mount(initial)
- try {
-  for (const value of ['Citizen', 'Organisation or institution', 'Technology expert or researcher',
-   'A resident answering personally.', 'An organisation representative.', 'Someone developing drone technology.', guidance]) {
-   assert.equal(ui.text().split(value).length - 1, 1, value)
-  }
-  const cards = ui.all().filter((n) => n.type === 'label' && n.props.class?.includes('answer-option'))
-  assert.equal(cards.length, 3)
-  assert.ok(ui.text(cards[0]).includes('A resident answering personally.'))
-  assert.ok(ui.text().includes('Which perspective?'))
-  ui.all().find((n) => n.props.type === 'radio' && n.props.value === 'A').props.onChange()
-  await Vue.nextTick(); await ui.click(ui.button('Send answer'))
-  // The original history remains complete once the active choice controls disappear.
-  assert.equal(ui.text().split('A resident answering personally.').length - 1, 1)
- } finally { ui.unmount() }
-})
-for (const separator of ['. ', ' — ']) test(`lettered answers using ${separator.trim()} are not repeated in the question`, async () => {
- const options = [{ value: 'A', label: 'Short conversation' }, { value: 'B', label: 'Detailed conversation' }]
- const initial = snapshot(options, true)
- initial.chat.messages.at(-1).text = 'How much detail?\n\nA' + separator + options[0].label + '\n\nB' + separator + options[1].label + '\n\nYou may change later.'
- const ui = await mount(initial)
- try {
-  for (const option of options) assert.equal(ui.text().split(option.label).length - 1, 1)
-  assert.ok(ui.text().includes('How much detail?')); assert.ok(ui.text().includes('You may change later.'))
-  assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 2)
- } finally { ui.unmount() }
-})
-test('contiguous A–E validation candidates appear only in their selectable cards', async () => {
- const options = 'ABCDE'.split('').map((value) => ({ value, label: `Unique validation choice ${value}` }))
- const initial = snapshot(options, true)
- initial.chat.messages.at(-1).text = 'Does the result fit?\n\n' + options.map((o) => `${o.value}. ${o.label}`).join('\n')
- const ui = await mount(initial)
- try {
-  for (const option of options) assert.equal(ui.text().split(option.label).length - 1, 1)
-  assert.ok(ui.text().includes('Does the result fit?'))
-  assert.equal(ui.all().filter((n) => n.props.type === 'radio').length, 5)
- } finally { ui.unmount() }
-})
-test('open questions retain their original text and keep the open response composer', async () => {
- const initial = snapshot([], true), question = 'Compare these examples:\nA. Noise\nB. Privacy\nWhat matters to you?'
- initial.chat.messages.at(-1).text = question
- const ui = await mount(initial)
- try {
-  assert.ok(ui.text().includes(question))
-  assert.ok(ui.byId('chat-message'))
- } finally { ui.unmount() }
-})
-test('compact profile clarification does not repeat candidates beside the cards', async () => {
- const initial = snapshot(roles, true)
- initial.chat.messages.at(-1).text = 'Please choose your perspective: A. Citizen, B. Organisation or institution, or C. Technology expert or researcher. A profession alone does not select a perspective.'
- const ui = await mount(initial)
- try {
-  for (const option of roles) assert.equal(ui.text().split(option.label).length - 1, 1)
-  assert.ok(ui.text().includes('Please choose your perspective.'))
-  assert.ok(ui.text().includes('A profession alone does not select a perspective.'))
- } finally { ui.unmount() }
-})
-
-test('architecture v2 keeps the free-text composer during role selection', async () => {
- const data = snapshot()
- data.chat.conversation_ui = 'free_text'
- const ui = await mount(data)
- try {
-  await ui.click(ui.button('Continue to the conversation'))
-  assert.ok(ui.byId('chat-message'))
-  assert.equal(ui.all().filter((node) => node.props.type === 'radio').length, 0)
-  assert.ok(ui.text().includes('Which point of view would you like to use?'))
  } finally { ui.unmount() }
 })

@@ -23,6 +23,11 @@ SHARED_ENV = {
 
 def required_source_hashes(chat, stage):
     if stage == 'chat_profile_match':
+        # A profile is selected during ordinary onboarding. Do not resolve a
+        # profile-specific rubric before that choice; the profile assessment
+        # remains unavailable until a supported profile has been established.
+        if chat.profile not in {'citizen', 'organisational', 'technical'}:
+            return []
         key='citizen_'+chat.depth if chat.profile=='citizen' else chat.profile
         source=chat.source_register['sources'][key]
         scale=chat._rubric()

@@ -191,6 +191,32 @@ def test_interrupted_job_recovers_screened_draft_and_rejects_late_commit(tmp_pat
         resumed.close()
 
 
+def test_chat_refresh_jsonl_export_and_ttl_expiry_are_owner_scoped(tmp_path):
+    now=[100.0]
+    service=new_service(tmp_path,session_ttl=10,session_max_age=30,clock=lambda:now[0])
+    try:
+        app=application(service)
+        browser=Browser(app)
+        sid=browser.new({'mode':'chat'})['id']
+        browser.act('chat_message',{'text':'I am answering as a citizen.'})
+        refreshed=browser.client.get('/v1/sessions/'+sid)
+        assert refreshed.status_code==200
+        assert any(row['text']=='I am answering as a citizen.'
+                   for row in refreshed.json['session']['chat']['messages'])
+        exported=browser.client.get('/v1/sessions/'+sid+'/export?format=jsonl')
+        assert exported.status_code==200
+        assert exported.mimetype=='application/x-ndjson'
+        assert b'participant_conversation' in exported.data
+
+        # Expiration remains the configured boundary; browser reads and saves
+        # do not silently extend retention after the session has expired.
+        now[0]+=11
+        assert browser.client.get('/v1/sessions/'+sid).status_code==410
+        assert browser.client.get('/v1/sessions/'+sid+'/export?format=jsonl').status_code==410
+    finally:
+        service.close()
+
+
 def test_research_export_authorisation_and_deletion(tmp_path, monkeypatch):
     token = 'external-research-token-for-the-test-only'
     monkeypatch.setenv('IAM_SRA_RESEARCH_EXPORT_TOKEN', token)

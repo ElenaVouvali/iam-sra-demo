@@ -2,6 +2,7 @@
 from iam_sra.assessment import AssessmentError
 from iam_sra.assessment_permissions import SHARED_ENV, STAGE_ENV, required_source_hashes, stage_permissions
 from iam_sra.chat_session import ChatSession
+from iam_sra.inference import Generation
 from indicator_fixtures import bank
 
 
@@ -42,6 +43,118 @@ def test_processing_permissions_are_stage_specific_and_source_hash_bound(monkeyp
     assert permissions['chat_evidence_review']['allowed']
     assert permissions['chat_profile_match']['allowed']
     assert permissions['chat_profile_match']['provider_data_sharing'] is True
+
+
+def test_hosted_shaped_provider_can_run_unprofiled_onboarding_without_rubric_lookup(monkeypatch):
+    """Exercise the hosted permission path offline before profile selection."""
+    import json
+    import time
+    from iam_sra.api.adapter import ControllerAdapter
+    from iam_sra.natural_turn import run_turn
+
+    class ScriptedHostedProvider(HostedProvider):
+        def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline, history=()):
+            self.calls = getattr(self, 'calls', 0) + 1
+            assert schema and 'properties' in schema
+            return Generation(json.dumps({'reply': 'Which perspective would you like to use?',
+                                          'action': 'continue', 'focus': None}), 10, 8)
+
+    provider=ScriptedHostedProvider()
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True
+    assert chat.profile is None
+    clients=ControllerAdapter(provider=provider).clients(chat,time.monotonic()+120)
+    assert clients['chat'].remote_permission_for('chat_profile_match') is False
+    run_turn(chat,'An organization flying drones',clients['chat'])
+    assert provider.calls==1
+    assert chat.messages[-1]['text']=='Which perspective would you like to use?'
+    assert chat.profile is None and chat.suggestion is None
+
+
+def test_natural_turn_answers_link_to_actual_prior_interviewer_turns():
+    from iam_sra.natural_turn import run_turn
+
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True
+    chat.profile='organisational'
+    chat._assistant('Welcome.',act='introduction')
+    # A legacy pending question is deliberately stale; natural dialogue links
+    # must come from the actual preceding interviewer message instead.
+    chat.pending_question={'display_id':'m1','answered':False,'objective_id':'legacy'}
+
+    class ScriptedClient:
+        last_metrics={'generation_calls':1}
+        knowledge_sources={}
+        replies=iter([
+            {'reply':'What has your organisation approved so far?', 'action':'continue','focus':None},
+            {'reply':'Do you mean approval of the requirements, or approval of the implementation plan?', 'action':'clarify','focus':None},
+            {'reply':'What work remains before implementation can begin?', 'action':'continue','focus':None},
+        ])
+        def natural_turn(self, request, corpus):
+            return next(self.replies)
+
+    client=ScriptedClient()
+    run_turn(chat,'I work for a city mobility authority.',client)
+    first_question=chat.messages[-1]
+    run_turn(chat,'Yes.',client)
+    short_answer=chat.messages[-2]
+    clarification=chat.messages[-1]
+    run_turn(chat,'The latter.',client)
+    second_answer=chat.messages[-2]
+    assert short_answer['in_reply_to']==first_question['id']
+    assert second_answer['in_reply_to']==clarification['id']
+    assert short_answer['in_reply_to']!='m1'
+    assert second_answer['in_reply_to']!='m1'
+
+
+def test_hosted_structured_schemas_are_valid_for_each_profile():
+    from iam_sra.assessment_evidence import TranscriptReview
+    from iam_sra.chat_score import transcript_review_schema, profile_match_schema
+    from iam_sra.inference import strict_schema
+
+    def assert_hosted_shape(schema):
+        hosted=strict_schema(schema)
+        def visit(node):
+            if isinstance(node,dict):
+                if 'enum' in node:
+                    assert node['enum'], 'Hosted structured output cannot contain an empty enum.'
+                if node.get('type')=='object':
+                    assert node.get('additionalProperties') is False
+                    assert set(node.get('required',[]))==set(node.get('properties',{}))
+                for value in node.values(): visit(value)
+            elif isinstance(node,list):
+                for value in node: visit(value)
+        visit(hosted)
+        return hosted
+
+    ids=['m2','m4']
+    for profile in ('citizen','organisational','technical'):
+        review=transcript_review_schema({'profile':profile,'respondent_ids':ids})
+        hosted_review=assert_hosted_shape(review)
+        assert hosted_review['properties']['scope']['items']['properties']['field']['enum']
+        anchors=[{'id':f'{profile}-level-1'},{'id':f'{profile}-level-2'}]
+        score=profile_match_schema({'anchors':anchors,'originals':[{'id':row,'text':'test'} for row in ids]})
+        assert_hosted_shape(score)
+        assert score['properties']['selected_anchor_id']['anyOf'][0]['enum']==[row['id'] for row in anchors]
+
+
+def test_presentation_filtered_none_explanation_is_a_validation_error_not_attribute_error():
+    from iam_sra.chat_score import validate_profile_match
+    chat=ChatSession(bank(),synthetic=True)
+    chat.profile='organisational'
+    anchor=chat._rubric()['anchors'][0]
+    payload={'anchors':chat._rubric()['anchors'],'originals':[{'id':'m2','text':'The requirements are approved.'}]}
+    raw={'selected_anchor_id':anchor['id'],'boundary_direction':'higher',
+         'citations':[{'evidence_id':'m2'}],
+         'explanation':'The PDF describes this as a readiness capability.',
+         'boundary':'The next level requires evidence not established in this interview.',
+         'material_conflict':False,'evidence_incomplete':False,'gaps':[]}
+    from iam_sra.assessment import AssessmentError
+    import pytest
+    with pytest.raises(AssessmentError) as exc:
+        validate_profile_match(raw,payload)
+    assert exc.value.field=='explanation'
+    assert exc.value.code=='evidence'
 
 
 def test_assessment_only_retry_reuses_original_dialogue_and_recovers_after_permission_failure():

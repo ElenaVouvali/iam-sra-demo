@@ -304,10 +304,19 @@ class ChatSession:
                'provenance': 'facilitator_entered_respondent_words' if self.assisted else 'respondent_entered',
                'information_exposure_ids': [e['id'] for e in self.exposures]}
         previous=next((m for m in reversed(self.messages) if m['role']=='assistant'),None)
-        pending=getattr(self,'pending_question',None)
-        if pending and evidence and not pending.get('answered'):
-            row['in_reply_to']=pending['display_id']
-        elif previous:row['in_reply_to']=previous['id']
+        if getattr(self,'architecture_v2',False):
+            # Natural turns do not update the legacy objective scheduler's
+            # pending_question. Link each response to the actual preceding
+            # interviewer turn so short answers retain their conversational
+            # meaning during review and scoring.
+            relevant=next((m for m in reversed(self.messages) if m['role']=='assistant'
+                           and m.get('act') not in {'introduction','failure'}),None)
+            if relevant:row['in_reply_to']=relevant['id']
+        else:
+            pending=getattr(self,'pending_question',None)
+            if pending and evidence and not pending.get('answered'):
+                row['in_reply_to']=pending['display_id']
+            elif previous:row['in_reply_to']=previous['id']
         self.messages.append(row)
         from .execution_trace import emit
         emit('input.screen', data={'message':row,'target':self.objective},component='chat_session._user')

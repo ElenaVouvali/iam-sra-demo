@@ -47,7 +47,7 @@ function logout(){credential.value='';trace.value=null;authenticated.value=false
 </script>
 <template>
 <div class="developer-workspace">
-<ChatConversation ref="conversation" @session-change="sessionChanged" />
+<ChatConversation :developer="authenticated" ref="conversation" @session-change="sessionChanged" />
 <aside aria-label="Developer inspector">
 <h1>Developer inspector</h1>
 <p>Observable execution artifacts, not internal model reasoning. Synthetic sessions only.</p>
