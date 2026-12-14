@@ -19,6 +19,7 @@ No hosted inference, GPU interview or billable request used.
 - Real Firefox + temporary mock API: pass at 360, 390, 768 and 1440 widths. The synthetic flow covered refresh/resume without a duplicate answer, result handoff, JSONL download (`application/x-ndjson`), reset, withdrawal and Shift+Enter. The screened synthetic research-record check passed.
 - Focused Python/API checks: `test_minimal_assessment_pipeline.py` and `test_architecture_records.py` (19 passed), selected export/ownership/expiry API cases (3 passed), `test_frontend_proxy.py` (3 passed), and the targeted pause/expiry checks (12 passed across the requested files).
 - An isolated TTL regression confirmed that a chat session and its JSONL export return HTTP 410 after the configured TTL. No retention period was changed.
+- Combined focused natural-chat and assessment regressions: `tests/test_minimal_assessment_pipeline.py`, `tests/test_fn_model_led.py` and `tests/test_chat_conversation.py` (232 passed). The assertions follow the current adjacent-boundary direction contract; they still reject unsupported anchors, malformed explanations, invalid citations and unsupported score claims.
 
 ## Remaining verification and integration
 

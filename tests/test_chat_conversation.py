@@ -721,14 +721,14 @@ def test_profile_score_rejects_invented_quote_and_unsupported_selection():
 
 
 def test_profile_score_requires_model_explanation_and_boundary_for_numeric_selection():
-    from pydantic import ValidationError
     from iam_sra.chat_score import validate_profile_match
     from iam_sra.chat_policy import rubric
     from chat_fixture import ScoreFixture
     s,c=chat();anchors=rubric(s.bank,s.profile,s.depth)['anchors']
     payload={'anchors':anchors,'originals':[{'id':'x','text':'I propose quiet hours.'}]}
     value=ScoreFixture().match_profile(payload)
-    value.update(selected_anchor_id=anchors[2]['id'], citations=[{'evidence_id':'x','quote':'I propose quiet hours.'}],
+    value.update(selected_anchor_id=anchors[2]['id'], boundary_direction='higher',
+                 citations=[{'evidence_id':'x','quote':'I propose quiet hours.'}],
                  alternative_anchor_id=anchors[1]['id'], explanation='', boundary='', material_conflict=False, evidence_incomplete=False)
     with pytest.raises(AssessmentError) as exc:validate_profile_match(value,payload)
     assert exc.value.field=='explanation'
@@ -739,8 +739,8 @@ def test_profile_score_requires_model_explanation_and_boundary_for_numeric_selec
     result=validate_profile_match(value,payload)
     assert result['explanation'] and result['boundary']
     value['explanation']='x'*1300
-    with pytest.raises(ValidationError) as exc:validate_profile_match(value,payload)
-    assert exc.value.errors()[0]['loc']==('explanation',)
+    with pytest.raises(AssessmentError) as exc:validate_profile_match(value,payload)
+    assert exc.value.field=='explanation' and exc.value.code=='schema'
 
 
 def test_participant_score_text_removes_complete_internal_alias_ranges_cleanly():
@@ -776,7 +776,7 @@ def test_profile_score_direction_resolves_adjacent_anchor_without_boundary_forma
     value['boundary_direction']=None
     value['alternative_anchor_id']=anchors[0]['id']
     with pytest.raises(AssessmentError) as exc:validate_profile_match(value,payload)
-    assert exc.value.field=='alternative_anchor_id'
+    assert exc.value.field=='boundary_direction'
 
 
 def test_profile_score_resolves_only_selected_answer_reference_and_rejects_fabricated_quote():
@@ -788,7 +788,7 @@ def test_profile_score_resolves_only_selected_answer_reference_and_rejects_fabri
     payload={'anchors':anchors,'originals':[{'id':'m1','text':'An unrelated answer.'},
         {'id':'m2','text':quote}]}
     value=ScoreFixture().match_profile(payload)
-    value.update(selected_anchor_id=anchors[2]['id'],alternative_anchor_id=anchors[1]['id'],
+    value.update(selected_anchor_id=anchors[2]['id'],boundary_direction='higher',alternative_anchor_id=anchors[1]['id'],
         citations=[{'evidence_id':'m2'}],
         explanation='The respondent asks for information before deciding.',
         boundary='The adjacent anchor requires evidence of a benefit or concern, which this answer does not demonstrate.',
@@ -806,7 +806,7 @@ def test_duplicate_quote_under_distinct_message_ids_is_one_score_observation():
     s,c=chat();anchors=rubric(s.bank,s.profile,s.depth)['anchors']
     quote='I have not seen any tested noise evidence.'
     payload={'anchors':anchors,'originals':[{'id':'m1','text':quote},{'id':'m2','text':quote}]}
-    value={'selected_anchor_id':anchors[2]['id'],'alternative_anchor_id':anchors[1]['id'],
+    value={'selected_anchor_id':anchors[2]['id'],'boundary_direction':'higher','alternative_anchor_id':anchors[1]['id'],
         'citations':[{'evidence_id':'m1'},{'evidence_id':'m2'}],
         'explanation':'The respondent reports no noise evidence.',
         'boundary':'The adjacent anchor requires evidence from an actual assessment, which is not present.',
@@ -827,7 +827,7 @@ def test_score_wire_schema_constrains_anchor_and_evidence_refs_and_omits_quote_a
     assert 'quote' not in schema['$defs']['ProfileCitation']['properties']
     assert schema['properties']['selected_anchor_id']['anyOf'][0]['enum']==['crl-1','crl-2']
     assert schema['$defs']['ProfileCitation']['properties']['evidence_id']['enum']==['evidence-1']
-    assert schema['properties']['explanation']['anyOf'][0]['maxLength']==1200
+    assert schema['properties']['explanation']['maxLength']==1200
     assert schema['properties']['boundary']['anyOf'][0]['maxLength']==1000
 
 
@@ -1335,7 +1335,7 @@ def test_pdf_references_are_not_valid_participant_questions():
 def test_score_display_uses_plain_fallback_when_model_mentions_source_files():
     from iam_sra.chat_score import validate_profile_match
     s,c=chat();anchors=s._rubric()['anchors']
-    value={'selected_anchor_id':anchors[0]['id'],'alternative_anchor_id':anchors[1]['id'],
+    value={'selected_anchor_id':anchors[0]['id'],'boundary_direction':'higher','alternative_anchor_id':anchors[1]['id'],
         'citations':[{'evidence_id':'m1','quote':'I am uncertain.'}],
         'explanation':'According to the PDF, this fits.', 'boundary':'See the workbook.',
         'material_conflict':False,'evidence_incomplete':False}
@@ -1479,7 +1479,7 @@ def test_model_score_occurs_before_personal_choice_and_remains_separate():
         def match_profile(self,payload):
             calls.append(payload)
             return {'selected_anchor_id':payload['anchors'][0]['id'],
-                'alternative_anchor_id':payload['anchors'][1]['id'],
+                'boundary_direction':'higher',
                 'citations':[{'evidence_id':payload['originals'][-1]['id'],'quote':payload['originals'][-1]['text']}],
                 'explanation':'Synthetic flow fixture; not semantic validation.',
                 'boundary':f"The respondent evidence does not demonstrate {payload['anchors'][1]['label']} capabilities such as participation or documented decision feedback.",
