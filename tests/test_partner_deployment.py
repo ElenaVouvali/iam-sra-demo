@@ -78,3 +78,17 @@ def test_failed_rotated_release_restores_previous_credentials():
         assert d.apply_configuration.call_args_list[0].args == ({'config': 'new'}, {'key': 'new'})
         assert d.apply_configuration.call_args_list[1].args == ({'config': 'old'}, {'key': 'old'})
         assert d.start.call_args_list[-1].args == ({'config': 'old'},)
+
+
+def test_restoration_program_compiles_and_private_copy_is_removed(tmp_path):
+    import sqlite3
+    runtime = tmp_path / 'runtime'; runtime.mkdir()
+    ops = runtime / 'deployment'; ops.mkdir()
+    with sqlite3.connect(runtime / 'sessions.sqlite') as db:
+        db.execute('create table sample(value text)')
+    def checked_run(args, **kwargs):
+        compile(args[2], '<restore-preflight>', 'exec')
+        return json.dumps({'restored': 0, 'feedback': 0})
+    with patch.multiple(d, OPS=ops, RUNTIME=runtime, run=Mock(side_effect=checked_run), rows=Mock(return_value=[])):
+        assert d.compatibility(Path('/source'), {'IAM_SRA_SESSION_TTL':'3600','IAM_SRA_SESSION_MAX_AGE':'14400'})['restored'] == 0
+    assert list(ops.iterdir()) == []

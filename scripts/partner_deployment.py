@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import time
 import urllib.error
 import urllib.request
@@ -194,7 +195,8 @@ def compatibility(source, env):
             src.backup(dst)
         os.chmod(copy, 0o600)
         env = dict(env, PYTHONPATH=str(source / 'src'), IAM_SRA_SESSION_DB=str(copy), IAM_LLM_USAGE_JOURNAL=str(folder / 'usage.sqlite'))
-        code = '''import json,os,socket
+        code = textwrap.dedent('''
+    import json,os,socket
     from iam_sra import inference
     # All attempted inference/network traffic fails closed during deployment checks.
     def forbidden(*a,**k): raise RuntimeError('Deployment checks prohibit inference/network')
@@ -205,7 +207,7 @@ def compatibility(source, env):
     m.adapter.readiness()
     print(json.dumps({'restored':len(m.records),'feedback':sum(len(getattr(r.engine,'question_feedback',{})) for r in m.records.values())}))
     m.close()
-    '''
+    ''')
         result = run([str(PYTHON), '-c', code], cwd=source, env=env)
         info = json.loads(result.splitlines()[-1])
         # Expired records may be removed in the isolated copy according to existing retention.
