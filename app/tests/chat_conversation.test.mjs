@@ -135,6 +135,38 @@ test('feedback edited during generation stays bound to its original question and
   assert.equal(ui.all().find(n=>n.type==='select').props.value,'m4')
  }finally{ui.unmount()}
 })
+test('legacy natural questions and response prompts with stale false flags enter the panel chronologically',async()=>{
+ const initial=snapshot([],true)
+ initial.chat.messages=[initial.chat.messages[0],
+  {id:'m2',role:'assistant',act:'perspective',text:'Which perspective?',question_feedback_eligible:false},
+  {id:'m5',role:'assistant',act:'question',text:'Which city?',question_feedback_eligible:false},
+  {id:'m8',role:'assistant',act:'question',text:'What organisation?',question_feedback_eligible:false},
+  {id:'m10',role:'assistant',act:'natural_reply',text:'Please describe your responsibilities.',question_feedback_eligible:false},
+  {id:'m12',role:'assistant',act:'natural_reply',text:'Could you explain how that works?',question_feedback_eligible:false},
+  {id:'m14',role:'assistant',act:'natural_reply',text:'Which concerns matter most?',question_feedback_eligible:false},
+  {id:'m16',role:'assistant',act:'natural_reply',text:'Please give an example.',question_feedback_eligible:false},
+  {id:'m18',role:'assistant',act:'natural_reply',text:'How are resources allocated?',question_feedback_eligible:false},
+  {id:'m20',role:'assistant',act:'natural_reply',text:'Would you call it approved or developing?',question_feedback_eligible:false},
+  {id:'m22',role:'assistant',act:'natural_reply',text:'Please tell me what remains to be tested.',question_feedback_eligible:false},
+  {id:'m24',role:'assistant',act:'natural_reply',text:'Who reviews the results?',question_feedback_eligible:false},
+  {id:'m26',role:'assistant',act:'natural_reply',text:'What must happen before launch?',question_feedback_eligible:false},
+  {id:'m28',role:'assistant',act:'natural_reply',text:'Thank you for sharing. We have finished.',question_feedback_eligible:false},
+  {id:'m29',role:'assistant',act:'summary',text:'Your answers are ready. Say “no changes” to continue.',question_feedback_eligible:false},
+  {id:'m31',role:'assistant',act:'self_assessment_scale',text:'Your self-assessment',question_feedback_eligible:false},
+  {id:'m35',role:'assistant',act:'question',text:'What else would you add?',question_feedback_eligible:false}]
+ const ui=await mount(initial,{VITE_PARTNER_REVIEW:'1'})
+ try{
+  await ui.click(ui.button('Continue to the conversation'))
+  const selected=ui.all().find(n=>n.type==='select')
+  assert.equal(selected.props.value,'m35','follow the newest eligible question on first entry')
+  const optionIds=ui.all().filter(n=>n.type==='option').map(n=>n.props.value)
+  assert.deepEqual(optionIds,['m2','m5','m8','m10','m12','m14','m16','m18','m20','m22','m24','m26','m29','m31','m35'])
+  assert.ok(!optionIds.includes('m28'),'completion message is not a feedback target')
+  assert.ok(ui.byId('question-feedback-m35'))
+  assert.ok(ui.text().includes('Review question 4'),'instruction-shaped dynamic prompt is numbered')
+  assert.ok(ui.text().includes('Review question 13'),'summary request is numbered')
+ }finally{ui.unmount()}
+})
 test('Save exports one JSONL copy without submitting an answer', async () => {
  const ui = await mount(snapshot([], true))
  try {

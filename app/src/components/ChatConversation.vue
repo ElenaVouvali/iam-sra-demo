@@ -21,12 +21,18 @@ const showIntroduction = computed(() => introduction.value && !sessionEnded.valu
 const conversationMessages = computed(() => chat.value?.messages.filter((m) => m.act !== 'introduction') || [])
 function reviewable(message) {
  if(message?.role!=='assistant') return false
- if(typeof message.question_feedback_eligible==='boolean') return message.question_feedback_eligible
- return ['question','authored_fallback'].includes(message.act)
-  || (['result_review','assessment_gap','correction','review_addition','review_clarification','scope_clarification','preference'].includes(message.act) && message.text?.includes('?'))
+ if(message.question_feedback_eligible===true) return true
+ if(['question','authored_fallback'].includes(message.act)) return true
+ const promptActs=['natural_reply','result_review','assessment_gap','correction','review_addition',
+  'review_clarification','scope_clarification','preference','summary','self_assessment_scale',
+  'perspective','city_validation','explanation_permission']
+ if(!promptActs.includes(message.act)) return false
+ if(['self_assessment_scale','perspective','city_validation'].includes(message.act)) return true
+ const text=String(message.text||'')
+ return text.includes('?') || /(?:^|[.!?]\s+)(?:please\s+)?(?:describe|explain|share|tell|say|choose|select|pick|identify|give|provide|add|write|name|list|rank|compare|elaborate|expand|consider)\b|\b(?:could|can|would)\s+you\b|\btell\s+me\b|\bgive\s+me\b|\blet\s+me\s+know\b|\b(?:what|which|who|where|when|how|why)\b/i.test(text)
 }
 const eligibleQuestions = computed(() => (chat.value?.messages || []).filter(reviewable).map((message,index)=>({
- ...message, question_number:message.question_feedback_number || index+1
+ ...message, question_number:index+1
 })))
 const latestQuestion = computed(() => eligibleQuestions.value.at(-1) || null)
 const selectedQuestion = computed(() => eligibleQuestions.value.find(row=>row.id===selectedQuestionId.value) || null)

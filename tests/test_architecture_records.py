@@ -295,6 +295,75 @@ def test_question_feedback_is_synchronous_private_versioned_and_restart_persiste
         restored.close()
 
 
+def test_legacy_natural_turn_questions_are_reviewable_and_exported_by_message_id(tmp_path):
+    service=new_service(tmp_path)
+    try:
+        browser=Browser(application(service))
+        sid=browser.new({'mode':'chat'})['id']
+        chat=service.records[sid].engine
+        # Mirrors the affected live interview: old snapshots explicitly marked
+        # natural replies false, including question-shaped and instruction-
+        # shaped prompts. A completion reply remains a non-question target.
+        rows=[
+            ('m2','perspective','Which perspective would you like to discuss?'),
+            ('m5','question','What city should I use as the context?'),
+            ('m8','question','What organisation do you work for?'),
+            ('m10','natural_reply','Please describe your organisation’s responsibilities.'),
+            ('m12','natural_reply','Could you explain how those responsibilities are assigned?'),
+            ('m14','natural_reply','Which concerns should we explore first?'),
+            ('m16','natural_reply','Please give an example of how this is handled.'),
+            ('m18','natural_reply','How are resources currently allocated?'),
+            ('m20','natural_reply','Would you describe the plan as approved or still developing?'),
+            ('m22','natural_reply','Please tell me what remains to be tested.'),
+            ('m24','natural_reply','Who will review the demonstration results?'),
+            ('m26','natural_reply','What would need to happen before implementation?'),
+            ('m28','natural_reply','Thank you for sharing that. We have finished the conversation.'),
+            ('m29','summary','Your answers are ready for review. Say “no changes” to continue.'),
+            ('m31','self_assessment_scale','Your self-assessment'),
+            ('m35','question','What else would you like to add?'),
+        ]
+        chat.messages=[{'id':mid,'role':'assistant','act':act,'text':text,
+                        'question_feedback_eligible':False}
+                       for mid,act,text in rows]
+        # A comment already saved on an affected old question stays bound to it.
+        chat.question_feedback={'m12':{'question_number':4,'text':'Keep this existing comment.',
+            'provided':True,'evidence':False,'readiness_evidence':False,'training_eligible':False}}
+        # Round-trip through the same snapshot codec used by SQLite restore.
+        from iam_sra.api.session_repository import encode,restore
+        body=encode(chat,generation=0,receipts=[],pending=None,preview=None,retry=None)
+        chat=restore(service.adapter.create_chat(chat.depth,chat.assisted,sid),body)
+        service.records[sid].engine=chat
+        service.records[sid].view=service.adapter.present(chat,sid,service.records[sid].version)
+        expected=['m2','m5','m8','m10','m12','m14','m16','m18','m20','m22','m24','m26','m29','m31','m35']
+        view=browser.read()['chat']
+        assert [m['id'] for m in view['messages'] if m.get('question_feedback_eligible')]==expected
+        assert view['messages'][12]['question_feedback_eligible'] is False
+        assert view['messages'][13]['question_feedback_number']==13
+        assert view['messages'][14]['question_feedback_number']==14
+        assert view['question_feedback']['m12']['text']=='Keep this existing comment.'
+        assert view['question_feedback']['m12']['question_number']==5
+        generated=chat._assistant('Please describe one example of that responsibility.',act='natural_reply')
+        assert generated['question_feedback_eligible'] is True
+        assert generated['question_feedback_number']==16
+        before_calls=chat.calls
+        before_revision=chat.revision
+        completion=browser.submit('chat_question_feedback',{'question_id':'m28','text':'Not a question.'})
+        assert completion.status_code==409
+        response=browser.submit('chat_question_feedback',{'question_id':'m10','text':'This prompt is clear.'})
+        assert response.status_code==200,response.json
+        assert chat.calls==before_calls and chat.revision==before_revision
+        assert chat.question_feedback['m10']['question_number']==4
+        exported=browser.client.get(f'/v1/sessions/{sid}/export?format=jsonl')
+        payload=json.loads(exported.data.decode().splitlines()[0])['conversation']
+        assert payload['question_feedback']['m10']['text']=='This prompt is clear.'
+        assert payload['question_feedback']['m10']['question_number']==4
+        assert payload['question_feedback']['m12']['text']=='Keep this existing comment.'
+        assert next(row for row in payload['messages'] if row['id']=='m10')['question_feedback_eligible'] is True
+        assert next(row for row in payload['messages'] if row['id']=='m28')['question_feedback_eligible'] is False
+    finally:
+        service.close()
+
+
 def test_research_export_authorisation_and_deletion(tmp_path, monkeypatch):
     token = 'external-research-token-for-the-test-only'
     monkeypatch.setenv('IAM_SRA_RESEARCH_EXPORT_TOKEN', token)
