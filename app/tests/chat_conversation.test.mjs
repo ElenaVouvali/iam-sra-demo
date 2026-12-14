@@ -24,7 +24,7 @@ function node(type, text = '') {
   getRootNode() { return globalThis.document }, style: {}, focus() { this.focused = true }, addEventListener(name, fn) { this.listeners[name] = fn }, removeEventListener(name) { delete this.listeners[name] },
   showModal() { this.open = true }, close() { this.open = false } }
 }
-async function mount(initial = snapshot()) {
+async function mount(initial = snapshot(), env = {}) {
  const calls = [], session = Vue.shallowRef(initial)
  const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(null) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
   working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), initialize: async () => {},
@@ -37,7 +37,7 @@ async function mount(initial = snapshot()) {
    return true
   } }
  const context = vm.createContext({ location: { search: '' }, URLSearchParams, setTimeout, clearTimeout })
- const component = new vm.SourceTextModule(compiled, { context })
+ const component = new vm.SourceTextModule(compiled, { context, initializeImportMeta(meta) { meta.env = env } })
  const vueModule = new vm.SyntheticModule(Object.keys(Vue), function () {
   for (const [key, value] of Object.entries(Vue)) this.setExport(key, value)
  }, { context })
@@ -75,6 +75,14 @@ test('participant information precedes free-text conversation without a model re
   assert.equal(ui.all().filter(n => n.props.type === 'radio').length, 0)
   assert.ok(!ui.text().includes('Show optional question-review tools'))
  } finally { ui.unmount() }
+})
+test('partner-review build exposes optional question feedback tools', async () => {
+ const ui = await mount(snapshot(), { VITE_PARTNER_REVIEW: '1' })
+ try {
+  await ui.click(ui.button('Continue to the conversation'))
+  assert.ok(ui.text().includes('Show optional question-review tools'))
+ }
+ finally { ui.unmount() }
 })
 test('Save exports one JSONL copy without submitting an answer', async () => {
  const ui = await mount(snapshot([], true))

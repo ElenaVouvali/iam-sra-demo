@@ -81,7 +81,9 @@ def main():
         'IAM_SRA_ON_DEMAND_GPU':'0','IAM_SRA_ARCHITECTURE_V2':'1','IAM_CHAT_INTERVIEW_STRATEGY':'model_led_fn',
         'IAM_SRA_API_HOST':'127.0.0.1','HOST':'127.0.0.1','IAM_SRA_API_PORT':str(a.api_port),
         'IAM_SRA_UI_PORT':str(a.ui_port),'IAM_SRA_API_TARGET':f'http://127.0.0.1:{a.api_port}',
-        'IAM_SRA_ALLOWED_ORIGINS':f'http://127.0.0.1:{a.ui_port}',
+        'IAM_SRA_ALLOWED_ORIGINS':os.getenv(
+            'IAM_SRA_ALLOWED_ORIGINS',
+            f'http://127.0.0.1:{a.ui_port}'),
         'IAM_SRA_SESSION_DB':str(runtime/'sessions.sqlite'),'IAM_LLM_USAGE_JOURNAL':str(runtime/'usage.sqlite')}
     approved=set(a.approve_profile_scoring)
     if 'all' in approved:approved.update({'citizen','organisational','technical'})

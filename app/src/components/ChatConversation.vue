@@ -4,6 +4,7 @@ import AccessGate from '@/components/AccessGate.vue'
 import { useAssessment } from '@/composables/useAssessment'
 const emit=defineEmits(['session-change'])
 const props = defineProps({ developer: Boolean })
+const partnerReview = import.meta.env?.VITE_PARTNER_REVIEW === '1'
 const reviewerTools=ref(false), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
 const flow = useAssessment({ mode: 'chat', depth: 'short', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
 const { session, boot, operation, working, inferenceStatus, expired, ended: sessionEnded } = flow
@@ -71,7 +72,7 @@ function questionNumber(message) {
  return match ? Number(match[1]) : null
 }
 function canCommentOnQuestion(message) {
- return props.developer && reviewerTools.value && message?.role === 'assistant' && message.act !== 'introduction' && message.text?.includes('?')
+ return (props.developer || partnerReview) && reviewerTools.value && message?.role === 'assistant' && message.act !== 'introduction' && message.text?.includes('?')
 }
 async function submitQuestionFeedback(message) {
  const number = questionNumber(message), text = questionFeedbackDrafts.value[message.id]?.trim()
@@ -140,7 +141,7 @@ onMounted(start)
    <p v-else>Progress is temporary unless server persistence is configured. Browser restart resume is not guaranteed. Save a JSONL copy to keep your committed conversation. Nothing here enables training.</p>
    <p>You can type “I don't know”, “skip this question”, “stop”, “simplify”, “go back”, “keep it short”, “more detail”, or ask to change topic. You do not need to remember commands; ordinary language is welcome. To see two alternative wordings, ask “show two ways of asking that”. English is the tested language.</p>
    <p v-if="chat?.assisted">Facilitator mode: type the respondent's own words. Do not supply answers for them. This assistance is recorded in the report.</p>
-   <label v-if="developer"><input v-model="reviewerTools" type="checkbox" /> Show optional question-review tools</label>
+   <label v-if="developer || partnerReview"><input v-model="reviewerTools" type="checkbox" /> Show optional question-review tools</label>
    <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
 
   </details>
