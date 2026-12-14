@@ -20,6 +20,14 @@ export const flows = {
     }
     await send('I am a citizen.', 'city')
     await send('Coimbra', 'drone')
+    if (process.env.SHOTS) {
+      for (const width of [360,390,1440]) {
+        try { await page.setViewport({width, height:900}) } catch(error) { if(!String(error).includes('setScreenOrientationOverride')) throw error }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Overflow at ${width}`)
+        await page.screenshot({path:`${process.env.SHOTS}/conversation-${width}.png`,fullPage:true})
+      }
+    }
+
     await send('pause', 'pause')
     await go(page, '/chat')
     await page.waitForFunction(() => document.querySelector('.messages li:last-child')?.textContent.toLowerCase().includes('pause'))
@@ -50,19 +58,27 @@ export const flows = {
       'The synthetic abstention should be explained honestly')
     await sendAndWait('no changes', 'recorded')
     await page.waitForSelector('#reviewer-feedback')
-    const downloaded = page.waitForResponse(response => response.url().includes('/export?format=json'), { timeout: 10000 })
-    await page.$eval('details:has(button)', () => {
-      for (const section of document.querySelectorAll('details')) {
-        if (section.querySelector('summary')?.textContent === 'Download a copy') section.open = true
-      }
-    })
-    await clickText(page, 'button', 'Download JSON')
+    const downloaded = page.waitForResponse(response => response.url().includes('/export?format=jsonl'), { timeout: 10000 })
+    await clickText(page, 'button', 'Save')
     const response = await downloaded
     expect(response.status() === 200, 'The browser download request failed')
     // This Firefox BiDi version cannot read network response bodies through
     // Puppeteer. Read the owner-authorised, idempotent export in the page.
-    const exported = await page.evaluate(async (url) => (await fetch(url)).json(), response.url())
+    const exported = await page.evaluate(async (url) => (await fetch(url.replace('format=jsonl', 'format=json'))).json(), response.url())
     expect(exported.export_profile === 'participant_conversation' && !exported.indicator_assessments,
       'The browser export should contain participant information only')
+    await clickText(page, 'button', 'Restart')
+    await page.$eval('dialog[open] .row button:last-child', el => el.click())
+    await page.waitForSelector('[data-testid="chat-introduction"]')
+    expect(!await page.$('.messages .respondent'), 'Reset retained earlier answers')
+    await clickText(page, 'button', 'Continue to the conversation')
+    await page.focus('#chat-message')
+    await page.keyboard.type('A line')
+    await page.keyboard.down('Shift'); await page.keyboard.press('Enter'); await page.keyboard.up('Shift')
+    expect(await page.$eval('#chat-message', el => el.value.includes('\n')), 'Shift+Enter should insert a newline')
+    await clickText(page, 'button', 'End')
+    await clickText(page, 'button', 'Withdraw and delete')
+    await page.waitForFunction(() => !document.querySelector('#chat-message'))
+
   }
 }
