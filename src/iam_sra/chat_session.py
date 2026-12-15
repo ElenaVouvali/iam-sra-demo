@@ -364,7 +364,12 @@ class ChatSession:
 
     @property
     def limits(self):
-        financially_bounded=bool(os.getenv('IAM_LLM_FINANCIAL_BUDGET_USD'))
+        # Reconstructed continuations have their own durable dollar allocation
+        # in UsageBudget. Do not retain the legacy cumulative turn/call caps for
+        # those sessions; ordinary sessions keep their configured safeguards.
+        recovery_financially_bounded=(bool(getattr(self,'reconstruction_provenance',None))
+                                      and bool(os.getenv('IAM_LLM_RECOVERY_BUDGET_USD')))
+        financially_bounded=bool(os.getenv('IAM_LLM_FINANCIAL_BUDGET_USD')) or recovery_financially_bounded
         return {'turns': (None if financially_bounded else int(os.getenv('IAM_CHAT_MAX_TURNS', '96'))),
                 'calls': (None if financially_bounded or os.getenv('IAM_CHAT_MAX_CALLS','64')=='0'
                           else int(os.getenv('IAM_CHAT_MAX_CALLS', '64'))),

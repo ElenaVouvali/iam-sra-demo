@@ -204,6 +204,15 @@ def test_financial_allocation_replaces_fixed_session_call_and_turn_ceilings(monk
     assert limits['processing_seconds']>0
 
 
+def test_recovery_financial_allocation_replaces_only_reconstructed_session_caps(monkeypatch):
+    monkeypatch.delenv('IAM_LLM_FINANCIAL_BUDGET_USD',raising=False)
+    monkeypatch.setenv('IAM_LLM_RECOVERY_BUDGET_USD','10')
+    recovered=ChatSession.limits.fget(SimpleNamespace(reconstruction_provenance={'original_session_id':'source'}))
+    ordinary=ChatSession.limits.fget(SimpleNamespace(reconstruction_provenance=None))
+    assert recovered['calls'] is None and recovered['turns'] is None
+    assert ordinary['calls']==64 and ordinary['turns']==96
+
+
 def test_legacy_mode_keeps_existing_guardrails_until_financial_allocation_is_approved(monkeypatch):
     monkeypatch.delenv('IAM_LLM_FINANCIAL_BUDGET_USD',raising=False)
     limits=ChatSession.limits.fget(None)
