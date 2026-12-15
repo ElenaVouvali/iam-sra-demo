@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace as NS
 import pytest
 from iam_sra import privacy
-from iam_sra.chat_session import ChatSession, participant_review_intent
+from iam_sra.chat_session import ChatSession, participant_review_intent, direct_intent
 from iam_sra.knowledge_tool import search_tool, expand_authorised_aliases, validate_local_collection
 from indicator_fixtures import bank
 
@@ -73,6 +73,8 @@ def test_sharing_and_irrelevant_queries_do_not_return_glossary(candidate):
  ('I do not think Level 5 describes me.','rejected',None),('I disagree with Level 5.','rejected',None),
  ('I am somewhere between Level 4 and Level 5.','uncertain',None),('Maybe Level 5, but I am not sure.','uncertain',None),
  ('I selected Level 5 because the scale describes my ability to propose safeguards.','selected',5),
+ ('I think 6 would be better','selected',6),('I think 5','selected',5),
+ ('I would probably say 7','selected',7),('Why not 6?','other',None),
 ])
 def test_review_intent_respects_negation_uncertainty_and_reasons(phrase,kind,level):
     intent=participant_review_intent(phrase)
@@ -101,6 +103,81 @@ def test_reason_mentioning_scale_is_saved_once_without_redisclosure():
     assert chat.participant_review['reason_text']=='the scale describes my ability to propose safeguards.'
     assert chat.stage=='ended' and chat.messages[-1]['act']=='end'
     assert not chat.active_evidence()
+
+
+@pytest.mark.parametrize('choice,level,confidence',[
+    ('I think 6 would be better',6,'stated'),('I think 5',5,'stated'),
+    ('I would probably say 7',7,'tentative'),
+])
+def test_free_form_self_assessment_records_separately(choice,level,confidence):
+    chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True;chat.profile='citizen';chat.stage='review';chat.review_step='self_assessment'
+    chat.suggestion={'status':'unavailable','level':None}
+    chat._fn_review(choice)
+    assert chat.participant_review['preferred_level']==level
+    assert chat.participant_review['selection_confidence']==confidence
+    assert not chat.active_evidence()
+
+
+def test_why_not_level_is_explanation_request_not_self_assessment():
+    chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True;chat.profile='citizen';chat.stage='review';chat.review_step='self_assessment'
+    chat.suggestion={'status':'suggested','level':5,'explanation':'Stored result explanation.'}
+    chat._clarify_result_question=lambda text,score_client=None: setattr(chat,'clarified',text)
+    chat._fn_review('Why not 6?')
+    assert chat.clarified=='Why not 6?'
+    assert chat.participant_review is None and not chat.active_evidence()
+
+
+@pytest.mark.parametrize('answer', ['no changes','I already chose'])
+def test_self_assessment_reason_can_be_skipped_without_recording_admin_text(answer):
+    chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True;chat.profile='citizen';chat.stage='review_addition';chat.review_step='self_assessment_reason'
+    chat.participant_review={'preferred_level':6,'status':'pending_human_review'}
+    chat.suggestion={'status':'suggested','level':5}
+    chat._fn_review(answer)
+    assert chat.stage=='ended' and chat.participant_review_completed
+    assert 'reason_text' not in chat.participant_review
+    assert chat.participant_review['preferred_level']==6
+    assert chat.stop_reason is None
+
+
+def test_interview_termination_and_review_completion_are_distinct():
+    chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True;chat.profile='citizen'
+    chat.partial=True;chat.finish('respondent_finish_partial');chat.stage='review';chat.review_step='self_assessment'
+    chat.suggestion={'status':'unavailable','level':None}
+    chat._fn_review('no changes')
+    completion=chat.export()['completion']
+    assert completion['partial'] is True
+    assert completion['interview_termination_reason']=='respondent_finish_partial'
+    assert completion['conversation_completion']=='participant_requested_early_termination'
+    assert completion['participant_review_completed'] is True
+    assert completion['evidence_sufficiency']!='partial'
+
+
+def test_affirmative_reply_to_offer_to_end_is_recorded_as_participant_early_stop():
+    chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True;chat.profile='citizen'
+    chat._assistant('That is fine. Would you prefer to end the interview here?',act='natural_reply')
+    chat._user('yes',True,'answer')
+    chat._assistant('Understood. We will end the interview here.',act='natural_reply')
+    chat.finish('model_led_conclusion')
+    assert chat.partial is True
+    assert chat.interview_termination_reason=='respondent_finish_partial'
+    assert direct_intent('let’s finish please')=='stop'
+    assert direct_intent('lets finish please')=='stop'
+
+
+def test_methodology_keeps_registered_bank_and_no_stock_disclaimer():
+    from iam_sra.fn_interview import methodological_guide, specification
+    guide=methodological_guide('citizen','short')
+    registered=specification()['topic_suggestions']['citizen_short']
+    assert guide['registered_topics']==registered
+    assert any('citizens can take part' in item.casefold() for item in registered)
+    assert 'without a stock disclaimer' in guide['topic_use']
+    from iam_sra.natural_turn import NaturalTurn
+    assert set(NaturalTurn.model_fields)=={'reply','action','focus'}
+    prompt=open('prompts/fn-interviewer-v2.txt').read().casefold()
+    assert 'brief, natural acknowledgement' in prompt
+    assert 'without restating the whole answer' in prompt
+    assert 'citizen participation remains a valid fn topic' in prompt
+    assert 'do not recite a stock disclaimer' in prompt
 
 
 def test_api_terminology_single_submission_and_protected_input_not_retained(candidate,tmp_path):

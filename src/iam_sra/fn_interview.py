@@ -11,7 +11,7 @@ import re
 from .settings import ROOT
 
 VERSION = 'fn-adaptive-interview-1.1.0'
-GUIDANCE_VERSION = 'fn-interview-guide-1.4.0'
+GUIDANCE_VERSION = 'fn-interview-guide-1.5.0'
 
 # Compact interviewer guidance distilled from the registered FN examples and
 # the corresponding semantic stages in configs/fn_interview.json.  The full
@@ -26,11 +26,10 @@ _PROFILE_PRINCIPLES = {
         'Follow the respondent’s own issues and give them room to raise other issues. '
         'After meaningful open exploration, normally broaden reflection with relevant registered topics, '
         'without waiting for a request for examples. Invite their own priorities, including none or several. '
-        'This is guidance, not a required stage sequence. Make clear suggestions can be rejected '
-        'or replaced. Broad agreement with a supplied list is not independent identification '
+        'This is guidance, not a required stage sequence. Let participants naturally reject suggestions, keep the current focus, or choose other topics; do not recite a stock disclaimer. Broad agreement with a supplied list is not independent identification '
         'or understanding of every item. Preserve meaningful reasoning and proposals the '
         'respondent adds after a prompt, while noting that the topic was prompted. '
-        'Distinguish understanding, '
+        'Distinguish substantive IAM concerns from cross-cutting readiness capabilities such as critical engagement, co-design, informed evaluation, influence and empowerment. Citizen participation remains a valid FN topic; explore it when raised or through the participant’s chosen substantive issue when useful, without turning it into a required independent section. Distinguish understanding, '
         'suggested safeguards, use of evidence to compare alternatives, opportunity '
         'to participate, actual participation and demonstrated influence. Lack of '
         'opportunity is not lack of capability. Keep opinion about the service '
@@ -85,7 +84,7 @@ def methodological_guide(profile, depth='short', *, include_topics=True):
         'topic_source':deepcopy(register['sources'][key]) if include_topics else None,
         'complete_topic_bank_sha256':topic_identity if include_topics else None,
         'topic_use':('These are possible considerations, not facts about a local service or required sections. '
-                    'Use context-sensitive examples after useful open exploration; explain that they are optional. '
+                    'Use context-sensitive examples after useful open exploration; offer them naturally without a stock disclaimer. '
                     'Invite respondent-selected priorities and substantive reasoning; never infer priorities from agreement. '
                     'Retain the complete bank identity; selective suggestions are contextual, not a claim of full coverage. '
                     'Respect someone who wants one topic, declines suggestions or stops. You decide the wording, timing and conclusion.'),
@@ -94,7 +93,7 @@ def methodological_guide(profile, depth='short', *, include_topics=True):
         'guidance_version': GUIDANCE_VERSION,
         'profile': profile,
         'depth': depth,
-        'principles': _PROFILE_PRINCIPLES[profile]+' For every profile, begin with their own views and useful neutral follow-ups. Normally offer relevant additional topics after useful open exploration and invite their priorities, without waiting for a request. Do not treat this as stages to complete or override a wish to stop.',
+        'principles': _PROFILE_PRINCIPLES[profile]+' For every profile, begin with their own views and useful neutral follow-ups. Normally offer relevant additional topics after useful open exploration and let the participant naturally choose what is worth discussing, including keeping the current focus. Briefly acknowledge meaningful substantive answers without routinely paraphrasing them; avoid equivalent follow-ups once useful evidence is established and consider another perspective or unresolved readiness boundary where useful. Do not treat this as stages to complete or override a wish to stop.',
         'roadmap': [{'id': stage['id'], 'purpose': stage['purpose']} for stage in stages],
     }
 

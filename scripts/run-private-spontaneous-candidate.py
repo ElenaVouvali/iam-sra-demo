@@ -14,7 +14,7 @@ RUNTIME=ROOT/'.runtime/partner-candidate'
 ARGS=['scripts/start-observable-assistant.py','--mode','openai','--authorise-hosted',
       '--profile','full','--full-debug','--api-port','18614','--ui-port','15614',
       '--runtime','.runtime/partner-candidate','--usage-journal',
-      str(ROOT.parent/'iam-sraa-minimal-interviewer/.runtime/partner-testing/usage.sqlite'),
+      str(RUNTIME/'usage-private.sqlite'),
       '--approve-profile-scoring','all']
 
 
@@ -40,7 +40,7 @@ def main():
               'IAM_LLM_CANDIDATE_MAX_OUTPUT_USD_PER_MILLION']
     if any(not env.get(k) for k in required):raise SystemExit('Authorised candidate/shared ceilings are incomplete; no defaults substituted.')
     if env.get('IAM_OPENAI_MODEL')!='gpt-5.6-sol' or env.get('IAM_LLM_PROVIDER')!='openai':raise SystemExit('The authorised candidate model differs.')
-    if env.get('IAM_LLM_USAGE_JOURNAL')!=ARGS[-3]:raise SystemExit('The existing shared journal differs.')
+    if env.get('IAM_LLM_USAGE_JOURNAL')!=ARGS[-3]:raise SystemExit('The isolated private usage journal differs.')
     if env.get('IAM_HOSTED_USAGE_MODE')!='synthetic_private':raise SystemExit('Provider sharing must remain disabled.')
     os.environ.update(env)
     sys.path.insert(0,str(ROOT/'src'))
