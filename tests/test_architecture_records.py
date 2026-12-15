@@ -12,7 +12,7 @@ from iam_sra.aggregation import aggregate_indicator_results
 from iam_sra.api import create_app
 from iam_sra.api.adapter import ControllerAdapter
 from iam_sra.api.service import AssessmentService
-from iam_sra.api.session_repository import SessionRepository, encode as encode_session, restore as restore_session
+from iam_sra.api.session_repository import SessionRepository, encode as encode_session, restore as restore_session, owner_key
 from iam_sra.assessment import AssessmentError
 from iam_sra.chat_session import ChatSession
 from iam_sra.fn_indicator_report import validate_batch
@@ -480,3 +480,40 @@ def test_v2_sessions_restore_across_the_spontaneous_first_prompt_revision():
     restore_session(restored,body)
     assert restored.inference_configuration['interviewer_prompt']==VERSION
     assert restored.suggestion=={'status':'suggested','level':5,'policy_version':'historical'}
+
+
+def test_forward_policy_restore_preserves_session_content_feedback_and_database_metadata(tmp_path):
+    from iam_sra.natural_turn import VERSION
+    original=ChatSession(bank(),synthetic=True)
+    original.architecture_v2=True;original.fn.strategy='model_led_fn'
+    original.inference_configuration.update(fn_interview_strategy='model_led_fn',interviewer_prompt=VERSION)
+    question=original._assistant('What would you want to understand?')
+    answer=original._user('I would want an open demonstration.',True,'answer',evidence_status='respondent_provided')
+    answer['in_reply_to']=question['id']
+    original.question_feedback={question['id']:{'question_number':1,'text':'Please keep this open-ended.',
+        'provided':True,'evidence':False,'readiness_evidence':False,'training_eligible':False}}
+    original.suggestion={'status':'suggested','level':5,'policy_version':'historical-scoring-policy',
+        'explanation':'Historical completed assessment.'}
+    original.initial_results={'profile':{'level':5,'policy_version':'historical-scoring-policy'}}
+    original.participant_review={'step':'completed','preferred_level':4,'reason':'A synthetic preference.'}
+    body=encode_session(original,generation=4,receipts={},pending=None,preview=None,retry=None)
+    body['state']['inference_configuration']['interviewer_prompt']='fn-natural-turn-3.0.0'
+    repo=SessionRepository(tmp_path/'forward-compatible.sqlite')
+    created=1_700_000_000.0;owner=owner_key('synthetic-owner')
+    repo.save(original.session_id,owner,created,0,body)
+    rows=repo.load(ttl=10**9,max_age=10**9)
+    assert len(rows)==1
+    sid,stored_owner,stored_created,touched,version,stored_body=rows[0]
+    restored=ChatSession(bank(),synthetic=True);restored.architecture_v2=True
+    restored.fn.strategy='model_led_fn';restored.inference_configuration.update(
+        fn_interview_strategy='model_led_fn',interviewer_prompt=VERSION)
+    restore_session(restored,stored_body)
+    assert (sid,stored_owner,stored_created,version)==(original.session_id,owner,created,0)
+    assert [row['id'] for row in restored.messages]==[row['id'] for row in original.messages]
+    assert restored.messages[-1]['in_reply_to']==question['id']
+    assert restored.question_feedback==original.question_feedback
+    assert restored.suggestion==original.suggestion
+    assert restored.initial_results==original.initial_results
+    assert restored.participant_review==original.participant_review
+    assert restored.inference_configuration['interviewer_prompt']==VERSION
+    assert touched>=created
