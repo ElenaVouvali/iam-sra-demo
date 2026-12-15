@@ -90,6 +90,8 @@ def question_feedback_messages(messages):
     number=0
     for original in messages:
         row=deepcopy(original)
+        if 'reconstructed_original_act' in row:
+            row['act']=row.pop('reconstructed_original_act')
         eligible=question_feedback_eligible(row)
         row['question_feedback_eligible']=eligible
         if eligible:

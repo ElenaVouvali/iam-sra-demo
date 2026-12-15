@@ -36,6 +36,8 @@ def test_export_projection_preserves_rows_and_marks_operational_suffix(tmp_path,
     assert [row['id'] for row in value['messages']]==['m1','m2','m3','m4','m5']
     assert value['messages'][1]['evidence_status']=='candidate_unreviewed'
     assert value['messages'][3]['evidence_status']=='interaction_only'
+    assert value['messages'][3]['act']=='retry_request'
+    assert value['messages'][3]['reconstructed_original_act']=='answer'
     assert value['question_feedback']['m1']['text']=='Clear question.'
     assert value['source_message_count']==5 and value['feedback_count']==1
 
@@ -61,9 +63,11 @@ def test_reconstruction_keeps_historical_assessment_and_starts_claim_resume():
 
 def test_recovery_claim_is_single_use_and_payload_is_erased_on_claim(tmp_path):
     repo=SessionRepository(tmp_path/'sessions.sqlite')
-    payload={'transcript':['private']}
+    payload={'transcript':['private'],'original_session_id':'source-session','export_sha256':'abc'}
     token_hash='a'*64
     repo.create_recovery_claim(token_hash,payload,time.time()+300)
+    with pytest.raises(ValueError,match='already has an active or claimed recovery'):
+        repo.create_recovery_claim('b'*64,{**payload,'export_sha256':'different-export'},time.time()+300)
     assert repo.recovery_payload(token_hash)==payload
     assert repo.consume_recovery_and_save(token_hash,'new-session','owner-hash',time.time(),0,{'body':'snapshot'})
     assert not repo.recovery_claim_valid(token_hash)
@@ -71,6 +75,10 @@ def test_recovery_claim_is_single_use_and_payload_is_erased_on_claim(tmp_path):
     assert not repo.consume_recovery_and_save(token_hash,'other-session','other-owner',time.time(),0,{'body':'snapshot'})
     with repo._db() as db:
         assert db.execute('select payload from fn_recovery_claim where token_hash=?',(token_hash,)).fetchone()[0]=='{}'
+    with pytest.raises(ValueError,match='already has an active or claimed recovery'):
+        repo.create_recovery_claim('c'*64,payload,time.time()+300)
+    repo.delete('new-session')
+    repo.create_recovery_claim('c'*64,payload,time.time()+300)
 
 
 def make_financial_budget(path, *, rpm=5):

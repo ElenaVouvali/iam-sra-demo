@@ -82,6 +82,13 @@ def load_export(path, *, expected_session_id, resume_after_id):
             'question_feedback_number') if key in source}
         row.setdefault('active', True)
         row['reconstructed']=True
+        if first_failure is not None and index>=first_failure:
+            # Keep the exported act as provenance while putting the archived
+            # operational tail into the legacy launcher's already ignored
+            # retry channel. This lets a safe code rollback restore the row
+            # without feeding technical-failure exchanges back to the model.
+            row['reconstructed_original_act']=act
+            row['act']='retry_request'
         if role=='respondent':
             row['evidence_status']='candidate_unreviewed'
             row['interpretation_status']='awaiting_assessment_review'

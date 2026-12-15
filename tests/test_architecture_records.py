@@ -491,9 +491,16 @@ def test_export_reconstruction_claim_resumes_once_with_original_context(tmp_path
         claimed=service.claim_recovery('owner-one',token_hash)
         sid=claimed['id']
         assert claimed['version']==0 and claimed['chat']['recovery_pending_resume'] is True
+        with service.repository._db() as db:
+            body=json.loads(db.execute('select body from fn_session where id=?',(sid,)).fetchone()[0])
+            assert db.execute('pragma user_version').fetchone()[0]==2
+        from iam_sra.api.session_repository import SESSION_FIELDS
+        assert body['schema_version']==3 and set(body['state'])==SESSION_FIELDS
+        assert body['state']['developer_notes']['_iam_sra_recovery_state']['recovery_pending_resume'] is True
         chat=chat_session(service.records[sid].engine)
         assert [row['id'] for row in chat.messages[:5]]==['m1','m2','m3','m4','m5']
         assert chat.question_feedback['m1']['text']=='Please clarify this question.'
+        assert chat.view()['messages'][3]['act']=='answer'
         assert chat.initial_results[0]['suggestion']['status']=='unavailable'
         live=chat._request(chat.recovery_resume_after and chat.messages[1]['text'])['conversation']
         assert [row['content'] for row in live]==['What would you want to know?','I would like to know how it would work.']

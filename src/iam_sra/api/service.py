@@ -229,6 +229,8 @@ class AssessmentService:
     def _prune(self):
         if self.storage_failed:
             raise APIError('storage_unavailable', 503)
+        if self.repository:
+            self._storage_call(self.repository.prune_recovery_claims,self.clock())
         now = self.clock()
         for sid, record in list(self.records.items()):
             if now - record.touched >= self.session_ttl or now - record.created >= self.session_max_age:

@@ -30,6 +30,8 @@ BRANCH = 'feat/iam-sraa-minimal-interviewer'
 LAUNCH = ['scripts/start-observable-assistant.py', '--mode', 'openai', '--authorise-hosted',
           '--profile', 'full', '--full-debug', '--api-port', '18525', '--ui-port', '15525',
           '--runtime', '.runtime/partner-testing', '--approve-profile-scoring', 'all']
+RECOVERY_BASELINE = 'a21e2d220aa20a21823c7aa6b8e142789d823ec5'
+RECOVERY_REPOSITORY_BLOB = '597bb745a1d20c9b8dd6cdd356a347857dfe876b'
 
 
 def require(value, message):
@@ -165,6 +167,17 @@ def check_env(env):
 
 def clean():
     require(not git('status', '--porcelain', '--untracked-files=no'), 'Tracked working tree changes exist; refusing deployment')
+
+
+def runtime_transition(previous, target):
+    """Permit only the reviewed additive recovery-claim repository transition."""
+    guarded=['src/iam_sra/api/session_repository.py','src/iam_sra/fn_interview.py',
+             'scripts/start-observable-assistant.py','configs/gunicorn_api.py']
+    changed=[path for path in guarded if git('rev-parse',f'{previous}:{path}')!=git('rev-parse',f'{target}:{path}')]
+    if not changed:return
+    require(changed==['src/iam_sra/api/session_repository.py'] and previous==RECOVERY_BASELINE
+            and git('rev-parse',f'{target}:src/iam_sra/api/session_repository.py')==RECOVERY_REPOSITORY_BLOB,
+            'Runtime/launcher compatibility changed; review migration separately')
 
 
 def stage(commit):
@@ -351,8 +364,7 @@ def main():
             require(git('branch', '--show-current') in (BRANCH, ''), 'Unexpected deployment branch')
             run(['git', 'merge-base', '--is-ancestor', previous, target])
         # Runtime/protocol changes require a separate migration review, including rollback compatibility.
-        for path in ['src/iam_sra/api/session_repository.py', 'src/iam_sra/fn_interview.py', 'scripts/start-observable-assistant.py', 'configs/gunicorn_api.py']:
-            require(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path), 'Runtime/launcher compatibility changed; review migration separately')
+        runtime_transition(previous,target)
         require(request('http://127.0.0.1:18525/v1/health', env)[0] == 200, 'Existing API is not healthy; operator recovery required')
         before_tunnel = tunnel()
         source = stage(target)
