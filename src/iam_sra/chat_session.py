@@ -134,6 +134,31 @@ def direct_intent(text):
     return None
 
 
+def _summary_no_change(text):
+    value=' '.join(str(text).casefold().strip().split()).rstrip('.!')
+    if value in {'no','nothing','nothing to add','no changes','no change',
+                 'no additional facts','nothing to correct','nothing to change',
+                 'nothing else','nothing else to add','no correction','no corrections',
+                 'everything is fine','everything is okay','everything is ok',
+                 'i have nothing to correct','i have nothing to add',
+                 'i have nothing else to add','i do not have anything to add',
+                 "i don't have anything to add",'i do not have any changes',
+                 "i don't have any changes",
+                 'i meant no changes','i mean no changes'}:
+        return True
+    return bool(re.fullmatch(r'(?:no[, ]+)?i (?:meant|mean) (?:that )?(?:there are )?no changes',value))
+
+
+def _assessment_question(text):
+    value=str(text).strip()
+    if '?' in value:
+        return True
+    return bool(re.match(r"^(?:why|how|what|which|who|when|where|can|could|would|does|did|is|are)\b|"
+                         r"^(?:please\s+)?(?:explain|tell me|help me understand)\b|"
+                         r"^(?:i (?:do not|don't) understand|i am confused about|i'm confused about)\b",
+                         value,re.I))
+
+
 def participant_score_text(value):
     """Remove internal anchor identifiers from scorer prose before display/export."""
     text=str(value or '')
@@ -2173,14 +2198,15 @@ class ChatSession:
             self._assistant('Thank you. We have finished the main questions.' if not self.partial else 'We stopped before exploring every part of the interview. This is a partial record.',act='completion_notice')
         if append_completion and self.fn.unresolved_gaps:
             self._assistant('Some points were left uncertain or skipped. They remain explicit gaps; they do not automatically lower readiness.',act='uncertainty')
-        from .chat_score import validate_profile_match
+        from .chat_score import validate_profile_match, PROFILE_SCORING_POLICY
         scale = self._rubric() if self.profile else None
         assessment_source_hashes=[]
         if self.architecture_v2 and scale:
             from .assessment_permissions import required_source_hashes
             assessment_source_hashes=required_source_hashes(self,'chat_profile_match')
         self.suggestion = {'status': 'abstained', 'level': None, 'anchor_id': None,
-            'policy_version': POLICY, 'revision': self.revision, 'result_version':1, 'partial_interview':self.partial, 'rubric_version': (scale or {}).get('rubric_version'),
+            'policy_version': POLICY, 'scoring_policy_version':PROFILE_SCORING_POLICY,
+            'revision': self.revision, 'result_version':1, 'partial_interview':self.partial, 'rubric_version': (scale or {}).get('rubric_version'),
             'assessment_source_hashes':assessment_source_hashes,
             'explanation': 'There is not enough usable scoped evidence for an overall level.',
             'gaps': [], 'considered_evidence_ids': [], 'evidence_sufficiency': 'insufficient',
@@ -2189,7 +2215,9 @@ class ChatSession:
         reviewed = []
         if self.architecture_v2:
             try:
-                if ((self.assessment_evidence_review or {}).get('status') == 'completed' and not any(
+                from .assessment_evidence import POLICY_VERSION as evidence_review_policy
+                if ((self.assessment_evidence_review or {}).get('status') == 'completed'
+                        and (self.assessment_evidence_review or {}).get('policy_version')==evidence_review_policy and not any(
                         row.get('evidence_status') == 'candidate_unreviewed'
                         for row in self.respondent_messages())):
                     reviewed = self.active_evidence()
@@ -2216,6 +2244,8 @@ class ChatSession:
             reviewed = self.active_evidence()
         mode_by_id = {row['evidence_id']:row.get('modes',[])
                       for row in (self.assessment_evidence_review or {}).get('messages', [])}
+        origin_by_id = {row['evidence_id']:row.get('origins', ['uncertain_origin'])
+                        for row in (self.assessment_evidence_review or {}).get('messages', [])}
         originals=[]
         for message in reviewed:
             row={'id':message['id'],'text':message['text'],
@@ -2224,6 +2254,7 @@ class ChatSession:
                 # Modes are non-exclusive cues. Never let a hypothetical clause
                 # erase reported activity in the same respondent turn.
                 row['evidence_modes']=mode_by_id.get(message['id'],[])
+                row['evidence_origins']=origin_by_id.get(message['id'],['uncertain_origin'])
             else:
                 row.update(objective=message.get('objective_id'),
                            evidence_mode=score_evidence_mode(message.get('objective_id')))
@@ -2233,6 +2264,7 @@ class ChatSession:
         reuse_profile=bool(retry_unavailable and prior_suggestion
             and prior_suggestion.get('status')=='suggested'
             and prior_suggestion.get('revision')==self.revision
+            and prior_suggestion.get('scoring_policy_version')==PROFILE_SCORING_POLICY
             and prior_suggestion.get('rubric_version')==(scale or {}).get('rubric_version')
             and prior_suggestion.get('assessment_source_hashes')==assessment_source_hashes)
         if not review_complete:
@@ -2470,9 +2502,87 @@ class ChatSession:
             self.review_step='self_assessment'
             self._assistant('Your self-assessment',act='self_assessment_scale')
 
-    def _fn_review(self, text):
+    def _clarify_result_question(self, text, score_client=None):
+        """Answer a result question without changing its score or review state."""
+        question=self._user(text,False,'assessment_clarification_request')
+        result=self.suggestion or {}
+        reply=None
+        citations=result.get('citations',[])
+        originals={row['id']:row for row in self.messages
+                   if row.get('role')=='respondent' and row.get('active') is not False
+                   and row.get('evidence_status')=='respondent_provided'}
+        if (result.get('status')=='suggested' and citations and score_client is not None
+                and hasattr(score_client,'clarify_profile_result')
+                and (getattr(getattr(score_client,'provider',None),'name',None) not in {'openai','anthropic'}
+                     or (hasattr(score_client,'remote_permission_for')
+                         and score_client.remote_permission_for('chat_result_clarification')))):
+            try:
+                from .chat_score import PROFILE_SCORING_POLICY
+                aliases={}
+                cited=[]
+                for index,citation in enumerate(citations[:4],1):
+                    evidence_id=citation.get('evidence_id') if isinstance(citation,dict) else None
+                    original=originals.get(evidence_id)
+                    if original is None:continue
+                    alias=f'evidence-{index}'
+                    aliases[alias]=evidence_id
+                    prompt=next((row for row in self.messages if row.get('id')==original.get('in_reply_to')
+                                 and row.get('role')=='assistant'),None)
+                    cited.append({'evidence_reference':alias,
+                        'interviewer_question':prompt.get('text') if prompt else '',
+                        'respondent_answer':original['text'],
+                        'evidence_origins':next((row.get('origins', ['uncertain_origin']) for row in
+                            (self.assessment_evidence_review or {}).get('messages',[])
+                            if row.get('evidence_id')==evidence_id),['uncertain_origin'])})
+                if cited:
+                    anchor=result.get('anchor') or {}
+                    scale=[{'level':row['level'],'label':row.get('label',''),
+                            'description':row.get('description','')} for row in self._rubric()['anchors']]
+                    payload={'profile':self.profile,'question':text,
+                        'selected_result':{'level':result.get('level'),'label':anchor.get('label',''),
+                            'explanation':result.get('explanation',''),'boundary':result.get('boundary',''),
+                            'gaps':result.get('gaps',[])},
+                        'registered_scale':scale,'cited_dialogue':cited,
+                        'assessment_policy':PROFILE_SCORING_POLICY}
+                    from .privacy import trusted_assessment_context
+                    started=time.monotonic()
+                    try:
+                        with trusted_assessment_context(self,aliases=tuple(aliases)):
+                            reply=score_client.clarify_profile_result(payload)
+                    finally:
+                        metrics=getattr(score_client,'last_metrics',{})
+                        calls=max(0,metrics.get('generation_calls',0))
+                        self.calls+=calls
+                        self.metrics.append({'stage':'chat_result_clarification','generation_calls':calls,
+                            'wall_seconds':round(time.monotonic()-started,4),
+                            **{key:metrics[key] for key in ('prompt_tokens','generated_tokens',
+                                'generation_http_seconds') if key in metrics}})
+            except Exception as exc:
+                from .exception_diagnostics import category
+                self.failures.append({'stage':'chat_result_clarification','category':category(exc),
+                    'code':getattr(exc,'code','clarification_unavailable'),'revision':self.revision})
+        if not reply:
+            explanation=str(result.get('explanation') or '').strip()
+            gaps=[str(item).strip() for item in result.get('gaps',[]) if str(item).strip()]
+            if result.get('status')=='suggested' and explanation:
+                reply='The provisional result was based on what you described: '+explanation
+                if gaps:reply+=' The conversation did not establish: '+'; '.join(gaps[:2])+'.'
+                if reply[-1] not in '.!?':reply+='.'
+            else:
+                reply='I cannot provide a further assessment explanation right now. The result remains unchanged, and you can still review the scale or choose your own level.'
+        self._assistant(reply,act='assessment_clarification')
+        self._last_decision.update(accepted_action='assessment_clarification',
+            clarification_of_result=True,assessment_changed=False,
+            clarification_request_id=question['id'])
+
+    def _fn_review(self, text, score_client=None):
         value=text.strip().casefold().rstrip('.!')
         empty=value in {'no changes','nothing to add','no additional facts','nothing','no'}
+        if _assessment_question(text) and self.review_step in {
+                None,'self_assessment','self_assessment_reason','result_reason','explanation',
+                'estimate_reason','detail','outstanding'}:
+            self._clarify_result_question(text,score_client)
+            return
         if self.stage=='review_addition':
             if self.review_step in {'estimate_reason','result_reason','self_assessment_reason'}:
                 row=self._user(text,False,'result_review_reason')
@@ -2794,7 +2904,7 @@ class ChatSession:
             else: self._assistant('We are at the beginning. ' + PERSPECTIVE, 'perspective')
             return
         if self.pending_correction == 'clarify':
-            if self.stage == 'summary' and re.fullmatch(r'(no changes|continue)[.! ]*', text, re.I):
+            if self.stage == 'summary' and _summary_no_change(text):
                 self.pending_correction = None
                 self._user(text, False, 'summary_review')
                 self._report(indicator_client, score_client)
@@ -2816,8 +2926,12 @@ class ChatSession:
                     self._assistant('I could not link that correction to an earlier point, so the original answer remains. You can use “go back” to edit a specific answer or continue.', self.objective, 'correction')
             return
         if self.stage == 'summary' and not self.pending_correction:
-            self._user(text, False, 'summary_review')
-            if re.fullmatch(r'(yes|looks right|no changes|continue|show the result|show summary|okay|ok|that is right)[.! ]*', text, re.I):
+            confirmation=bool(re.fullmatch(r'(yes|looks right|no changes|continue|show the result|show summary|okay|ok|that is right)[.! ]*',text,re.I) or _summary_no_change(text))
+            substantive_correction=(not confirmation and bool(re.search(
+                r'\b(?:actually|i meant|i mean|to correct|correction|instead)\b',text,re.I)))
+            self._user(text,substantive_correction,'correction' if substantive_correction else 'summary_review',
+                       evidence_status='candidate_unreviewed' if substantive_correction else 'interaction_only')
+            if confirmation:
                 self._report(indicator_client, score_client)
                 return
             self.pending_correction = 'clarify'
@@ -2830,7 +2944,7 @@ class ChatSession:
             else:self.pending_correction=None
             return
         if self.stage in {'review','review_addition'}:
-            self._fn_review(text)
+            self._fn_review(text,score_client)
             return
         if self.pending_correction == 'clarify' and re.fullmatch(r'(no changes|continue)[.! ]*', text, re.I):
             self.pending_correction = None

@@ -12,6 +12,7 @@ from hashlib import sha256
 STAGE_ENV = {
     'chat_evidence_review': 'IAM_REMOTE_EVIDENCE_REVIEW_APPROVED',
     'chat_profile_match': 'IAM_REMOTE_PROFILE_SCORING_APPROVED',
+    'chat_result_clarification': 'IAM_REMOTE_RESULT_CLARIFICATION_APPROVED',
     'fn_indicator_batch': 'IAM_REMOTE_INDICATOR_SCORING_APPROVED',
 }
 PROFILE_SCORING_ENV = {
@@ -22,12 +23,13 @@ PROFILE_SCORING_ENV = {
 SHARED_ENV = {
     'chat_evidence_review': 'IAM_SHARED_EVIDENCE_REVIEW_APPROVED',
     'chat_profile_match': 'IAM_SHARED_PROFILE_SCORING_APPROVED',
+    'chat_result_clarification': 'IAM_SHARED_RESULT_CLARIFICATION_APPROVED',
     'fn_indicator_batch': 'IAM_SHARED_INDICATOR_SCORING_APPROVED',
 }
 
 
 def required_source_hashes(chat, stage):
-    if stage == 'chat_profile_match':
+    if stage in {'chat_profile_match','chat_result_clarification'}:
         # A profile is selected during ordinary onboarding. Do not resolve a
         # profile-specific rubric before that choice; the profile assessment
         # remains unavailable until a supported profile has been established.
@@ -55,7 +57,8 @@ def stage_permissions(chat, provider):
     result={}
     for stage,approval_env in STAGE_ENV.items():
         hashes=required_source_hashes(chat,stage) if hosted else []
-        required_count={'chat_evidence_review':0,'chat_profile_match':3,'fn_indicator_batch':2}[stage]
+        required_count={'chat_evidence_review':0,'chat_profile_match':3,
+                        'chat_result_clarification':3,'fn_indicator_batch':2}[stage]
         hashes_present=(not hosted or
             (len(hashes)==required_count and all(value.lower() in approved_hashes for value in hashes)))
         effective_approval=approval_env
@@ -63,6 +66,10 @@ def stage_permissions(chat, provider):
             effective_approval=PROFILE_SCORING_ENV[chat.profile]
         explicit=(not hosted) or os.getenv(effective_approval)=='1' or (
             stage=='chat_profile_match' and os.getenv(approval_env)=='1')
+        if hosted and stage=='chat_result_clarification':
+            profile_approval=PROFILE_SCORING_ENV.get(chat.profile)
+            explicit=(os.getenv(approval_env)=='1' and profile_approval is not None
+                      and os.getenv(profile_approval)=='1')
         shared_ok=not sharing or os.getenv(SHARED_ENV[stage])=='1'
         result[stage]={'allowed':explicit and hashes_present and shared_ok,
             'approval_setting':effective_approval,'explicitly_approved':explicit,

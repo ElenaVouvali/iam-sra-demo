@@ -151,10 +151,11 @@ class ControllerAdapter:
             chat.architecture_v2 = (self.provider is not None or bool(os.getenv('IAM_SRA_SESSION_DB'))
                                     or os.getenv('IAM_SRA_ARCHITECTURE_V2') == '1')
             if chat.architecture_v2:
+                from ..natural_turn import VERSION as NATURAL_TURN_VERSION
                 chat.fn.strategy = 'model_led_fn'
                 chat.inference_configuration = {**(chat.inference_configuration if self.provider is None else {}),
                                                 'fn_interview_strategy': chat.fn.strategy,
-                                                'interviewer_prompt': 'fn-natural-turn-3.0.0'}
+                                                'interviewer_prompt': NATURAL_TURN_VERSION}
                 if self.provider is not None:
                     chat.model_provenance = {'provider': self.provider.name, 'model': self.provider.model,
                                              'usage_mode': getattr(self.provider, 'usage_mode', 'synthetic_private')}

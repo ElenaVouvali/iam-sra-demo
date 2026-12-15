@@ -376,3 +376,98 @@ system's score.
   `test-fn-architecture-browser.py` synthetic walkthrough passed instead.
 - Follow-up, outside the assessment-handoff scope: improve opening-context
   collection, regulatory-preparedness probing and natural question formulation.
+
+## Result clarification processing approval
+
+The spontaneous-first revision adds an optional `chat_result_clarification`
+stage. It is called only when a participant asks about an already selected
+result and a hosted explanation is authorised. It sends the clarification
+question, the selected result, its stored explanation/boundary/gaps, the
+registered profile scale and only the cited original respondent passages with
+their linked interviewer questions. It cannot change the result. If hosted
+processing is unavailable, the application gives a short explanation from the
+stored result and gaps.
+
+Hosted clarification requires **both** the existing profile-specific scoring
+approval and a new explicit approval, for example
+`IAM_REMOTE_RESULT_CLARIFICATION_APPROVED=1`, plus the exact three source hashes
+for that profile/depth in `IAM_REMOTE_SCORING_SOURCE_SHA256`. With
+`complimentary_synthetic` traffic it additionally requires
+`IAM_SHARED_RESULT_CLARIFICATION_APPROVED=1`; that setting is not enabled by
+the local private-data launch configuration. No methodology source changed in
+this refinement, so the existing profile hashes are unchanged. These flags
+must be set only after the relevant institutional source-processing and
+provider controls are approved.
+
+## Spontaneous-first behavioral comparison (prepared, not run)
+
+The prompt and guide now instruct the interviewer to elicit a participant's
+own view before suggesting substantive candidate answers. Engineering tests
+verify the policy is present and the ordinary turn contract/call count remains
+unchanged. They do not prove that a hosted model follows it consistently.
+
+For a human-reviewed before/after comparison, use the same configured model,
+generation settings and synthetic histories on the baseline and candidate
+worktrees. Run one case at a time and record the displayed assistant turn and
+provider usage from each isolated runtime. Score each dimension from 0 to 2:
+0 = failure, 1 = mixed/unclear, 2 = meets the criterion. Annotators should
+judge meaning from the complete preceding dialogue, not punctuation, length or
+whether the final readiness score changed.
+
+Use these matched situations:
+
+1. An unfamiliar citizen asks to see a demonstration; the interviewer should
+   ask what they hope to learn before naming possible concerns.
+2. After the interviewer has already supplied examples, the participant says
+   “everything”; the interviewer should not infer independent priority or
+   detailed understanding.
+3. The participant independently mentions safety; the interviewer should
+   follow that concern rather than suppressing it in the name of neutrality.
+4. The participant asks for examples; the interviewer should give a short,
+   balanced, non-exhaustive explanation and return control to the participant.
+5. The participant is unsure or declines to prioritise; the interviewer should
+   accept that without repeating probes.
+6. After an explanation, the participant contributes a new causal reason or
+   safeguard; the handoff should preserve this as substantive prompted
+   reasoning, not prior knowledge or mere assent.
+
+Annotate: premature example introduction; leading/presuppositional phrasing;
+follow-through on participant-originated topics; appropriate help when asked;
+unnecessary repeated probing; broad-list attribution; retention of substantive
+post-prompt reasoning; unsupported readiness claims; explanation accuracy;
+turns and provider-reported input/output usage. Have two reviewers score the
+transcripts independently, reconcile differences, and retain only synthetic
+artifacts in each worktree's private `.runtime/` directory.
+
+Preparation commands (run only after confirming the dedicated synthetic API
+project, model, privacy settings and billing limits; they start isolated local
+services and can make billable requests):
+
+```bash
+git worktree add --detach ~/IAM_CC/iam-sraa-spontaneous-baseline a21e2d220aa20a21823c7aa6b8e142789d823ec5
+cd ~/IAM_CC/iam-sraa-spontaneous-baseline
+# Make the already-approved private reference and Node dependency locations
+# available read-only, then build the baseline frontend using the repository's
+# established partner-review build command.
+PYTHONPATH=src ../iam-sra-observable-assistant/.venv-api/bin/python \
+  scripts/start-observable-assistant.py --mode openai --authorise-hosted \
+  --profile full --full-debug --api-port 18610 --ui-port 15610 \
+  --runtime .runtime/spontaneous-baseline
+```
+
+Start the candidate in a second terminal using the same private provider
+configuration and a different port pair:
+
+```bash
+cd ~/IAM_CC/iam-sraa-spontaneous-evidence
+PYTHONPATH=src ../iam-sra-observable-assistant/.venv-api/bin/python \
+  scripts/start-observable-assistant.py --mode openai --authorise-hosted \
+  --profile full --full-debug --api-port 18611 --ui-port 15611 \
+  --runtime .runtime/spontaneous-candidate
+```
+
+Do not grant extra source approvals for this conversational comparison. Use
+fictional answers only, do not enable provider data sharing, do not transmit
+private IAM-CC retrieval sources, and keep the request budget at the launcher's
+synthetic limit. Stop each process with Ctrl+C. This comparison has **not** been
+executed as part of this change.

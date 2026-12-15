@@ -12,7 +12,7 @@ from iam_sra.aggregation import aggregate_indicator_results
 from iam_sra.api import create_app
 from iam_sra.api.adapter import ControllerAdapter
 from iam_sra.api.service import AssessmentService
-from iam_sra.api.session_repository import SessionRepository
+from iam_sra.api.session_repository import SessionRepository, encode as encode_session, restore as restore_session
 from iam_sra.assessment import AssessmentError
 from iam_sra.chat_session import ChatSession
 from iam_sra.fn_indicator_report import validate_batch
@@ -460,3 +460,23 @@ def test_research_schema_meta_match_is_exact_and_structural(monkeypatch):
         require_safe_data({'conversation': [{'text': 'm17'}]})
     with pytest.raises(PrivacyError):
         require_safe_data({'conversation': [{'id': 'arbitrary text'}]})
+
+
+def test_v2_sessions_restore_across_the_spontaneous_first_prompt_revision():
+    from iam_sra.natural_turn import VERSION
+    original=ChatSession(bank(),synthetic=True)
+    original.architecture_v2=True
+    original.fn.strategy='model_led_fn'
+    original.inference_configuration.update(fn_interview_strategy='model_led_fn',
+        interviewer_prompt=VERSION)
+    original.suggestion={'status':'suggested','level':5,'policy_version':'historical'}
+    body=encode_session(original,generation=0,receipts={},pending=None,preview=None,retry=None)
+    body['state']['inference_configuration']['interviewer_prompt']='fn-natural-turn-3.0.0'
+    restored=ChatSession(bank(),synthetic=True)
+    restored.architecture_v2=True
+    restored.fn.strategy='model_led_fn'
+    restored.inference_configuration.update(fn_interview_strategy='model_led_fn',
+        interviewer_prompt=VERSION)
+    restore_session(restored,body)
+    assert restored.inference_configuration['interviewer_prompt']==VERSION
+    assert restored.suggestion=={'status':'suggested','level':5,'policy_version':'historical'}

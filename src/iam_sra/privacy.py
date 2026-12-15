@@ -385,6 +385,9 @@ def require_safe_data(value, *, screening_receipts=None):
                 ('root.schema_version', 'iam-sraa-research-1.0.0'),
                 ('root.schema_version', 'iam-shareable-knowledge-1'),
                 ('root.scoring_policy_version', 'iam-sraa-scoring-1.0.0'),
+                ('root.scoring_policy_version', 'fn-profile-independent-anchor-origin-2.0.0'),
+                ('root.scoring_policy_version', 'legacy_unversioned'),
+                ('root.scoring_policy_version', 'not_scored'),
             }
             # Fixed server-owned trace schema identifier. The NLP model tags
             # its spelling as PERSON; prose containing it still gets screened.

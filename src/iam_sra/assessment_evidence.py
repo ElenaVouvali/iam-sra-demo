@@ -8,11 +8,20 @@ from .assessment import AssessmentError
 from .execution_trace import emit
 from .schemas import Strict
 
+POLICY_VERSION = 'fn-transcript-review-origin-1.0.0'
+ORIGIN_LABELS = frozenset({
+    'spontaneous', 'prompted_endorsement', 'prompted_elaboration',
+    'post_information_reasoning', 'reported_prior_knowledge', 'uncertain_origin',
+})
+
 
 class MessageReview(Strict):
     evidence_id: str
     disposition: Literal['testimony', 'mixed', 'interaction_only']
     modes: list[str] = Field(default_factory=list, max_length=5)
+    origins: list[Literal['spontaneous', 'prompted_endorsement', 'prompted_elaboration',
+                         'post_information_reasoning', 'reported_prior_knowledge',
+                         'uncertain_origin']] = Field(default_factory=list, max_length=6)
 
 
 class ScopeReference(Strict):
@@ -28,6 +37,23 @@ class TranscriptReview(Strict):
     scope: list[dict] = Field(default_factory=list, max_length=8)
 
 
+def normalise_origin_fields(messages):
+    """Treat malformed optional origin annotations as unknown, not as lost testimony."""
+    if not isinstance(messages, list):
+        return messages
+    result=[]
+    for row in messages:
+        if not isinstance(row, dict):
+            result.append(row)
+            continue
+        item=dict(row)
+        origins=item.get('origins')
+        item['origins']=list(dict.fromkeys(value for value in origins
+            if isinstance(value,str) and value in ORIGIN_LABELS)) if isinstance(origins,list) else []
+        result.append(item)
+    return result
+
+
 def review_transcript(client, chat):
     """Classify screened turns and resolve scope to original message IDs.
 
@@ -40,7 +66,8 @@ def review_transcript(client, chat):
                   or row.get('objective_id') not in {'perspective', 'area', 'citizen_duration'}]
     if not candidates:
         chat.assessment_evidence_review = {
-            'status': 'completed', 'profile': chat.profile, 'messages': [], 'scope': [],
+            'status': 'completed', 'policy_version':POLICY_VERSION,
+            'profile': chat.profile, 'messages': [], 'scope': [],
             'source': 'screened_original_transcript', 'revision': chat.revision,
         }
         return []
@@ -78,7 +105,7 @@ def review_transcript(client, chat):
         if not isinstance(raw_scope,list):raw_scope=[]
         ignored_scope_rows=sum(not isinstance(item,dict) for item in raw_scope)
         try:
-            result=TranscriptReview.model_validate({'messages':result.get('messages'),
+            result=TranscriptReview.model_validate({'messages':normalise_origin_fields(result.get('messages')),
                 'scope':[item for item in raw_scope if isinstance(item,dict)]}).model_dump()
         except ValidationError:
             raise AssessmentError('Transcript review did not match the evidence-reference contract.',
@@ -95,6 +122,8 @@ def review_transcript(client, chat):
             # testimony. The scorer sees the full dialogue and decides meaning.
             decision['modes']=([] if decision['disposition']=='interaction_only' else
                                [mode for mode in decision.get('modes',[]) if mode in allowed_modes])
+            decision['origins']=([] if decision['disposition']=='interaction_only' else
+                decision['origins'] or ['uncertain_origin'])
             accepted[evidence_id] = decision
         allowed_scope = {
             'citizen': set(),
@@ -134,7 +163,7 @@ def review_transcript(client, chat):
         if scope:
             chat.context['scope_status'] = 'respondent_described'
         chat.assessment_evidence_review = {
-            'status': 'completed', 'profile': chat.profile,
+            'status': 'completed', 'policy_version':POLICY_VERSION, 'profile': chat.profile,
             'messages': [{'evidence_id': key, **value} for key, value in accepted.items()],
             'scope': [{'field': field, 'evidence_ids': scope_ids[field]} for field in scope],
             'ignored_scope_annotations': ignored_scope_rows,

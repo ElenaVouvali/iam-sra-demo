@@ -1,4 +1,6 @@
 """Assessment-stage permission and retry regressions for natural transcripts."""
+import pytest
+
 from iam_sra.assessment import AssessmentError
 from iam_sra.assessment_permissions import SHARED_ENV, STAGE_ENV, PROFILE_SCORING_ENV, required_source_hashes, stage_permissions
 from iam_sra.chat_session import ChatSession
@@ -87,6 +89,22 @@ def test_profile_scoring_approval_is_explicit_and_profile_specific_for_all_scale
         monkeypatch.delenv(PROFILE_SCORING_ENV[profile])
 
 
+def test_result_clarification_requires_its_own_approval_and_selected_profile_sources(monkeypatch):
+    chat=ChatSession(bank(),depth='extended',synthetic=True)
+    chat.profile='citizen'
+    provider=HostedProvider()
+    for name in (*STAGE_ENV.values(),*PROFILE_SCORING_ENV.values(),
+                 *SHARED_ENV.values(),'IAM_REMOTE_SCORING_SOURCE_SHA256'):
+        monkeypatch.delenv(name,raising=False)
+    hashes=required_source_hashes(chat,'chat_result_clarification')
+    monkeypatch.setenv('IAM_REMOTE_SCORING_SOURCE_SHA256',','.join(hashes))
+    monkeypatch.setenv(PROFILE_SCORING_ENV['citizen'],'1')
+    assert not stage_permissions(chat,provider)['chat_result_clarification']['allowed']
+    monkeypatch.setenv(STAGE_ENV['chat_result_clarification'],'1')
+    result=stage_permissions(chat,provider)['chat_result_clarification']
+    assert result['allowed'] and result['required_source_hashes']==hashes
+
+
 def test_natural_turn_answers_link_to_actual_prior_interviewer_turns():
     from iam_sra.natural_turn import run_turn
 
@@ -121,6 +139,40 @@ def test_natural_turn_answers_link_to_actual_prior_interviewer_turns():
     assert second_answer['in_reply_to']==clarification['id']
     assert short_answer['in_reply_to']!='m1'
     assert second_answer['in_reply_to']!='m1'
+
+
+def test_origin_metadata_survives_profile_compaction_and_indicator_projection(monkeypatch):
+    from contextlib import nullcontext
+    from iam_sra.chat_score import compact_score_request
+    from iam_sra.fn_indicator_report import assess_batch
+    provenance=['prompted_elaboration','post_information_reasoning']
+    payload={'profile':'citizen','scope':{},'anchors':[],'guidance':'',
+        'originals':[{'id':'m3','text':'I explained why it matters.',
+            'information_exposure_ids':[],'evidence_modes':['reported'],
+            'evidence_origins':provenance}],
+        'supplied_information':[],'dialogue':[],'exploration_gaps':[]}
+    compact=compact_score_request(payload)
+    assert 'evidence_origins' in compact['original_columns']
+    assert provenance==compact['originals'][0][compact['original_columns'].index('evidence_origins')]
+
+    class Client:
+        def inference_lock(self): return nullcontext()
+        def _start(self): pass
+        def _request(self,http,stage,system,user,schema,validator):
+            assert stage=='fn_indicator_batch'
+            assert user['evidence'][0]['evidence_origins']==provenance
+            assert user['dialogue'][0]['text']=='Can you explain why?'
+            return validator({'decisions':[{'indicator_id':'i1','applicability':'undetermined',
+                'evidence':[],'reason':'The transcript does not establish applicability.',
+                'match':None}]})
+    scale={'i1':[]}
+    scope={'response_profile':'citizen'}
+    evidence=[{'evidence_id':'m3','answer':'I explained why it matters.',
+        'evidence_origins':provenance,'active':True,'scope':scope,'evidence_status':'respondent_provided'}]
+    result=assess_batch(Client(),[{'id':'i1','definition':'A concern',
+        'assessment_criteria':{'citizen':{'text':'A criterion.'}}}],scale,evidence,scope,
+        [{'id':'m2','role':'assistant','text':'Can you explain why?','act':'natural_reply'}])
+    assert result['i1']['status']=='not_explored'
 
 
 def test_hosted_structured_schemas_are_valid_for_each_profile():
@@ -292,8 +344,11 @@ def test_assessment_retry_does_not_reuse_profile_result_after_rubric_hash_change
     scale=chat._rubric()
     from iam_sra.assessment_permissions import required_source_hashes
     current_hashes=required_source_hashes(chat,'chat_profile_match')
+    from iam_sra.assessment_evidence import POLICY_VERSION
     chat.assessment_evidence_review={'status':'completed','profile':'organisational',
-        'messages':[{'evidence_id':answer['id'],'disposition':'testimony','modes':['reported']}],
+        'policy_version':POLICY_VERSION,
+        'messages':[{'evidence_id':answer['id'],'disposition':'testimony','modes':['reported'],
+                     'origins':['prompted_elaboration']}],
         'revision':chat.revision}
     chat.suggestion={'status':'suggested','level':4,'anchor_id':'old-anchor',
         'revision':chat.revision,'rubric_version':scale['rubric_version'],
@@ -308,6 +363,7 @@ def test_assessment_retry_does_not_reuse_profile_result_after_rubric_hash_change
         calls=0
         def match_profile(self,payload):
             self.calls+=1
+            assert payload['originals'][0]['evidence_origins']==['prompted_elaboration']
             anchor=next(row for row in payload['anchors'] if row['level']==4)
             return {'selected_anchor_id':anchor['id'],'boundary_direction':'higher',
                 'citations':[{'evidence_id':answer['id']}],
@@ -320,3 +376,83 @@ def test_assessment_retry_does_not_reuse_profile_result_after_rubric_hash_change
     assert scorer.calls==1
     assert chat.suggestion['status']=='suggested'
     assert chat.suggestion['assessment_source_hashes']==current_hashes
+
+
+@pytest.mark.parametrize('reply',['No.','Nothing to add.','No changes.','I meant no changes.'])
+def test_summary_review_accepts_clear_no_change_responses_once(reply):
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.stage='summary';chat.profile='citizen'
+    calls=[]
+    def report(*args,**kwargs):
+        calls.append(reply)
+        chat.stage='review';chat.review_step='self_assessment'
+    chat._report=report
+    chat._send(reply,None)
+    assert len(calls)==1
+    assert chat.messages[-1]['act']=='summary_review'
+    assert chat.messages[-1]['evidence_status']=='interaction_only'
+    assert chat.stage=='review'
+    chat._send(reply,None)
+    assert len(calls)==1
+
+
+def test_summary_correction_is_not_mistaken_for_confirmation():
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.stage='summary';chat.profile='citizen'
+    calls=[];chat._report=lambda *a,**k:calls.append(True)
+    chat._send('No, actually I meant something different about the demonstration.',None)
+    assert calls==[]
+    assert chat.pending_correction=='clarify'
+    assert any(row.get('evidence_status')=='candidate_unreviewed'
+               and row.get('act')=='correction' for row in chat.messages)
+
+
+def test_assessment_question_is_answered_without_selecting_a_level_or_changing_score():
+    from copy import deepcopy
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.profile='citizen';chat.stage='review';chat.review_step='self_assessment'
+    anchor=next(item for item in chat._rubric()['anchors'] if item['level']==5)
+    question=chat._assistant('What did you propose for the service?',act='natural_reply')
+    answer=chat._user('The public should review the demonstration and suggest changes.',True,'answer',
+                      evidence_status='respondent_provided')
+    answer['in_reply_to']=question['id']
+    chat.assessment_evidence_review={'messages':[{'evidence_id':answer['id'],
+        'origins':['prompted_elaboration']}]}
+    chat.suggestion={'status':'suggested','level':5,'anchor':anchor,'anchor_id':anchor['id'],
+        'explanation':'Your proposed public review supports this provisional level.',
+        'boundary':'The next level requires evidence of actual influence.',
+        'gaps':['The conversation did not establish that your input changed a decision.'],
+        'citations':[{'evidence_id':answer['id'],'quote':answer['text']}],
+        'scoring_outcome':'validated_score'}
+    before=deepcopy(chat.suggestion)
+    class Scorer:
+        provider=None
+        def clarify_profile_result(self,payload):
+            self.payload=payload
+            return 'The result reflects your proposal. The conversation did not establish that it changed a decision.'
+    scorer=Scorer()
+    chat._fn_review('How did you establish level 3, and why not level 6?',scorer)
+    assert chat.messages[-1]['act']=='assessment_clarification'
+    assert chat.messages[-2]['act']=='assessment_clarification_request'
+    assert chat.messages[-2]['evidence_status']=='interaction_only'
+    assert chat.suggestion==before
+    assert chat.stage=='review' and chat.review_step=='self_assessment'
+    assert scorer.payload['cited_dialogue'][0]['interviewer_question']==question['text']
+    assert answer['id'] not in {row['id'] for row in chat.respondent_messages()
+                                if row.get('act')=='assessment_clarification_request'}
+    chat._fn_review('6',scorer)
+    assert chat.participant_review['preferred_level']==6
+    assert chat.stage=='review_addition'
+
+
+def test_result_clarification_has_a_grounded_local_fallback_when_inference_is_unavailable():
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.profile='citizen';chat.stage='review';chat.review_step='self_assessment'
+    chat.suggestion={'status':'suggested','level':5,'explanation':'Your proposed public review supports this provisional level.',
+        'gaps':['The conversation did not establish that your input changed a decision.']}
+    before=dict(chat.suggestion)
+    chat._fn_review('Why was this level suggested?',None)
+    assert chat.messages[-1]['act']=='assessment_clarification'
+    assert 'did not establish that your input changed a decision' in chat.messages[-1]['text']
+    assert chat.suggestion==before
+    assert chat.stage=='review' and chat.review_step=='self_assessment'

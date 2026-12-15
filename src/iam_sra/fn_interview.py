@@ -11,6 +11,7 @@ import re
 from .settings import ROOT
 
 VERSION = 'fn-adaptive-interview-1.1.0'
+GUIDANCE_VERSION = 'fn-interview-guide-1.2.0'
 
 # Compact interviewer guidance distilled from the registered FN examples and
 # the corresponding semantic stages in configs/fn_interview.json.  The full
@@ -19,8 +20,15 @@ VERSION = 'fn-adaptive-interview-1.1.0'
 _PROFILE_PRINCIPLES = {
     'citizen': (
         'Start with recognition, awareness and the respondent’s own knowledge. '
-        'Invite spontaneous views before suggesting possible topics. Explore only '
-        'issues the respondent raises or finds relevant. Distinguish understanding, '
+        'For a new substantive issue, first ask openly for the respondent’s own view; '
+        'do not list possible benefits, risks, concerns, information needs, safeguards, '
+        'solutions or participation routes before they have had a chance to raise their own. '
+        'Follow the respondent’s own issues. Offer a short balanced set of examples only '
+        'when requested or genuinely needed, and make clear that examples can be rejected '
+        'or replaced. Broad agreement with a supplied list is not independent identification '
+        'or understanding of every item. Preserve meaningful reasoning and proposals the '
+        'respondent adds after a prompt, while noting that the topic was prompted. '
+        'Distinguish understanding, '
         'suggested safeguards, use of evidence to compare alternatives, opportunity '
         'to participate, actual participation and demonstrated influence. Lack of '
         'opportunity is not lack of capability. Keep opinion about the service '
@@ -66,6 +74,7 @@ def methodological_guide(profile, depth='short'):
     stages = specification()['flows'].get(flow_key(profile, depth), [])
     return {
         'source_version': VERSION,
+        'guidance_version': GUIDANCE_VERSION,
         'profile': profile,
         'depth': depth,
         'principles': _PROFILE_PRINCIPLES[profile],

@@ -53,6 +53,24 @@ def test_review_accepts_exact_screened_messages_and_scope_references():
     assert chat.exposures[0]['prior_knowledge'] is False
 
 
+def test_origin_annotations_are_retained_and_missing_or_invalid_origin_is_unknown():
+    chat,row=prepared('citizen')
+    reviewer=Reviewer(lambda payload:{'messages':[
+        {'evidence_id':row['id'],'disposition':'mixed','modes':['reported'],
+         'origins':['prompted_elaboration','post_information_reasoning','invented-origin']}],
+        'scope':[]})
+    review_transcript(reviewer,chat)
+    decision=chat.assessment_evidence_review['messages'][0]
+    assert decision['origins']==['prompted_elaboration','post_information_reasoning']
+    assert chat.active_evidence()[0]['text']==row['text']
+
+    chat2,row2=prepared('citizen')
+    review_transcript(Reviewer(lambda payload:{'messages':[
+        {'evidence_id':row2['id'],'disposition':'testimony','modes':['reported']}],
+        'scope':[]}),chat2)
+    assert chat2.assessment_evidence_review['messages'][0]['origins']==['uncertain_origin']
+
+
 @pytest.mark.parametrize('bad_review', [
     lambda payload:{'messages':[],'scope':[]},
     lambda payload:{'messages':[{'evidence_id':'m999','disposition':'testimony','modes':['reported']}],'scope':[]},

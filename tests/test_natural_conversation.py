@@ -159,7 +159,10 @@ def test_hosted_structured_turn_uses_minimal_schema_and_no_legacy_annotations():
         return NS(status='completed',usage=usage,output_text=content,output=[])
     sdk=NS(responses=NS(create=create))
     sdk.with_options=lambda **_:sdk
-    provider=HostedProvider('openai','fixture-model',sdk,UsageBudget(10,10000,10000))
+    # The policy prompt grew to include explicit spontaneous-first instructions.
+    # Keep the mock ceiling above the serialized request size; this is not a
+    # change to runtime provider budgets.
+    provider=HostedProvider('openai','fixture-model',sdk,UsageBudget(10,20000,20000))
     client=ConversationClient(provider=provider)
     result=client.natural_turn({'profile':'citizen','depth':'short','scope':{'city':'Coimbra'},
                                 'conversation':[{'role':'user','content':'Does this service operate here?'}]})
@@ -175,3 +178,16 @@ def test_invalid_or_unsupported_focus_never_changes_fn_coverage():
     assert result['reply']=='Let us stay with that concern.'
     assert result['focus'] is None
     assert chat.fn.coverage==original
+
+
+def test_spontaneous_first_policy_is_available_in_prompt_and_citizen_guide():
+    from pathlib import Path
+    from iam_sra.fn_interview import methodological_guide, GUIDANCE_VERSION
+    prompt=(Path(__file__).parents[1]/'prompts/fn-interviewer-v2.txt').read_text()
+    guide=methodological_guide('citizen','short')
+    assert guide['guidance_version']==GUIDANCE_VERSION
+    assert 'first ask openly' in guide['principles']
+    assert 'Broad agreement with a supplied list is not independent identification' in guide['principles']
+    assert 'first invite the participant\'s own views' in prompt
+    assert 'do not treat each item as an independently raised concern' in prompt
+    assert 'Offer a small, balanced, explicitly non-exhaustive set only when the participant asks' in prompt

@@ -9,7 +9,6 @@ from .privacy import screened_export
 from .schemas import Strict
 
 SCHEMA_VERSION = 'iam-sraa-research-1.0.0'
-SCORING_POLICY = 'iam-sraa-scoring-1.0.0'
 
 
 class EvidenceReference(Strict):
@@ -20,6 +19,7 @@ class EvidenceReference(Strict):
     revision: int
     evidence_status: str
     information_exposure_ids: list[str]
+    evidence_origins: list[str] = Field(default_factory=list)
     interpretations: list[dict] = Field(default_factory=list)
 
 
@@ -70,7 +70,7 @@ class ResearchRecord(Strict):
     participant_review: dict | None
     assessment_scope: dict
     model_provenance: dict
-    scoring_policy_version: Literal[SCORING_POLICY]
+    scoring_policy_version: str
     source_versions: dict
     assessment_revision: int
     aggregation_eligibility: dict
@@ -99,6 +99,16 @@ def research_record(chat):
     if chat.withdrawn or not chat.architecture_v2:
         raise ValueError('No architecture-v2 research record is available.')
     result = chat.export()
+    profile_result=result.get('suggestion') or {}
+    outcome=profile_result.get('scoring_outcome','')
+    actually_scored=(profile_result.get('status')=='suggested' or
+        outcome.startswith('model_abstention') or outcome in {'invalid_model_output','scoring_model_error',
+                                                              'validated_score_reused'})
+    result_policy=(profile_result.get('scoring_policy_version') if actually_scored else None)
+    if not result_policy:
+        result_policy=('legacy_unversioned' if profile_result.get('level') is not None else 'not_scored')
+    origins_by_id={row['evidence_id']:row.get('origins',['uncertain_origin'])
+                   for row in (result.get('assessment_evidence_review') or {}).get('messages',[])}
     indicators = indicator_rows(chat)
     bank_statements = {row['id']: row for row in chat.bank['statements']}
     for item in indicators:
@@ -113,14 +123,19 @@ def research_record(chat):
         schema_version=SCHEMA_VERSION, session_id=chat.session_id, classification=result['classification'],
         profile=chat.profile, profile_assessment=result['suggestion'], indicator_assessments=indicators,
         fn_coverage=result['fn_interview'], evidence_references=[
-            {**{key: row[key] for key in EvidenceReference.model_fields if key!='interpretations'},
+            {**{key: row[key] for key in EvidenceReference.model_fields
+                if key not in {'interpretations','evidence_origins'}},
+             'evidence_origins':origins_by_id.get(row['id'],['uncertain_origin']),
              'interpretations':[deepcopy(a) for a in chat.annotations if a['evidence_id']==row['id']]} for row in chat.messages
             if row['role'] == 'respondent' and row['evidence_status'] == 'respondent_provided'],
         assessment_evidence_review=result.get('assessment_evidence_review'),
         information_exposures=result['information_exposures'], participant_review=result['participant_review'],
         assessment_scope={**result['context'], 'use_case': 'healthcare_drone_logistics'},
         model_provenance={**result['model_provenance'], 'inference_configuration': result['inference_configuration']},
-        scoring_policy_version=SCORING_POLICY, source_versions=result['source_versions'], assessment_revision=chat.revision,
+        # Preserve the policy that actually produced the assessment. Historical
+        # results without a policy tag remain explicitly unversioned.
+        scoring_policy_version=result_policy,
+        source_versions=result['source_versions'], assessment_revision=chat.revision,
         aggregation_eligibility={'eligible': False, 'reason': 'requires_independent_review_and_approved_policy'},
         assessment_history=result['initial_results'], conversation=result['messages'],
         reviewer_feedback=result['reviewer_feedback'], question_feedback=result['question_feedback'],
