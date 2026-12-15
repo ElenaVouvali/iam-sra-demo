@@ -2,7 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
 import pytest
 
 spec = importlib.util.spec_from_file_location('partner_deployment', Path(__file__).parents[1] / 'scripts/partner_deployment.py')
@@ -55,6 +55,21 @@ def test_failed_health_attempts_previous_code_and_assets_without_replacing_datab
         assert d.git.call_args_list[-1].args == ('switch', '--detach', 'old')
         assert d.start.call_count == 2
         d.write.assert_not_called()
+
+
+def test_automatic_rollback_does_not_stop_candidate_if_previous_code_cannot_restore_database(capsys):
+    with patch.multiple(d, stop=Mock(), owned=Mock(return_value={'candidate':True}),
+                        compatibility=Mock(side_effect=[None,RuntimeError('reverse restore rejected')]),
+                        clean=Mock(), git=Mock(), install=Mock(), start=Mock(),
+                        health=Mock(side_effect=RuntimeError('candidate health failure')),
+                        tunnel=Mock(return_value={'stable':True}), write=Mock()):
+        with pytest.raises(RuntimeError,match='candidate health failure'):
+            d.activate('candidate','previous',Path('/candidate'),Path('/previous'),{},
+                {'stable':True},{'candidate':True},{'target':'candidate'})
+        assert d.stop.call_count==1
+        assert not any(item.args[:1]==('switch',) for item in d.git.call_args_list)
+        assert d.install.call_args_list==[call(Path('/candidate'))]
+        assert 'AUTOMATIC ROLLBACK BLOCKED' in capsys.readouterr().err
 
 
 def test_success_records_release_only_after_health():

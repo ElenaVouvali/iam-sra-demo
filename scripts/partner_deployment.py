@@ -484,6 +484,11 @@ def activate(target, previous, source, rollback_source, env, before_tunnel, proc
     except BaseException:
         if stopped:
             try:
+                recovery_env = previous_env if previous_env is not None else env
+                # Never stop the candidate until the previous code has proved
+                # it can restore the current database. A policy downgrade may
+                # be intentionally unsupported after new interviews exist.
+                compatibility(rollback_source, recovery_env)
                 try:
                     current = owned(); stop(current)
                 except FileNotFoundError:
@@ -491,7 +496,6 @@ def activate(target, previous, source, rollback_source, env, before_tunnel, proc
                 clean()
                 git('switch', '--detach', previous)
                 install(rollback_source)
-                recovery_env = previous_env if previous_env is not None else env
                 if previous_keys is not None:
                     apply_configuration(recovery_env, previous_keys)
                 start(recovery_env); health(recovery_env, rollback_source)
