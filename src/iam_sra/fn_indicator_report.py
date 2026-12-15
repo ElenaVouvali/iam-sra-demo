@@ -155,7 +155,7 @@ def run_indicator_report(chat, client):
                 scales[statement['indicator_id']].append(statement)
         client.last_metrics = {}
         try:
-            if chat.calls + 4 > chat.limits['calls']:
+            if chat.limits['calls'] is not None and chat.calls + 4 > chat.limits['calls']:
                 raise AssessmentError('Assessment limit reached.', code='budget')
             from .privacy import trusted_assessment_context
             with trusted_assessment_context(chat):

@@ -36,8 +36,9 @@ def review_transcript(client, chat):
     or generated paraphrases as testimony.
     """
     candidates = [row for row in chat.respondent_messages()
-                  if row.get('evidence_status') == 'candidate_unreviewed'
-                  or row.get('objective_id') not in {'perspective', 'area', 'citizen_duration'}]
+                  if row.get('evidence_status')!='interaction_only' and
+                  (row.get('evidence_status') == 'candidate_unreviewed'
+                  or row.get('objective_id') not in {'perspective', 'area', 'citizen_duration'})]
     if not candidates:
         chat.assessment_evidence_review = {
             'status': 'completed', 'profile': chat.profile, 'messages': [], 'scope': [],
@@ -60,6 +61,8 @@ def review_transcript(client, chat):
         'source_ids': list(row.get('source_ids', [])),
         'information_exposure_ids': list(row.get('information_exposure_ids', [])),
         'evidence_status': row.get('evidence_status'),
+        'repeated_of_id': row.get('repeated_of_id'),
+        'historical_operational': bool(row.get('historical_operational')),
     } for row in chat.messages if row.get('role') in {'respondent', 'assistant'}]
     payload = {'profile': chat.profile, 'depth': chat.depth, 'scope_context': chat.context,
                'respondent_ids': sorted(candidate_ids), 'transcript': transcript}

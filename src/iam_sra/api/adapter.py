@@ -179,6 +179,8 @@ class ControllerAdapter:
     def allowed(self, engine):
         chat = chat_session(engine)
         if chat is not None:
+            if getattr(chat,'recovery_pending_resume',False):
+                return ['chat_resume']
             result=['reset'] + (['chat_message'] if chat.stage != 'ended' else [])
             if chat.messages:
                 result.append('chat_question_feedback')
@@ -377,7 +379,9 @@ class ControllerAdapter:
             if client is not None:
                 client.external_deadline = deadline
                 if hasattr(client, 'bind_session'):
-                    client.bind_session(engine.session_id, engine.edit_epoch)
+                    provenance=getattr(chat_session(engine),'reconstruction_provenance',None) or {}
+                    client.bind_session(engine.session_id, engine.edit_epoch,
+                        billing_identity=provenance.get('original_session_id'))
         return clients
 
     def apply(self, engine, action, data, deadline):
@@ -401,7 +405,20 @@ class ControllerAdapter:
         clients = self.clients(engine, deadline)
         returned = None
         try:
-            if action == 'chat_assessment_retry':
+            if action == 'chat_resume':
+                if chat is None or not getattr(chat,'recovery_pending_resume',False):
+                    raise APIError('invalid_action',409)
+                row=next((item for item in chat.messages if item.get('id')==chat.recovery_resume_after
+                          and item.get('role')=='respondent'
+                          and item.get('evidence_status')=='candidate_unreviewed'),None)
+                if row is None:
+                    raise APIError('invalid_action',409)
+                from ..natural_turn import run_turn
+                chat.recovery_pending_resume=False
+                chat.revision+=1
+                run_turn(chat,row['text'],clients.get('chat'),clients.get('indicator'),
+                         clients.get('chat_score'),retry_row=row)
+            elif action == 'chat_assessment_retry':
                 if chat is None:
                     raise APIError('invalid_action',409)
                 try:chat.retry_assessment(clients.get('indicator'),clients.get('chat_score'))

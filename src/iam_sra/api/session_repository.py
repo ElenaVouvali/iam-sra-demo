@@ -12,8 +12,8 @@ from contextlib import contextmanager
 from ..fn_interview import FNInterview
 from ..settings import ROOT
 
-SNAPSHOT = 3
-DATABASE_SCHEMA = 2
+SNAPSHOT = 4
+DATABASE_SCHEMA = 3
 SESSION_FIELDS = frozenset('''
     edit_epoch model_provenance inference_configuration depth depth_selection depth_history
     architecture_v2 synthetic assisted withdrawn profile context stage objective covered partial
@@ -23,8 +23,11 @@ SESSION_FIELDS = frozenset('''
     failed_turn_id suggestion initial_results participant_review reviewer_feedback question_feedback
     indicator_results concern_projection stop_reason execution_turns developer_notes pending_question advancement_messages advancement_mode
     conversation_focus assessment_evidence_review _screening_receipts
+    reconstruction_provenance recovery_pending_resume recovery_resume_after
 '''.split())
-V2_SESSION_FIELDS = SESSION_FIELDS - {'_screening_receipts'}
+RECOVERY_FIELDS={'reconstruction_provenance','recovery_pending_resume','recovery_resume_after'}
+PRE_RECOVERY_FIELDS=SESSION_FIELDS-RECOVERY_FIELDS
+V2_SESSION_FIELDS = PRE_RECOVERY_FIELDS - {'_screening_receipts'}
 LEGACY_SESSION_FIELDS = V2_SESSION_FIELDS - {'conversation_focus', 'assessment_evidence_review'}
 
 
@@ -55,6 +58,7 @@ def restore(chat, body):
     snapshot=body.get('schema_version')
     old_v1=snapshot==1 and set(body.get('state',{}))==LEGACY_SESSION_FIELDS
     old_v2=snapshot==2 and set(body.get('state',{}))==V2_SESSION_FIELDS
+    old_v3=snapshot==3 and set(body.get('state',{}))==PRE_RECOVERY_FIELDS
     legacy_snapshot=old_v1
     if old_v1:
         body['state']['conversation_focus'] = None
@@ -63,9 +67,10 @@ def restore(chat, body):
         body['state']['_screening_receipts']=[]
     body['schema_version']=SNAPSHOT
     for key in ('execution_turns','developer_notes','pending_question','advancement_messages','advancement_mode',
-                'conversation_focus','assessment_evidence_review'):
+                'conversation_focus','assessment_evidence_review','reconstruction_provenance',
+                'recovery_pending_resume','recovery_resume_after'):
         body['state'].setdefault(key, [] if key in {'execution_turns','advancement_messages'} else
-                                 {} if key=='developer_notes' else False if key=='advancement_mode' else None)
+                                 {} if key=='developer_notes' else False if key in {'advancement_mode','recovery_pending_resume'} else None)
     if body['schema_version'] != SNAPSHOT or set(body['state']) != SESSION_FIELDS:
         raise ValueError('Unsupported persisted FN state.')
     identity = encode(chat, generation=0, receipts={}, pending=None, preview=None, retry=None)['source_identity']
@@ -140,6 +145,9 @@ class SessionRepository:
             if version == 1:
                 db.executescript(Path(__file__).with_name('migrations').joinpath('002_minimal_interviewer.sql').read_text())
                 version = 2
+            if version == 2:
+                db.executescript(Path(__file__).with_name('migrations').joinpath('003_recovery_claims.sql').read_text())
+                version = 3
             if version != DATABASE_SCHEMA:
                 raise ValueError('Unsupported session database migration version.')
 
@@ -195,3 +203,56 @@ class SessionRepository:
             rows = db.execute('SELECT id, owner_hash, created_at, touched_at, session_version, body FROM fn_session').fetchall()
         return [(sid, owner, created, touched, version, json.loads(body))
                 for sid, owner, created, touched, version, body in rows]
+
+    def create_recovery_claim(self, token_hash, payload, expires_at):
+        """Store a private unclaimed package without starting participant idle TTL."""
+        with self._db() as db:
+            db.execute('DELETE FROM fn_recovery_claim WHERE expires_at<=? OR (claimed_at IS NOT NULL AND claimed_at<=?)',
+                       (time.time(),time.time()-86400))
+            db.execute('INSERT INTO fn_recovery_claim (token_hash,payload,created_at,expires_at) VALUES (?,?,?,?)',
+                       (token_hash, json.dumps(payload, ensure_ascii=False, allow_nan=False), time.time(), expires_at))
+
+    def claim_recovery(self, token_hash):
+        """Atomically consume one unexpired, unclaimed recovery credential."""
+        now = time.time()
+        with self._db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT payload FROM fn_recovery_claim WHERE token_hash=? AND claimed_at IS NULL AND expires_at>?',
+                             (token_hash, now)).fetchone()
+            if row is None:
+                return None
+            changed = db.execute('UPDATE fn_recovery_claim SET claimed_at=? WHERE token_hash=? AND claimed_at IS NULL AND expires_at>?',
+                                 (now, token_hash, now)).rowcount
+            return json.loads(row[0]) if changed == 1 else None
+
+    def recovery_claim_valid(self, token_hash):
+        with self._db() as db:
+            db.execute('DELETE FROM fn_recovery_claim WHERE expires_at<=?',(time.time(),))
+            return db.execute('SELECT 1 FROM fn_recovery_claim WHERE token_hash=? AND claimed_at IS NULL AND expires_at>?',
+                              (token_hash,time.time())).fetchone() is not None
+
+    def recovery_payload(self, token_hash):
+        with self._db() as db:
+            db.execute('DELETE FROM fn_recovery_claim WHERE expires_at<=?',(time.time(),))
+            row=db.execute('SELECT payload FROM fn_recovery_claim WHERE token_hash=? AND claimed_at IS NULL AND expires_at>?',
+                           (token_hash,time.time())).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def revoke_recovery_claim(self, token_hash):
+        with self._db() as db:
+            return db.execute('UPDATE fn_recovery_claim SET claimed_at=?,payload="{}" WHERE token_hash=? AND claimed_at IS NULL',
+                              (time.time(),token_hash)).rowcount==1
+
+    def consume_recovery_and_save(self, token_hash, sid, owner, created, version, body):
+        now=time.time()
+        encoded=json.dumps(body,ensure_ascii=False,allow_nan=False)
+        with self._db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            changed=db.execute('UPDATE fn_recovery_claim SET claimed_at=? WHERE token_hash=? AND claimed_at IS NULL AND expires_at>?',
+                               (now,token_hash,now)).rowcount
+            if changed!=1:
+                return False
+            db.execute('UPDATE fn_recovery_claim SET payload="{}" WHERE token_hash=?',(token_hash,))
+            db.execute('INSERT INTO fn_session (id,owner_hash,created_at,updated_at,touched_at,session_version,body) VALUES (?,?,?,?,?,?,?)',
+                       (sid,owner,created,now,now,version,encoded))
+            return True

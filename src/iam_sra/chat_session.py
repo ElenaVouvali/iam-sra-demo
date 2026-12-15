@@ -275,6 +275,9 @@ class ChatSession:
         self.architecture_v2 = False
         self.conversation_focus = None
         self.assessment_evidence_review = None
+        self.reconstruction_provenance = None
+        self.recovery_pending_resume = False
+        self.recovery_resume_after = None
         self.synthetic = synthetic
         self.assisted = assisted
         self.corpus = deepcopy(corpus)
@@ -359,8 +362,10 @@ class ChatSession:
 
     @property
     def limits(self):
-        return {'turns': int(os.getenv('IAM_CHAT_MAX_TURNS', '96')),
-                'calls': int(os.getenv('IAM_CHAT_MAX_CALLS', '64')),
+        financially_bounded=bool(os.getenv('IAM_LLM_FINANCIAL_BUDGET_USD'))
+        return {'turns': (None if financially_bounded else int(os.getenv('IAM_CHAT_MAX_TURNS', '96'))),
+                'calls': (None if financially_bounded or os.getenv('IAM_CHAT_MAX_CALLS','64')=='0'
+                          else int(os.getenv('IAM_CHAT_MAX_CALLS', '64'))),
                 # Thinking-enabled interviews on the supported GPU can exceed
                 # ten minutes of cumulative inference time. Keep this as a
                 # safeguard, but do not force a normal FN flow into a partial
@@ -474,7 +479,9 @@ class ChatSession:
             conversation = [{'role': 'assistant' if row['role'] == 'assistant' else 'user',
                              'content': row['text']} for row in self.messages
                             if row.get('role') in {'assistant', 'respondent'}
-                            and row.get('act') not in {'retry_request', 'failure', 'resume', 'pause'}]
+                            and row.get('act') not in {'retry_request', 'failure', 'resume', 'pause'}
+                            and row.get('evidence_status')!='interaction_only'
+                            and not row.get('historical_operational')]
             return {
                 'profile': self.profile,
                 'depth': self.depth,
@@ -670,7 +677,7 @@ class ChatSession:
                 'fallback_used': decision.get('fallback_used',False), 'error':error or decision.get('error')}})
 
     def _generate(self, client, request):
-        if self.calls + 4 > self.limits['calls']:
+        if self.limits['calls'] is not None and self.calls + 4 > self.limits['calls']:
             raise AssessmentError('Chat call limit.', code='budget', field='call_limit')
         started = time.monotonic()
         try:
@@ -2003,7 +2010,7 @@ class ChatSession:
         # Include ALL active scoped originals, including contradictory/correcting ones.
         # If the full evidence cannot fit, abstain rather than hide omitted context.
         for indicator_id in candidates:
-            if self.calls + 4 > self.limits['calls']: break
+            if self.limits['calls'] is not None and self.calls + 4 > self.limits['calls']: break
             row = {'indicator_id': indicator_id, 'profile': self.profile, 'scope': deepcopy(scope),
                    'evidence_revision': self.revision, 'participant_reviewed': False,
                    'policy_version': POLICY, 'evidence_contract':'respondent_provided',
@@ -2248,13 +2255,13 @@ class ChatSession:
                 gaps=['The relevant unit, remit or technical object needs clarification.'])
         elif not originals:
             self.suggestion['scoring_outcome']='not_run_no_respondent_evidence'
-        elif self.calls + 4 > self.limits['calls']:
+        elif self.limits['calls'] is not None and self.calls + 4 > self.limits['calls']:
             self.suggestion['scoring_outcome']='not_run_operational_limit'
         if reuse_profile:
             self.suggestion.update(prior_suggestion)
             self.suggestion['result_version']=int(prior_suggestion.get('result_version',1))+1
             self.suggestion['scoring_outcome']='validated_score_reused'
-        if review_complete and score_client and scale and scope_ready and originals and self.calls + 4 <= self.limits['calls'] and not reuse_profile:
+        if review_complete and score_client and scale and scope_ready and originals and (self.limits['calls'] is None or self.calls + 4 <= self.limits['calls']) and not reuse_profile:
             from .model_spec import thinking_enabled
             if not getattr(score_client, 'provider', None) and not thinking_enabled() and sum(len(m['text']) for m in originals) > 5000:
                 self.suggestion['gaps'] = ['Complete original evidence exceeds this bounded judgment request. No evidence was silently omitted.']
@@ -2262,7 +2269,10 @@ class ChatSession:
                 dialogue=[{'id':m['id'],'role':m['role'],'text':m['text'],'act':m.get('act'),
                            'active':m.get('active',True),'revision':m.get('revision'),
                            'in_reply_to':m.get('in_reply_to'),'supersedes':m.get('supersedes'),
-                           'information_exposure_ids':m.get('information_exposure_ids',[])}
+                           'information_exposure_ids':m.get('information_exposure_ids',[]),
+                           'evidence_status':m.get('evidence_status'),
+                           'repeated_of_id':m.get('repeated_of_id'),
+                           'historical_operational':bool(m.get('historical_operational'))}
                           for m in self.messages if m.get('role') in {'respondent','assistant'}]
                 payload = {'profile': self.profile, 'scope': self.context, 'anchors': scale['anchors'],
                            'guidance': scale['guidance'], 'originals': originals, 'supplied_information': self.exposures,
@@ -2354,7 +2364,7 @@ class ChatSession:
         # when active respondent evidence exists. This bounded recovery never
         # replaces a validated result and never invents a default level.
         if (not self.architecture_v2 and not self._has_model_score() and not (self.suggestion or {}).get('model_estimate')
-                and score_client and scale and originals and self.calls < self.limits['calls']):
+                and score_client and scale and originals and (self.limits['calls'] is None or self.calls < self.limits['calls'])):
             estimate_started=time.monotonic()
             estimate=self._best_fit_model_estimate(score_client,scale,originals,scope_ready)
             estimate_metrics=getattr(score_client,'last_metrics',{})
@@ -2874,7 +2884,10 @@ class ChatSession:
         if intent in {'skip','advance'}:
             self._fn_turn(text,client,indicator_client,score_client,skipped=True)
             return
-        if len(self.respondent_messages() if self.architecture_v2 else self.active_evidence()) >= self.limits['turns'] or sum(m['wall_seconds'] for m in self.metrics) >= self.limits['processing_seconds'] or self.calls+4>self.limits['calls']:
+        turn_limit=self.limits['turns']
+        if ((turn_limit is not None and len(self.respondent_messages() if self.architecture_v2 else self.active_evidence()) >= turn_limit)
+                or sum(m['wall_seconds'] for m in self.metrics) >= self.limits['processing_seconds']
+                or (self.limits['calls'] is not None and self.calls+4>self.limits['calls'])):
             self._user(text,True)
             self.failures.append({'stage':'chat_turn','code':'budget','category':'operational_limit','revision':self.revision})
             self.partial=True
@@ -2923,6 +2936,13 @@ class ChatSession:
                 'depth_selection':deepcopy(self.depth_selection),'depth_history':deepcopy(self.depth_history),
                 'answer_processing': {'status':'retry_required' if self.failed_turn_id else 'ready',
                                       'evidence_id':self.failed_turn_id},
+                'recovery_pending_resume':bool(getattr(self,'recovery_pending_resume',False)),
+                'reconstructed_continuation':bool(getattr(self,'reconstruction_provenance',None)),
+                'recovery_history': ({'original_messages_preserved':self.reconstruction_provenance.get('source_message_count'),
+                    'question_feedback_preserved':self.reconstruction_provenance.get('question_feedback_count'),
+                    'historical_assessment_status':(self.reconstruction_provenance.get('original_suggestion_preserved') or {}).get('status'),
+                    'historical_assessment_level':(self.reconstruction_provenance.get('original_suggestion_preserved') or {}).get('level')}
+                    if getattr(self,'reconstruction_provenance',None) else None),
                 'messages': deepcopy(participant_messages), 'pending_comparison': deepcopy(self.pending_comparison),
                 'summary': self._summary() if self.stage in {'summary','review','review_addition'} or (self.stage=='ended' and self.participant_review and not self.partial) else [],
                 'scale': self._rubric() if self.profile and not educational_exit and (self.stage in {'review','review_addition','ended'} or any(e.get('kind')=='reference_scale' for e in self.exposures)) else None,
@@ -2959,6 +2979,8 @@ class ChatSession:
                 'objective_coverage':objective_coverage,'routing_events':deepcopy(self.routing_events),
                 'training_eligible': False, 'context': deepcopy(self.context),
                 'evidence_revision': self.revision, 'annotations': deepcopy(self.annotations),
+                'reconstruction_provenance':deepcopy(getattr(self,'reconstruction_provenance',None)),
+                'recovery_resume_after':getattr(self,'recovery_resume_after',None),
                 'conversation_focus':self.conversation_focus,
                 'assessment_evidence_review':deepcopy(self.assessment_evidence_review),
                 'priorities':deepcopy(self.priorities),

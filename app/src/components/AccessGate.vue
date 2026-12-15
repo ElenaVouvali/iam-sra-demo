@@ -3,9 +3,11 @@ import { ref } from 'vue'
 import { api } from '@/api'
 const emit=defineEmits(['ready'])
 const credential=ref(''), error=ref(''), busy=ref(false)
+const recoveryMode=new URLSearchParams(location.search).has('recover')
 async function unlock(){
  busy.value=true;error.value=''
- try{await api('sra-assessment','/v1/capabilities',{headers:{Authorization:`Bearer ${credential.value}`}});emit('ready')}
+ const supplied=credential.value
+ try{await api('sra-assessment','/v1/capabilities',{headers:{Authorization:`Bearer ${supplied}`}});emit('ready',recoveryMode?supplied:null)}
  catch{error.value='Access could not be established. Check your operator-provided credential.'}
  finally{credential.value='';busy.value=false}
 }
@@ -13,9 +15,9 @@ async function unlock(){
 <template>
 <section class="access-gate">
 <h1>Private synthetic interview</h1>
-<p>Use the interview access credential supplied by your operator. Never enter a provider API key here.</p>
+<p>{{ recoveryMode ? 'Enter your private, single-use recovery code. It opens only your recovered interview.' : 'Use the interview access credential supplied by your operator.' }} Never enter a provider API key here.</p>
 <form @submit.prevent="unlock">
-<label for="interview-access">Interview access credential</label>
+<label for="interview-access">{{ recoveryMode ? 'Recovery code' : 'Interview access credential' }}</label>
 <input id="interview-access" v-model="credential" type="password" autocomplete="off" />
 <button :disabled="busy || !credential">Open interview</button>
 </form>

@@ -169,6 +169,7 @@ ACTION_DATA = {
     'chat_message': ChatMessage,
     'chat_feedback': ChatFeedback,
     'chat_question_feedback': ChatQuestionFeedback,
+    'chat_resume': Empty,
     'start_assessment': AssessmentStart, 'indicator_scope': IndicatorScope,
     'indicator_add_information': Correction, 'indicator_information': IndicatorInformation, 'complete_assessment': Empty,
     'indicator_link': IndicatorLink, 'indicator_case': IndicatorCase,

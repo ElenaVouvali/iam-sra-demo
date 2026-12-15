@@ -89,8 +89,16 @@ def create_app(config=None, *, service=None):
         if (provider and provider.name in {'openai', 'anthropic'} and not session.get('synthetic_access')
                 and request.endpoint not in {'export_research_session', 'hosted_usage', 'developer_trace', 'developer_note', 'developer_replay', 'developer_status', 'developer_assessment_retry', 'developer_assessment_permissions', 'developer_assessment_result', 'developer_job'}):
             expected = 'Bearer ' + os.environ['IAM_SRA_SYNTHETIC_ACCESS_TOKEN']
-            if not secrets.compare_digest(expected, request.headers.get('Authorization', '')):
-                raise APIError('csrf', 403)
+            supplied=request.headers.get('Authorization', '')
+            if not secrets.compare_digest(expected,supplied):
+                # A pending single-use recovery code can bootstrap a private
+                # browser session without exposing the shared participant code.
+                if request.endpoint!='capabilities' or not supplied.startswith('Bearer '):
+                    raise APIError('csrf',403)
+                from hashlib import sha256
+                token=supplied[7:]
+                if not 32 <= len(token) <= 128 or not manager.repository or not manager.repository.recovery_claim_valid(sha256(token.encode()).hexdigest()):
+                    raise APIError('csrf',403)
             session['synthetic_access'] = True
         if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             request_origin = request.headers.get('Origin')
@@ -183,6 +191,16 @@ def create_app(config=None, *, service=None):
         if provider is not None and options.mode != 'chat':
             raise APIError('invalid_action', 409)
         return jsonify(session=manager.create(owner(), **options.model_dump())), 201
+
+    @app.post('/v1/recovery/claim')
+    def claim_recovery():
+        value=request.get_json()
+        token=value.get('credential') if isinstance(value,dict) and set(value)=={'credential'} else None
+        if not isinstance(token,str) or not 32 <= len(token) <= 128:
+            raise APIError('not_found',404)
+        from hashlib import sha256
+        claimed=manager.claim_recovery(owner(),sha256(token.encode()).hexdigest())
+        return jsonify(session=claimed),201
 
     def developer_token():
         token=os.getenv('IAM_CHAT_DEV_TRACE_TOKEN','')

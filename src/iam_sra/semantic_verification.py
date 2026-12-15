@@ -67,7 +67,7 @@ def check(client, items, *, synthetic=True):
         client.last_metrics['generation_calls']=client.last_metrics.get('generation_calls',0)+1
         result=client.provider_generate(system,json.dumps(payload,ensure_ascii=False),schema=Review.model_json_schema(),
             max_tokens=min(int(os.getenv('IAM_HOSTED_VERIFIER_MAX_OUTPUT','1000')),getattr(getattr(client.provider,'budget',None),'max_output',1000)),
-            deadline=min(client._deadline,time.monotonic()+client.request_timeout))
+            deadline=min(client._deadline,time.monotonic()+client.request_timeout),_stage='semantic_verification')
         client._natural_metrics(result)
         require_safe_data(result.text)
         review=Review.model_validate_json(result.text)

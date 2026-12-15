@@ -79,6 +79,7 @@ class ResearchRecord(Strict):
     reviewer_feedback: dict | None
     question_feedback: dict
     metrics: list[dict]
+    reconstruction_provenance: dict | None = None
 
     @model_validator(mode='after')
     def valid_references(self):
@@ -124,7 +125,8 @@ def research_record(chat):
         aggregation_eligibility={'eligible': False, 'reason': 'requires_independent_review_and_approved_policy'},
         assessment_history=result['initial_results'], conversation=result['messages'],
         reviewer_feedback=result['reviewer_feedback'], question_feedback=result['question_feedback'],
-        metrics=result['observable_metrics'])
+        metrics=result['observable_metrics'],
+        reconstruction_provenance=deepcopy(result.get('reconstruction_provenance')))
     return screened_export(record.model_dump(), chat)
 
 
@@ -165,6 +167,10 @@ def participant_view(chat):
                                         for key in ('text', 'status', 'preferred_level', 'reason_text')
                                         if key in value['participant_review']}
     value['conversation_ui'] = 'free_text'
+    if getattr(chat,'reconstruction_provenance',None):
+        value['reconstructed_continuation']={'preserved_original_messages':len(chat.messages),
+            'preserved_question_feedback':len(chat.question_feedback),
+            'continuation_from_last_substantive_answer':True}
     return value
 
 

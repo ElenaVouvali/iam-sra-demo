@@ -181,9 +181,15 @@ async function confirmCleaned() {
   }
  }
 }
-async function start() {
+async function start(recoveryCredential=null) {
  await flow.initialize()
- if (boot.state.value === 'ready' && !session.value) await flow.act('new')
+ if(recoveryCredential){
+  const claimed=await flow.claimRecovery(recoveryCredential)
+  if(claimed && session.value?.chat?.recovery_pending_resume)await flow.act('chat_resume')
+  return
+ }
+ if (boot.state.value === 'ready' && !session.value && !new URLSearchParams(location.search).has('recover')) await flow.act('new')
+ if(session.value?.chat?.recovery_pending_resume)await flow.act('chat_resume')
 }
 async function endSession() {
  endDialog.value.close()
@@ -243,6 +249,7 @@ onMounted(start)
   </header>
   <div class="chat-stage" :class="{'with-feedback':partnerReview && reviewPanelOpen}">
    <section class="chat-main">
+    <p v-if="chat?.reconstructed_continuation" class="recovery-notice" role="status">Your earlier conversation and saved question feedback have been restored. Continue naturally from your last answer; you do not need to repeat it.</p>
     <section v-if="showIntroduction" class="introduction" aria-labelledby="chat-welcome-title" data-testid="chat-introduction">
      <h2 id="chat-welcome-title">Before we begin</h2>
      <details><summary>Full introduction and processing notice</summary><p>{{ introduction.text }}</p></details>
@@ -342,6 +349,7 @@ onMounted(start)
 .chat-stage{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-width:0;min-height:0;gap:var(--sp3)}
 .chat-stage.with-feedback{grid-template-columns:minmax(0,7fr) minmax(18rem,3fr)}
 .chat-main{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.recovery-notice{margin:var(--sp2) auto 0;padding:var(--sp2) var(--sp4);max-width:68rem;border-radius:var(--r-md);background:var(--c-a50);font-size:var(--fs-caption)}
 .conversation-scroll{flex:1;min-height:0;min-width:0;overflow-y:auto;overscroll-behavior:contain;padding:var(--sp2) clamp(.25rem,1vw,.8rem);scrollbar-gutter:stable}
 .messages{list-style:none;padding:0;margin:0}.messages>li{width:fit-content;max-width:min(78ch,94%);padding:var(--sp3) var(--sp4);margin:var(--sp3) 0;border-radius:var(--r-lg);line-height:1.65;overflow-wrap:anywhere}.messages>.respondent{margin-left:auto;background:var(--c-a50)}
 .messages p,blockquote,.introduction p{white-space:pre-wrap}.sra-disclosure{font-size:var(--fs-caption);margin-bottom:var(--sp3)}

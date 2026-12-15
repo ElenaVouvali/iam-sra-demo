@@ -26,8 +26,12 @@ class ConversationClient(LLMTransport):
     def provider_generate(self, *args, **kwargs):
         from .inference import interview_identity
         from hashlib import sha256
-        identity = str(getattr(self, '_cache_scope', ('unbound',))[0])
+        identity = str(getattr(self, '_billing_identity', None) or
+                       getattr(self, '_cache_scope', ('unbound',))[0])
         token = interview_identity.set(sha256(identity.encode()).hexdigest())
+        stage=kwargs.pop('_stage',None)
+        if stage and hasattr(self.provider,'budget'):
+            kwargs['_stage']=stage
         started=time.monotonic()
         system,prompt=args[:2]
         from .inference import screen_generation_request
@@ -67,7 +71,8 @@ class ConversationClient(LLMTransport):
             if attempt:emit('recovery.attempt',data={'stage':stage},retry_attempts=1)
             self.last_metrics['generation_calls'] += 1
             result = self.provider_generate(system, prompt, schema=schema,
-                max_tokens=self.hosted_output_limit(stage), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
+                max_tokens=self.hosted_output_limit(stage), deadline=min(self._deadline, time.monotonic() + self.request_timeout),
+                _stage=stage)
             self.last_metrics['generated_tokens'] = self.last_metrics.get('generated_tokens', 0) + result.output_tokens
             self.last_metrics['prompt_tokens'] = self.last_metrics.get('prompt_tokens', 0) + result.input_tokens
             self.last_metrics['generation_http_seconds'] = self.last_metrics.get('generation_http_seconds', 0) + result.latency_seconds
@@ -118,10 +123,11 @@ class ConversationClient(LLMTransport):
         self.last_settings['expected_deployment'].update(max_model_len=context_tokens(),
             reasoning_parser='deepseek_r1' if thinking_enabled() else None)
 
-    def bind_session(self,session_id,edit_epoch):
+    def bind_session(self,session_id,edit_epoch,*,billing_identity=None):
         scope=(session_id,edit_epoch)
         if getattr(self,'_cache_scope',None)!=scope:
             self._request_cache={};self._token_count_cache={};self._cache_scope=scope
+        self._billing_identity=str(billing_identity) if billing_identity else str(session_id)
 
     def _request(self,client,stage,system,user,schema,validator,retry_hint=None):
         from .privacy import require_safe_data
@@ -261,7 +267,8 @@ class ConversationClient(LLMTransport):
             reply = self.provider_generate(
                 self._natural_system, prompt, schema=schema,
                 tools=(TOOL,) if round_number == 0 else (), history=history,
-                max_tokens=self.natural_output_limit(), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
+                max_tokens=self.natural_output_limit(), deadline=min(self._deadline, time.monotonic() + self.request_timeout),
+                _stage='chat_natural_turn')
             self._natural_metrics(reply)
             if not reply.tool_calls:
                 return validator(reply.text)

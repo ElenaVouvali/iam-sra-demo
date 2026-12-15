@@ -304,6 +304,34 @@ class AssessmentService:
             self.records[sid] = record
             return self._view(record)
 
+    def claim_recovery(self, owner, token_hash):
+        """Claim and persist one export recovery package exactly once."""
+        if not self.repository:
+            raise APIError('not_found',404)
+        with self.lock:
+            self._prune()
+            payload=self.repository.recovery_payload(token_hash)
+            if payload is None:
+                raise APIError('not_found',404)
+            if len(self.records)>=self.capacity:
+                raise APIError('capacity',503)
+            sid=str(uuid4())
+            engine=self.adapter.create_chat(payload['depth'],payload['assisted'],sid)
+            from ..interview_recovery import restore_projection
+            recovery_id=payload.get('recovery_record_id') or str(uuid4())
+            restore_projection(engine,payload,recovery_id=recovery_id,
+                              implementation_version='partner-recovery-1')
+            owner_hash=self._owner_key(owner)
+            now=self.clock()
+            record=Record(sid,owner_hash,engine,now,now,{},version=0)
+            record.view=self.adapter.present(engine,sid,0)
+            from .session_repository import encode
+            body=encode(engine,generation=0,receipts={},pending=None,preview=None,retry=None)
+            if not self.repository.consume_recovery_and_save(token_hash,sid,owner_hash,time.time(),0,body):
+                raise APIError('not_found',404)
+            self.records[sid]=record
+            return self._view(record)
+
     def owned_sessions(self, owner, *, diagnostics=False):
         with self.lock:
             if not diagnostics:self._prune()
@@ -394,6 +422,14 @@ class AssessmentService:
 
     def _view(self, record):
         value = deepcopy(record.view)
+        now=self.clock()
+        remaining=max(0,min(self.session_ttl-(now-record.touched),
+                            self.session_max_age-(now-record.created)))
+        value['retention_expires_at_utc']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+remaining))
+        now=self.clock()
+        remaining=max(0,min(self.session_ttl-(now-record.touched),
+                            self.session_max_age-(now-record.created)))
+        value['retention_expires_at_utc']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+remaining))
         value.update(version=record.version, busy_job=record.busy,
                      preview=None if not record.preview else {
                          'id': record.preview['id'], 'action': record.preview['action'],

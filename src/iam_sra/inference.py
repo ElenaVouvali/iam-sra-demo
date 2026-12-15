@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 import math
 import os
+import re
 from threading import Lock
 import time
 from typing import Protocol
@@ -59,17 +60,24 @@ def strict_schema(value):
 
 
 class UsageBudget:
-    """Process-wide rolling reservations and cumulative ceiling, including retries."""
+    """Durable rolling and optional financially bounded hosted inference."""
+    ASSESSMENT_STAGES={'chat_evidence_review','chat_profile_match','fn_indicator_batch'}
+
     def __init__(self, rpm, tpm, total, prices=None, *, max_requests=200, interview_requests=60,
-                 max_output=2400, daily_tokens=None, journal=None):
-        if min(rpm, tpm, total) <= 0:
+                 max_output=2400, daily_tokens=None, journal=None, financial_budget_usd=None,
+                 financial_baseline_usd=None, input_price_per_million=None, output_price_per_million=None,
+                 assessment_reserve_usd=0, allocation='public', interview_budget_usd=None,
+                 interview_assessment_reserve_usd=0):
+        if min(rpm, tpm) <= 0 or (total is not None and total <= 0):
             raise ValueError('Hosted inference needs positive request and token limits.')
         if prices and any(not math.isfinite(price) or price < 0 for price in prices):
             raise ValueError('Hosted cost estimates need finite nonnegative prices.')
-        if min(max_requests, interview_requests, max_output, (total if daily_tokens is None else daily_tokens)) <= 0:
+        if ((max_requests is not None and max_requests <= 0) or
+            (interview_requests is not None and interview_requests <= 0) or max_output <= 0 or
+            (daily_tokens is not None and daily_tokens <= 0)):
             raise ValueError('All hosted limits must be positive.')
         self.max_requests, self.interview_requests, self.max_output = max_requests, interview_requests, max_output
-        self.daily_tokens, self.journal = (total if daily_tokens is None else daily_tokens), journal
+        self.daily_tokens, self.journal = daily_tokens, journal
         self.interview_calls = {}
         self.day = time.strftime('%Y-%m-%d', time.gmtime())
         self.day_tokens = 0
@@ -84,62 +92,131 @@ class UsageBudget:
                 raise ValueError('Usage journal must be owner-only.')
             with sqlite3.connect(path) as db:
                 db.execute('CREATE TABLE IF NOT EXISTS reservations (day TEXT, interview TEXT, tokens INTEGER)')
+                db.execute('CREATE TABLE IF NOT EXISTS rolling_reservations (reserved_at REAL NOT NULL, interview TEXT NOT NULL, units INTEGER NOT NULL)')
+                db.execute('CREATE TABLE IF NOT EXISTS financial_reservations (id INTEGER PRIMARY KEY, allocation TEXT NOT NULL, interview TEXT NOT NULL, stage TEXT NOT NULL, reserved_usd REAL NOT NULL, actual_usd REAL, input_tokens INTEGER, output_tokens INTEGER, reserved_at REAL NOT NULL, status TEXT NOT NULL)')
         self.prices = prices
         self.rpm, self.tpm, self.total = rpm, tpm, total
+        self.financial_budget_usd=financial_budget_usd
+        self.financial_baseline_usd=financial_baseline_usd
+        self.input_price_per_million=input_price_per_million
+        self.output_price_per_million=output_price_per_million
+        self.assessment_reserve_usd=float(assessment_reserve_usd)
+        self.allocation=allocation
+        self.interview_budget_usd=interview_budget_usd
+        self.interview_assessment_reserve_usd=float(interview_assessment_reserve_usd)
+        self.financial_mode=financial_budget_usd is not None
+        if self.financial_mode:
+            vals=(financial_budget_usd,financial_baseline_usd,input_price_per_million,output_price_per_million,self.assessment_reserve_usd,
+                  interview_budget_usd,self.interview_assessment_reserve_usd)
+            if not journal or any(value is None or not math.isfinite(float(value)) or float(value)<0 for value in vals):
+                raise ValueError('Financial budget, historical baseline, current prices and durable journal must be explicit.')
+            if (float(input_price_per_million)<=0 or float(output_price_per_million)<=0 or
+                not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}',allocation) or
+                float(interview_budget_usd)<=0 or self.assessment_reserve_usd<=0 or
+                self.interview_assessment_reserve_usd<=0):
+                raise ValueError('Invalid financial allocation or model pricing.')
+            if self.assessment_reserve_usd>float(financial_budget_usd):
+                raise ValueError('Assessment reserve exceeds the approved financial allocation.')
+            if self.interview_assessment_reserve_usd>float(interview_budget_usd):
+                raise ValueError('Per-interview assessment reserve exceeds its allocation.')
         self.window = deque()
         self.reserved = 0
         self.input_tokens = self.output_tokens = self.calls = 0
         self.lock = Lock()
 
-    def reserve(self, amount):
+    def reserve(self, amount, *, max_output=0, stage='conversation'):
         now = time.monotonic()
         with self.lock:
             identity = interview_identity.get()
             day = time.strftime('%Y-%m-%d', time.gmtime())
             if day != self.day:
                 self.day, self.day_tokens = day, 0
-            if (self.calls >= self.max_requests or self.interview_calls.get(identity, 0) >= self.interview_requests
-                    or self.day_tokens + amount > self.daily_tokens):
+            if not self.financial_mode and (
+                (self.max_requests is not None and self.calls >= self.max_requests) or
+                (self.interview_requests is not None and self.interview_calls.get(identity, 0) >= self.interview_requests) or
+                (self.daily_tokens is not None and self.day_tokens + amount > self.daily_tokens)):
                 raise AssessmentError('Hosted usage ceiling reached.', code='budget')
             while self.window and now - self.window[0][0] >= 60:
                 self.window.popleft()
-            if self.reserved + amount > self.total:
+            if not self.financial_mode and self.total is not None and self.reserved + amount > self.total:
                 raise AssessmentError('Hosted test token budget reached.', code='budget')
-            if len(self.window) >= self.rpm or sum(n for _, n in self.window) + amount > self.tpm:
-                raise AssessmentError('Hosted request limit reached. Try again shortly.', code='service_busy')
+            reservation_id=None
             if self.journal:
                 import sqlite3
                 with sqlite3.connect(self.journal, timeout=5) as db:
                     db.execute('BEGIN IMMEDIATE')
                     total, requests = db.execute('SELECT COALESCE(SUM(tokens),0), COUNT(*) FROM reservations').fetchone()
+                    rolling_count,rolling_units=db.execute('SELECT COUNT(*),COALESCE(SUM(units),0) FROM rolling_reservations WHERE reserved_at>?',(time.time()-60,)).fetchone()
+                    if rolling_count>=self.rpm or rolling_units+amount>self.tpm:
+                        raise AssessmentError('Hosted request limit reached. Try again shortly.',code='service_busy')
                     used = db.execute('SELECT COALESCE(SUM(tokens),0) FROM reservations WHERE day=?', (day,)).fetchone()[0]
                     count = db.execute('SELECT COUNT(*) FROM reservations WHERE interview=?', (identity,)).fetchone()[0]
-                    if (total + amount > self.total or requests >= self.max_requests or count >= self.interview_requests
-                            or used + amount > self.daily_tokens):
+                    if not self.financial_mode and ((self.total is not None and total + amount > self.total) or
+                        (self.max_requests is not None and requests >= self.max_requests) or
+                        (self.interview_requests is not None and count >= self.interview_requests) or
+                        (self.daily_tokens is not None and used + amount > self.daily_tokens)):
                         raise AssessmentError('Durable hosted usage ceiling reached.', code='budget')
                     db.execute('INSERT INTO reservations VALUES (?,?,?)', (day, identity, amount))
+                    db.execute('INSERT INTO rolling_reservations VALUES (?,?,?)',(time.time(),identity,amount))
+                    if self.financial_mode:
+                        input_units=max(0,amount-max_output)
+                        cost=(input_units*float(self.input_price_per_million)+max_output*float(self.output_price_per_million))/1_000_000
+                        spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(self.allocation,)).fetchone()[0]
+                        interview_spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=? AND interview=?',(self.allocation,identity)).fetchone()[0]
+                        cap=float(self.financial_budget_usd)
+                        ordinary_cap=cap-(0 if stage in self.ASSESSMENT_STAGES else self.assessment_reserve_usd)
+                        interview_cap=float(self.interview_budget_usd)-(0 if stage in self.ASSESSMENT_STAGES else self.interview_assessment_reserve_usd)
+                        if float(self.financial_baseline_usd)+spent+cost>ordinary_cap:
+                            raise AssessmentError('Approved inference funds are reserved for assessment or exhausted.',code='budget')
+                        if interview_spent+cost>interview_cap:
+                            raise AssessmentError('This interview has reached its approved financial allocation.',code='budget')
+                        cursor=db.execute('INSERT INTO financial_reservations (allocation,interview,stage,reserved_usd,reserved_at,status) VALUES (?,?,?,?,?,?)',
+                            (self.allocation,identity,stage,cost,time.time(),'reserved'))
+                        reservation_id=cursor.lastrowid
             self.interview_calls[identity] = self.interview_calls.get(identity, 0) + 1
             self.day_tokens += amount
             self.reserved += amount
+            if not self.journal and (len(self.window)>=self.rpm or sum(n for _,n in self.window)+amount>self.tpm):
+                raise AssessmentError('Hosted request limit reached. Try again shortly.',code='service_busy')
             self.window.append((now, amount))
             self.calls += 1
+            return reservation_id
 
     def snapshot(self):
         with self.lock:
             now = time.monotonic()
             recent = [amount for started, amount in self.window if now-started < 60]
+            actual_usd=reserved_usd=None
+            if self.financial_mode and self.journal:
+                import sqlite3
+                with sqlite3.connect(self.journal,timeout=5) as db:
+                    actual_usd,reserved_usd=db.execute('SELECT COALESCE(SUM(actual_usd),0),COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(self.allocation,)).fetchone()
             return {'attempted_calls': self.calls, 'reserved_test_tokens': self.reserved,
                     'provider_input_tokens': self.input_tokens, 'provider_output_tokens': self.output_tokens,
                     'test_token_limit': self.total,
                     'attempts_last_minute': len(recent), 'reserved_tokens_last_minute': sum(recent),
                     'requests_per_minute_limit': self.rpm, 'tokens_per_minute_limit': self.tpm,
+                    'financial_allocation':self.allocation if self.financial_mode else None,
+                    'financial_budget_usd':self.financial_budget_usd,
+                    'financial_baseline_usd':self.financial_baseline_usd,
+                    'reserved_or_actual_usd':reserved_usd,'settled_actual_usd':actual_usd,
+                    'assessment_reserve_usd':self.assessment_reserve_usd if self.financial_mode else None,
+                    'interview_budget_usd':self.interview_budget_usd,
+                    'interview_assessment_reserve_usd':self.interview_assessment_reserve_usd if self.financial_mode else None,
                     'estimated_usage_usd': (sum(t*p for t,p in zip(
                         (self.input_tokens, self.output_tokens), self.prices))/1_000_000 if self.prices else None)}
 
-    def record(self, generation):
+    def record(self, generation, reservation_id=None):
         with self.lock:
             self.input_tokens += generation.input_tokens
             self.output_tokens += generation.output_tokens
+            if reservation_id is not None and self.journal:
+                import sqlite3
+                actual=(generation.input_tokens*float(self.input_price_per_million)+
+                        generation.output_tokens*float(self.output_price_per_million))/1_000_000
+                with sqlite3.connect(self.journal,timeout=5) as db:
+                    db.execute('UPDATE financial_reservations SET actual_usd=?,input_tokens=?,output_tokens=?,status=? WHERE id=?',
+                               (actual,generation.input_tokens,generation.output_tokens,'settled',reservation_id))
 
 
 def screen_generation_request(system, prompt, schema, tools, history):
@@ -181,7 +258,7 @@ class HostedProvider:
     def __init__(self, name, model, sdk, budget):
         self.name, self.model, self.sdk, self.budget = name, model, sdk, budget
 
-    def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline, history=()):
+    def generate(self, system, prompt, *, schema=None, tools=(), max_tokens, deadline, history=(), _stage='chat_natural_turn'):
         if not 1 <= max_tokens <= self.budget.max_output:
             raise AssessmentError('Output allowance exceeds the configured limit.', code='budget')
         screen_generation_request(system, prompt, schema, tools, history)
@@ -193,7 +270,7 @@ class HostedProvider:
         for attempt in range(2):
             check_cancellation(deadline)
             remaining = deadline - time.monotonic()
-            self.budget.reserve(amount)
+            reservation_id=self.budget.reserve(amount,max_output=max_tokens,stage=_stage)
             emit('provider.http_request',data={'provider':self.name,'model':self.model,'attempt':attempt,
                  'output_limit':max_tokens},http_attempts=1,reserved_tokens=amount,retry_attempts=int(attempt>0))
             try:
@@ -224,7 +301,7 @@ class HostedProvider:
                 code = ('service_busy' if status == 429 else 'timeout' if 'Timeout' in type(exc).__name__
                         else 'transport')
                 raise AssessmentError('The model service request could not complete.', code=code) from None
-            self.budget.record(generation)
+            self.budget.record(generation,reservation_id)
             emit('provider.http_response',data={'attempt':attempt,'seconds':time.monotonic()-started})
             require_safe_data({'text': generation.text, 'tool_calls': list(generation.tool_calls)})
             check_cancellation(deadline)
@@ -338,13 +415,25 @@ def make_provider():
     if bool(price_input) != bool(price_output):
         raise ValueError('Set both hosted usage-estimate prices or neither.')
     prices = (float(price_input), float(price_output)) if price_input and price_output else None
+    financial=os.getenv('IAM_LLM_FINANCIAL_BUDGET_USD')
+    def optional_count(name,default):
+        value=os.getenv(name,str(default))
+        return None if value in {'0','disabled','unlimited'} else int(value)
     budget = UsageBudget(int(os.getenv('IAM_LLM_RPM', '10')), int(os.getenv('IAM_LLM_TPM', '120000')),
-                         int(os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0')), prices=prices,
-                         max_requests=int(os.getenv('IAM_LLM_MAX_REQUESTS', '200')),
-                         interview_requests=int(os.getenv('IAM_LLM_MAX_INTERVIEW_REQUESTS', '60')),
+                         None if financial else int(os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0')), prices=prices,
+                         max_requests=optional_count('IAM_LLM_MAX_REQUESTS',200),
+                         interview_requests=optional_count('IAM_LLM_MAX_INTERVIEW_REQUESTS',60),
                          max_output=int(os.getenv('IAM_LLM_MAX_OUTPUT_TOKENS', '2400')),
-                         daily_tokens=int(os.getenv('IAM_LLM_DAILY_TOKEN_LIMIT', os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0'))),
-                         journal=os.getenv('IAM_LLM_USAGE_JOURNAL'))
+                         daily_tokens=None if financial else int(os.getenv('IAM_LLM_DAILY_TOKEN_LIMIT', os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0'))),
+                         journal=os.getenv('IAM_LLM_USAGE_JOURNAL'),
+                         financial_budget_usd=float(financial) if financial else None,
+                         financial_baseline_usd=float(os.getenv('IAM_LLM_FINANCIAL_BASELINE_USD','')) if financial else None,
+                         input_price_per_million=float(price_input) if financial else None,
+                         output_price_per_million=float(price_output) if financial else None,
+                         assessment_reserve_usd=float(os.getenv('IAM_LLM_ASSESSMENT_RESERVE_USD','0')),
+                         allocation=os.getenv('IAM_LLM_ALLOCATION','public'),
+                         interview_budget_usd=float(os.getenv('IAM_LLM_INTERVIEW_FINANCIAL_BUDGET_USD','')) if os.getenv('IAM_LLM_INTERVIEW_FINANCIAL_BUDGET_USD') else None,
+                         interview_assessment_reserve_usd=float(os.getenv('IAM_LLM_INTERVIEW_ASSESSMENT_RESERVE_USD','0')))
     if name == 'openai':
         from openai import OpenAI
         sdk = OpenAI(max_retries=0)

@@ -12,11 +12,14 @@ from iam_sra.aggregation import aggregate_indicator_results
 from iam_sra.api import create_app
 from iam_sra.api.adapter import ControllerAdapter
 from iam_sra.api.service import AssessmentService
+from iam_sra.api.session_kind import chat_session
 from iam_sra.api.session_repository import SessionRepository
 from iam_sra.assessment import AssessmentError
+from iam_sra.api.errors import APIError
 from iam_sra.chat_session import ChatSession
 from iam_sra.fn_indicator_report import validate_batch
 from iam_sra.inference import MockProvider
+from iam_sra import interview_recovery
 from iam_sra.research_record import research_record
 from iam_sra.settings import config
 from indicator_fixtures import bank
@@ -460,3 +463,58 @@ def test_research_schema_meta_match_is_exact_and_structural(monkeypatch):
         require_safe_data({'conversation': [{'text': 'm17'}]})
     with pytest.raises(PrivacyError):
         require_safe_data({'conversation': [{'id': 'arbitrary text'}]})
+
+
+def test_export_reconstruction_claim_resumes_once_with_original_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(interview_recovery,'require_clean',lambda _text:None)
+    export={'export_profile':'participant_conversation','session_id':'old-sid','classification':'synthetic',
+      'conversation':{'profile':'citizen','depth':'short','stage':'review','assisted':False,
+        'messages':[
+          {'id':'m1','role':'assistant','text':'What would you want to know?','act':'question','active':True},
+          {'id':'m2','role':'respondent','text':'I would like to know how it would work.','act':'answer','active':True,'in_reply_to':'m1'},
+          {'id':'m3','role':'assistant','text':'Operational failure notice.','act':'failure','active':True},
+          {'id':'m4','role':'respondent','text':'How can I retry?','act':'answer','active':True,'in_reply_to':'m1'},
+          {'id':'m5','role':'assistant','text':'Summary confirmation.','act':'summary','active':True}],
+        'question_feedback':{'m1':{'question_number':1,'text':'Please clarify this question.','provided':True,
+          'evidence':False,'readiness_evidence':False,'training_eligible':False}},
+        'suggestion':{'status':'unavailable','level':None,'explanation':'budget exhausted'},
+        'initial_suggestion':None,'participant_review':None,'summary':[],
+        'completion':{'partial':True,'termination_reason':'respondent_finish_partial'}}}
+    path=tmp_path/'participant.jsonl';path.write_text(json.dumps(export)+'\n')
+    payload=interview_recovery.load_export(path,expected_session_id='old-sid',resume_after_id='m2')
+    payload['recovery_record_id']='test-recovery'
+    adapter=SyntheticAdapter()
+    service=new_service(tmp_path,adapter)
+    try:
+        token,token_hash=interview_recovery.new_credential()
+        service.repository.create_recovery_claim(token_hash,payload,time.time()+300)
+        claimed=service.claim_recovery('owner-one',token_hash)
+        sid=claimed['id']
+        assert claimed['version']==0 and claimed['chat']['recovery_pending_resume'] is True
+        chat=chat_session(service.records[sid].engine)
+        assert [row['id'] for row in chat.messages[:5]]==['m1','m2','m3','m4','m5']
+        assert chat.question_feedback['m1']['text']=='Please clarify this question.'
+        assert chat.initial_results[0]['suggestion']['status']=='unavailable'
+        live=chat._request(chat.recovery_resume_after and chat.messages[1]['text'])['conversation']
+        assert [row['content'] for row in live]==['What would you want to know?','I would like to know how it would work.']
+        with pytest.raises(APIError) as error:
+            service.read(sid,'owner-two')
+        assert error.value.code=='not_found'
+        with pytest.raises(APIError) as error:
+            service.claim_recovery('owner-two',token_hash)
+        assert error.value.code=='not_found'
+        response=service.submit(sid,'owner-one',{'action':'chat_resume','expected_version':0,
+          'request_id':str(uuid4()),'data':{}})
+        assert response[0]==202
+        wait_jobs(service,[response[1]['job_id']])
+        assert service.jobs[response[1]['job_id']].status=='completed'
+        chat=chat_session(service.records[sid].engine)
+        result=service.read(sid,'owner-one')
+        assert result['chat']['recovery_pending_resume'] is False
+        assert [row['id'] for row in chat.messages[:5]]==['m1','m2','m3','m4','m5']
+        assert [row['id'] for row in chat.messages].count('m2')==1
+        assert chat.messages[-1]['id']=='m6' and chat.messages[-1]['role']=='assistant'
+        assert len(chat.messages)==6
+        assert not service.repository.recovery_claim_valid(token_hash)
+    finally:
+        service.close()

@@ -88,6 +88,10 @@ export function useAssessment(options = {}) {
         const result = await api(TOOL, '/v1/sessions', { method: 'POST', body: options, headers, signal })
         if (mine === epoch && !signal.aborted) { expired.value = false; ended.value = false }
         accept(result.session, signal, mine)
+      } else if (kind === 'claimRecovery') {
+        const result=await api(TOOL,'/v1/recovery/claim',{method:'POST',body:{credential:data.credential},headers,signal})
+        if(mine===epoch&&!signal.aborted){expired.value=false;ended.value=false}
+        accept(result.session,signal,mine)
       } else if (kind === 'refresh') {
         const current = await read(signal, mine)
         if (current?.busy_job) await poll(current.busy_job, signal, mine)
@@ -163,11 +167,12 @@ export function useAssessment(options = {}) {
     jobStatus.value = ''
     return operation.run('reset')
   }
+  async function claimRecovery(credential) { return operation.run('claimRecovery',{credential}) }
   function retry() {
     const draft = session.value?.retry_draft
     if (draft && !session.value?.busy_job) {logicalAction=null;return act(draft.action, draft.data)}
     return act('refresh')
   }
   onBeforeUnmount(() => { clearInterval(inferenceTimer); inferenceRequest?.abort(); active = false; epoch++; csrf = ''; session.value = null; capabilities.value = null })
-  return { session, capabilities, expired, ended, jobStatus, inferenceStatus, saveState, boot, operation, working, allowed, initialize, act, reset, retry }
+  return { session, capabilities, expired, ended, jobStatus, inferenceStatus, saveState, boot, operation, working, allowed, initialize, act, reset, retry, claimRecovery }
 }

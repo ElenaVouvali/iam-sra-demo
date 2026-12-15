@@ -1,0 +1,128 @@
+import json
+import sqlite3
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from iam_sra import interview_recovery
+from iam_sra.api.session_repository import SessionRepository
+from iam_sra.assessment import AssessmentError
+from iam_sra.inference import Generation, UsageBudget, interview_identity
+from iam_sra.chat_session import ChatSession
+
+
+def exported_record():
+    messages=[
+        {'id':'m1','role':'assistant','text':'Question one?','act':'question','active':True},
+        {'id':'m2','role':'respondent','text':'My substantive answer.','act':'answer','active':True,'in_reply_to':'m1'},
+        {'id':'m3','role':'assistant','text':'I could not prepare a reply.','act':'failure','active':True,'in_reply_to':'m1'},
+        {'id':'m4','role':'respondent','text':'How can I retry?','act':'answer','active':True,'in_reply_to':'m1'},
+        {'id':'m5','role':'assistant','text':'Please say no changes.','act':'summary','active':True},
+    ]
+    return {'export_profile':'participant_conversation','session_id':'old-sid','classification':'synthetic',
+        'conversation':{'profile':'citizen','depth':'short','stage':'review','assisted':False,'messages':messages,
+          'question_feedback':{'m1':{'question_number':1,'text':'Clear question.','provided':True,'evidence':False,
+             'readiness_evidence':False,'training_eligible':False}},'suggestion':{'status':'unavailable','level':None,
+             'explanation':'Assessment unavailable','gaps':['budget']},'initial_suggestion':None,'participant_review':None,
+             'summary':[],'completion':{'partial':True,'termination_reason':'respondent_finish_partial'}}}
+
+
+def test_export_projection_preserves_rows_and_marks_operational_suffix(tmp_path,monkeypatch):
+    monkeypatch.setattr(interview_recovery,'require_clean',lambda _text:None)
+    path=tmp_path/'source.jsonl'
+    path.write_text(json.dumps(exported_record())+'\n')
+    value=interview_recovery.load_export(path,expected_session_id='old-sid',resume_after_id='m2')
+    assert [row['id'] for row in value['messages']]==['m1','m2','m3','m4','m5']
+    assert value['messages'][1]['evidence_status']=='candidate_unreviewed'
+    assert value['messages'][3]['evidence_status']=='interaction_only'
+    assert value['question_feedback']['m1']['text']=='Clear question.'
+    assert value['source_message_count']==5 and value['feedback_count']==1
+
+
+def test_reconstruction_keeps_historical_assessment_and_starts_claim_resume():
+    chat=SimpleNamespace(profile=None,depth=None,assisted=None,messages=[],question_feedback={},_screening_receipts=set(),
+       stage=None,partial=None,stop_reason='old',review_step='old',failed_turn_id='old',pending_comparison={},
+       pending_explanation=True,pending_correction={},participant_review={},suggestion={},indicator_results=[1],
+       assessment_evidence_review={},revision=0,calls=0,execution_turns=[1],failures=[1],reviewer_feedback=None,initial_results=[])
+    payload={'profile':'citizen','depth':'short','assisted':False,'messages':[{'id':'m1','role':'respondent','text':'x'}],
+      'question_feedback':{'m8':{'text':'saved'}},'screening_receipts':[],'resume_after_id':'m1',
+      'source_message_count':58,'feedback_count':1,'original_session_id':'old','export_sha256':'abc',
+      'old_stage':'review','old_completion':{'partial':True},'old_participant_review':None,
+      'old_summary':[],'old_suggestion':{'status':'unavailable','level':None}}
+    interview_recovery.restore_projection(chat,payload,recovery_id='rid',implementation_version='test')
+    assert chat.stage=='conversation' and chat.partial is False
+    assert chat.recovery_pending_resume and chat.recovery_resume_after=='m1'
+    assert chat.suggestion is None and chat.participant_review is None and chat.indicator_results==[]
+    assert chat.initial_results[0]['suggestion']['status']=='unavailable'
+    assert chat.question_feedback['m8']['text']=='saved'
+    assert chat.reconstruction_provenance['source_message_count']==58
+
+
+def test_recovery_claim_is_single_use_and_payload_is_erased_on_claim(tmp_path):
+    repo=SessionRepository(tmp_path/'sessions.sqlite')
+    payload={'transcript':['private']}
+    token_hash='a'*64
+    repo.create_recovery_claim(token_hash,payload,time.time()+300)
+    assert repo.recovery_payload(token_hash)==payload
+    assert repo.consume_recovery_and_save(token_hash,'new-session','owner-hash',time.time(),0,{'body':'snapshot'})
+    assert not repo.recovery_claim_valid(token_hash)
+    assert repo.recovery_payload(token_hash) is None
+    assert not repo.consume_recovery_and_save(token_hash,'other-session','other-owner',time.time(),0,{'body':'snapshot'})
+    with repo._db() as db:
+        assert db.execute('select payload from fn_recovery_claim where token_hash=?',(token_hash,)).fetchone()[0]=='{}'
+
+
+def make_financial_budget(path, *, rpm=5):
+    return UsageBudget(rpm,100000,None,max_requests=None,interview_requests=None,daily_tokens=None,
+        journal=str(path),financial_budget_usd=2,financial_baseline_usd=0,
+        input_price_per_million=1000,output_price_per_million=1000,
+        assessment_reserve_usd=1.5,allocation='public',interview_budget_usd=2,
+        interview_assessment_reserve_usd=.5)
+
+
+def test_financial_reservation_protects_assessment_headroom_and_settles(tmp_path):
+    path=tmp_path/'usage.sqlite'
+    budget=make_financial_budget(path)
+    token=interview_identity.set('historical-session-hash')
+    try:
+        with pytest.raises(AssessmentError) as error:
+            budget.reserve(1100,max_output=100,stage='chat_natural_turn')
+        assert error.value.code=='budget'
+        reservation=budget.reserve(1100,max_output=100,stage='chat_profile_match')
+        assert reservation is not None
+        budget.record(Generation('ok',10,5),reservation)
+    finally:
+        interview_identity.reset(token)
+    with sqlite3.connect(path) as db:
+        row=db.execute('select reserved_usd,actual_usd,input_tokens,output_tokens,status from financial_reservations').fetchone()
+    assert row[0]>row[1] and row[1]>0 and row[2:]==(10,5,'settled')
+
+
+def test_rolling_limit_is_shared_across_budget_instances(tmp_path):
+    path=tmp_path/'usage.sqlite'
+    first=make_financial_budget(path,rpm=1)
+    second=make_financial_budget(path,rpm=1)
+    token=interview_identity.set('same-interview-hash')
+    try:
+        first.reserve(100,max_output=10,stage='chat_profile_match')
+        with pytest.raises(AssessmentError) as error:
+            second.reserve(100,max_output=10,stage='chat_profile_match')
+        assert error.value.code=='service_busy'
+    finally:
+        interview_identity.reset(token)
+
+
+def test_financial_allocation_replaces_fixed_session_call_and_turn_ceilings(monkeypatch):
+    monkeypatch.setenv('IAM_LLM_FINANCIAL_BUDGET_USD','5')
+    limits=ChatSession.limits.fget(None)
+    assert limits['calls'] is None
+    assert limits['turns'] is None
+    assert limits['processing_seconds']>0
+
+
+def test_legacy_mode_keeps_existing_guardrails_until_financial_allocation_is_approved(monkeypatch):
+    monkeypatch.delenv('IAM_LLM_FINANCIAL_BUDGET_USD',raising=False)
+    limits=ChatSession.limits.fget(None)
+    assert limits['calls']==int(__import__('os').getenv('IAM_CHAT_MAX_CALLS','64'))
+    assert limits['turns']==int(__import__('os').getenv('IAM_CHAT_MAX_TURNS','96'))
