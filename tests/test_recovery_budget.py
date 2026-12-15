@@ -168,6 +168,34 @@ def test_recovery_dollar_allocation_isolated_from_public_legacy_caps(tmp_path):
     assert budget.snapshot()['recovery_reserved_or_actual_usd']==pytest.approx(1.5)
 
 
+def test_provider_factory_accepts_recovery_finance_without_changing_public_budget_mode(monkeypatch,tmp_path):
+    from iam_sra import inference
+    class SDK:
+        def __init__(self,**_kwargs): pass
+    monkeypatch.setattr('openai.OpenAI',SDK)
+    for key,value in {
+        'IAM_LLM_PROVIDER':'openai','IAM_OPENAI_MODEL':'gpt-5.6-sol','OPENAI_API_KEY':'synthetic-test-key',
+        'IAM_HOSTED_USAGE_MODE':'synthetic_private','IAM_SRA_HOSTED_SYNTHETIC_OPT_IN':'1',
+        'IAM_CHAT_SYNTHETIC_REHEARSAL':'1','IAM_LLM_USAGE_JOURNAL':str(tmp_path/'usage.sqlite'),
+        'IAM_LLM_TEST_TOKEN_BUDGET':'6000000',
+        'IAM_LLM_INPUT_USD_PER_MILLION_TOKENS':'10','IAM_LLM_OUTPUT_USD_PER_MILLION_TOKENS':'45',
+        'IAM_LLM_RECOVERY_BUDGET_USD':'10','IAM_LLM_RECOVERY_ASSESSMENT_RESERVE_USD':'2',
+        'IAM_LLM_RECOVERY_INTERVIEW_BUDGET_USD':'5',
+        'IAM_LLM_RECOVERY_INTERVIEW_ASSESSMENT_RESERVE_USD':'1',
+    }.items(): monkeypatch.setenv(key,value)
+    monkeypatch.delenv('IAM_LLM_FINANCIAL_BUDGET_USD',raising=False)
+    provider=inference.make_provider()
+    assert provider.budget.recovery_budget_usd==10
+    assert provider.budget.recovery_interview_budget_usd==5
+    assert provider.budget.recovery_assessment_reserve_usd==2
+    assert provider.budget.recovery_interview_assessment_reserve_usd==1
+    assert provider.budget.input_price_per_million==10
+    assert provider.budget.output_price_per_million==45
+    assert provider.budget.financial_mode is False
+    assert provider.budget.max_requests==200
+    assert provider.budget.interview_requests==60
+
+
 def test_financial_allocation_replaces_fixed_session_call_and_turn_ceilings(monkeypatch):
     monkeypatch.setenv('IAM_LLM_FINANCIAL_BUDGET_USD','5')
     limits=ChatSession.limits.fget(None)

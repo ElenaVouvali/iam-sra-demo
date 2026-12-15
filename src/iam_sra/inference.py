@@ -475,8 +475,11 @@ def make_provider():
                          journal=os.getenv('IAM_LLM_USAGE_JOURNAL'),
                          financial_budget_usd=float(financial) if financial else None,
                          financial_baseline_usd=float(os.getenv('IAM_LLM_FINANCIAL_BASELINE_USD','')) if financial else None,
-                         input_price_per_million=float(price_input) if financial else None,
-                         output_price_per_million=float(price_output) if financial else None,
+                         # Recovery-only financial allocations also need the
+                         # configured prices, while the ordinary public
+                         # allocation may remain on its existing request caps.
+                         input_price_per_million=float(price_input) if price_input else None,
+                         output_price_per_million=float(price_output) if price_output else None,
                          assessment_reserve_usd=float(os.getenv('IAM_LLM_ASSESSMENT_RESERVE_USD','0')),
                          allocation=os.getenv('IAM_LLM_ALLOCATION','public'),
                          interview_budget_usd=float(os.getenv('IAM_LLM_INTERVIEW_FINANCIAL_BUDGET_USD','')) if os.getenv('IAM_LLM_INTERVIEW_FINANCIAL_BUDGET_USD') else None,
