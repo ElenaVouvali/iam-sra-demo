@@ -24,3 +24,16 @@ def test_candidate_launcher_reuses_only_an_existing_private_usage_journal(tmp_pa
     link=tmp_path/'journal-link';link.symlink_to(journal)
     with pytest.raises(ValueError,match='regular file'):
         launcher.usage_journal_path(runtime,str(link),limits)
+
+
+def test_candidate_privacy_cache_is_private_and_runtime_scoped(tmp_path):
+    runtime=tmp_path/'candidate';runtime.mkdir(mode=0o700)
+    cache=launcher.privacy_cache_path(runtime)
+    assert cache==runtime/'tldextract-cache'
+    assert cache.is_dir() and cache.stat().st_mode & 0o077==0
+    link=runtime/'linked-cache';link.symlink_to(cache)
+    link.unlink()
+    cache.rename(link)
+    cache.symlink_to(link)
+    with pytest.raises(ValueError,match='owner-only'):
+        launcher.privacy_cache_path(runtime)

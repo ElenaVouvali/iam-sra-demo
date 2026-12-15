@@ -26,6 +26,15 @@ def usage_journal_path(runtime, configured, environ):
     if any(not environ.get(name) for name in required):raise ValueError('Shared usage journal requires the existing authorised aggregate limits to be configured explicitly.')
     return path.resolve()
 
+
+def privacy_cache_path(runtime):
+    """Keep tldextract's public-suffix cache writable in this private runtime."""
+    path=runtime/'tldextract-cache'
+    path.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if path.is_symlink() or not path.is_dir() or path.stat().st_uid!=os.getuid() or path.stat().st_mode & 0o077:
+        raise ValueError('Privacy cache directory must be a private owner-only directory.')
+    return path
+
 def write(path,value):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w') as stream:json.dump(value,stream)
@@ -48,6 +57,8 @@ def main():
     if not runtime.is_relative_to(ROOT/'.runtime'):p.error('Keep runtime state in this worktree .runtime directory.')
     runtime.mkdir(parents=True,exist_ok=True,mode=0o700)
     if runtime.stat().st_mode & 0o077:p.error('Runtime directory must be private (0700). Choose a new directory or fix its permissions.')
+    try:privacy_cache=privacy_cache_path(runtime)
+    except ValueError as exc:p.error(str(exc))
     try:usage_journal=usage_journal_path(runtime,a.usage_journal,os.environ)
     except ValueError as exc:p.error(str(exc))
     if a.api_port==a.ui_port:p.error('API and UI ports must differ.')
@@ -99,6 +110,7 @@ def main():
             'IAM_SRA_ALLOWED_ORIGINS',
             f'http://127.0.0.1:{a.ui_port}'),
         'IAM_SRA_SESSION_DB':str(runtime/'sessions.sqlite'),'IAM_LLM_USAGE_JOURNAL':str(usage_journal)}
+    env['TLDEXTRACT_CACHE']=str(privacy_cache)
     approved=set(a.approve_profile_scoring)
     if 'all' in approved:approved.update({'citizen','organisational','technical'})
     for profile,variable in {'citizen':'IAM_REMOTE_CITIZEN_SCORING_APPROVED',
