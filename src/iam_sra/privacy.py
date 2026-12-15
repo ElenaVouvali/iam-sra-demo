@@ -9,7 +9,29 @@ import json
 import re
 from .assessment import AssessmentError
 
-VERSION = 'privacy-1.1.0'
+BROAD_VERSION = 'privacy-1.1.0'
+CANDIDATE_VERSION = 'privacy-synthetic-proportionate-1.0.0'
+
+
+def proportionate_candidate_policy():
+    """Explicit private synthetic scope, never an unrestricted screening switch."""
+    import os
+    from pathlib import Path
+    selected=os.getenv('IAM_PRIVATE_SYNTHETIC_PRIVACY_POLICY','')
+    if not selected:return False
+    if selected!=CANDIDATE_VERSION:
+        raise ValueError('Unknown private synthetic privacy policy.')
+    root=Path(__file__).resolve().parents[2]
+    valid=(os.getenv('IAM_CHAT_SYNTHETIC_REHEARSAL')=='1'
+        and os.getenv('IAM_CHAT_ENV')=='development'
+        and os.getenv('IAM_HOSTED_USAGE_MODE')=='synthetic_private'
+        and Path(os.getenv('IAM_SRA_SESSION_DB','')).resolve().is_relative_to(root/'.runtime/partner-candidate')
+        and Path(os.getenv('IAM_SRA_SESSION_DB','')).name=='sessions.sqlite')
+    if not valid:raise ValueError('Proportionate privacy requires the isolated synthetic-private candidate runtime.')
+    return True
+
+
+VERSION = CANDIDATE_VERSION if proportionate_candidate_policy() else BROAD_VERSION
 _screening_context = ContextVar('iam_privacy_screening_context', default=(None, frozenset()))
 
 
@@ -154,6 +176,8 @@ def detector():
 
 def screen(text):
     if not isinstance(text, str): raise PrivacyError('Use a plain text answer.')
+    if proportionate_candidate_policy():
+        return screen_private_synthetic(text)
     try:
         # Presidio is required even when the contextual layer finds nothing.
         presidio = detector().analyze(text=text, language='en', entities=ENTITIES + list(PATTERNS), score_threshold=0.55)
@@ -185,6 +209,8 @@ def screen(text):
     if any(f.entity_type in BLOCK for f in found):
         raise PrivacyError('Remove credentials, financial details or identifiable medical details and resubmit using general descriptions.', entity_types=[f.entity_type for f in found], findings=[{'entity_type':f.entity_type,'recognizer':f.recognizer,'confidence':round(float(f.score),3)} for f in found])
     if found:
+        if '[private detail removed]' in text:
+            raise PrivacyError('Please write a new general description without private details.')
         # Merge overlapping findings. No raw-to-masked map survives this call.
         spans = []
         for f in sorted(found, key=lambda f:(f.start, -f.end)):
@@ -602,3 +628,41 @@ def safe_diagnostics(value):
         return value
     except PrivacyError:
         return {"details_withheld": True, "reason": "privacy_screening"}
+
+
+def screen_private_synthetic(text):
+    """Narrow local protection, without semantic NER or destructive rewriting.
+
+    Deliberately not a guarantee of anonymity or permission for real participant
+    data. Acronyms, institutions, medical topics and places are ordinary prose.
+    """
+    import os
+    findings=[f for f in contextual_findings(text)
+              if f.entity_type not in {'PRIVATE_ADDRESS_UNIT','PRIVATE_ADDRESS_POSTCODE'}]
+    # Explicit private identifiers/health linkage and unlabelled contact/secrets.
+    extra={
+        'PRIVATE_IDENTIFIER':r'\b(?:confidential|private|patient|medical record|national insurance|social security)\s+(?:identifier|id|number|code|reference)\s*(?:is|[:=])\s*[^\s;,]+',
+        'NAMED_HEALTH':r'\b(?:patient named|patient name is|my name is)\s+[^\n.;]{2,100}',
+        'INTERNATIONAL_PHONE':r'(?<!\w)\+\d(?:[ ().-]*\d){9,14}\b',
+        'CREDENTIAL':r'\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})\b',
+        'IDENTIFIED_MEDICAL':r'\b(?i:patient|paziente|paciente)\s+[A-Z][a-z]+\s+[A-Z][a-z]+\b[^\n.;]{0,80}\b(?:diagnos\w*|HIV|medication|treatment|medical|condition)\b',
+    }
+    for kind,pattern in extra.items():
+        flags=0 if kind in {'CREDENTIAL','IDENTIFIED_MEDICAL'} else re.I
+        findings.extend(Finding(kind,m.start(),m.end(),1.0,'candidate_explicit_private_pattern') for m in re.finditer(pattern,text,flags))
+    for match in re.finditer(r'(?<!\w)(?:\d[ -]?){12,19}(?!\w)',text):
+        digits=[int(n) for n in re.sub(r'\D','',match[0])]
+        if len(digits)>=13 and sum((n*2-9 if n*2>9 else n*2) if (len(digits)-i)%2==0 else n for i,n in enumerate(digits))%10==0:
+            findings.append(Finding('PAYMENT_IDENTIFIER',match.start(),match.end(),1.0,'candidate_checksum_pattern'))
+    for match in re.finditer(r'\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b',text):
+        rearranged=match[0][4:]+match[0][:4]
+        numeric=''.join(str(ord(c)-55) if c.isalpha() else c for c in rearranged)
+        if int(numeric)%97==1:findings.append(Finding('FINANCIAL_DETAIL',match.start(),match.end(),1.0,'candidate_checksum_pattern'))
+    for key in ('OPENAI_API_KEY','IAM_SRA_API_SECRET','IAM_CHAT_DEV_TRACE_TOKEN','IAM_SRA_SYNTHETIC_ACCESS_TOKEN'):
+        secret=os.getenv(key,'')
+        if len(secret)>=12 and secret in text:
+            findings.append(Finding('CREDENTIAL',0,1,1.0,'configured_secret_match'))
+    if findings:
+        raise PrivacyError('Please describe this without contact details, private addresses, credentials or identifying patient details. This message was not sent; you can write a general description instead.',
+            entity_types=[f.entity_type for f in findings],findings=[{'entity_type':f.entity_type,'recognizer':f.recognizer,'confidence':f.score} for f in findings])
+    return text

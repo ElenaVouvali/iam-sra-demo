@@ -149,6 +149,27 @@ def _summary_no_change(text):
     return bool(re.fullmatch(r'(?:no[, ]+)?i (?:meant|mean) (?:that )?(?:there are )?no changes',value))
 
 
+def participant_review_intent(text):
+    """Only final-review administration; never ordinary interview routing."""
+    value=text.strip().casefold()
+    numbers=[int(n) for n in re.findall(r'\blevel\s+([1-9])\b',value)]
+    scale_request=bool(re.search(r'\b(?:show|give|display|see|read)\b.{0,30}\b(?:the |readiness )?scale\b',value)
+        or re.search(r'\b(?:what is|explain) (?:the )?scale\b|\b(?:choose|pick) my own level\b',value))
+    if scale_request:return {'kind':'scale'}
+    definition=re.search(r'\b(?:what (?:does|is)|explain|describe|meaning of)\s+(?:readiness\s+)?level\s+([1-9])\b',value)
+    if definition:return {'kind':'definition','level':int(definition[1])}
+    if re.search(r"\b(?:disagree|do not think|don't think|does not describe|doesn't describe|did not demonstrate)\b",value):
+        return {'kind':'rejected','levels':numbers}
+    if re.search(r'\b(?:between|maybe|not sure|unsure|uncertain)\b',value):return {'kind':'uncertain','levels':numbers}
+    explicit=re.search(r'\bi (?:would )?(?:choose|selected|select|prefer|pick)\s+(?:readiness )?(?:level\s*)?([1-9])\b|\bmy (?:readiness )?level is\s+([1-9])\b',value)
+    literal=re.fullmatch(r'(?:level\s*)?([1-9])[.! ]*',value)
+    if explicit or literal:
+        match=explicit or literal
+        level=next(int(n) for n in match.groups() if n)
+        return {'kind':'selected','level':level}
+    return {'kind':'other'}
+
+
 def _assessment_question(text):
     value=str(text).strip()
     if '?' in value:
@@ -395,6 +416,7 @@ class ChatSession:
                 'processing_seconds': int(os.getenv('IAM_CHAT_PROCESSING_SECONDS', '2400'))}
 
     def _assistant(self, text, objective=None, act='question'):
+        text=text.replace('Which EU city or urban area would you like your answers to refer to?', 'Which EU city would you like your answers to refer to?')
         require_safe_data({'text': text},screening_receipts=self._screening_receipts)
         from .privacy import screened_text_receipt
         self._screening_receipts.add(screened_text_receipt(text))
@@ -2272,11 +2294,11 @@ class ChatSession:
             and prior_suggestion.get('assessment_source_hashes')==assessment_source_hashes)
         if not review_complete:
             failure=(self.assessment_evidence_review or {}).get('failure_category','assessment_failure')
-            self.suggestion.update(status='unavailable',scoring_outcome='assessment_unavailable_'+failure,
+            self.suggestion.update(status='unavailable',evidence_sufficiency='not_judged',scoring_outcome='assessment_unavailable_'+failure,
                 explanation='The assessment could not be completed because transcript review was unavailable. Your recorded answers remain unchanged.',
                 gaps=[failure.replace('_',' ')])
         elif not score_client:
-            self.suggestion['scoring_outcome']='not_run_no_scorer'
+            self.suggestion.update(status='unavailable',evidence_sufficiency='not_judged',scoring_outcome='assessment_unavailable_no_scorer',explanation='Automatic assessment was not available. This is not a finding about readiness.')
         elif not scope_ready:
             self.suggestion.update(status='abstained',scoring_outcome='scientific_abstention_scope',
                 explanation='The assessed organisation or technical scope could not be established clearly enough to interpret readiness.',
@@ -2284,7 +2306,7 @@ class ChatSession:
         elif not originals:
             self.suggestion['scoring_outcome']='not_run_no_respondent_evidence'
         elif self.calls + 4 > self.limits['calls']:
-            self.suggestion['scoring_outcome']='not_run_operational_limit'
+            self.suggestion.update(status='unavailable',evidence_sufficiency='not_judged',scoring_outcome='assessment_unavailable_operational_limit',explanation='The assessment could not run within the authorised processing limits. This is not a finding about readiness.')
         if reuse_profile:
             self.suggestion.update(prior_suggestion)
             self.suggestion['result_version']=int(prior_suggestion.get('result_version',1))+1
@@ -2446,7 +2468,7 @@ class ChatSession:
             if self._has_model_score():
                 anchor = result['anchor']
                 code = {'citizen': 'CRL', 'organisational': 'ORL', 'technical': 'TRL'}[self.profile]
-                text = f"Provisional result · {code} {result['level']} — {anchor['label']}."
+                text = f"Provisional Readiness level {result['level']} — {anchor['label']}."
                 text += '\n\n' + result['explanation']
                 if result.get('boundary'):
                     text += '\n\n' + result['boundary']
@@ -2516,7 +2538,8 @@ class ChatSession:
         originals={row['id']:row for row in self.messages
                    if row.get('role')=='respondent' and row.get('active') is not False
                    and row.get('evidence_status')=='respondent_provided'}
-        if (result.get('status')=='suggested' and citations and score_client is not None
+        straightforward=bool(re.search(r'\blevel\b|\bwhich answers\b|\bwhat did i say\b|\bunderstand\w*\b|\bbenefits?\b|\brisks?\b',text,re.I))
+        if (not straightforward and result.get('status')=='suggested' and citations and score_client is not None
                 and hasattr(score_client,'clarify_profile_result')
                 and (getattr(getattr(score_client,'provider',None),'name',None) not in {'openai','anthropic'}
                      or (hasattr(score_client,'remote_permission_for')
@@ -2587,6 +2610,14 @@ class ChatSession:
             gaps=[str(item).strip() for item in result.get('gaps',[]) if str(item).strip()]
             if result.get('status')=='suggested' and explanation:
                 reply='The provisional result was based on what you described: '+explanation
+                if result.get('boundary'):reply+=' '+result['boundary']
+                quoted=[]
+                for citation in citations:
+                    original=originals.get(citation.get('evidence_id'))
+                    quote=citation.get('quote')
+                    if original and isinstance(quote,str) and quote in original['text']:quoted.append(quote)
+                if quoted:reply+=' The stored supporting answers were: '+'; '.join('“'+quote+'”' for quote in quoted[:4])+'.'
+                reply+=' This is a provisional best fit, not proof that every lower-level capability was demonstrated. Proposed or hypothetical activity is not evidence that it actually happened.'
                 if gaps:reply+=' The conversation did not establish: '+'; '.join(gaps[:2])+'.'
                 if reply[-1] not in '.!?':reply+='.'
             else:
@@ -2599,9 +2630,10 @@ class ChatSession:
     def _fn_review(self, text, score_client=None):
         value=text.strip().casefold().rstrip('.!')
         empty=value in {'no changes','nothing to add','no additional facts','nothing','no'}
-        if self.profile and (re.search(r'\bscale\b',value) or re.search(r'\b(?:what is|explain|describe) (?:the )?level [1-9]\b',value) or re.search(r'\b(?:choose|pick) my own level\b',value)):
+        review_intent=participant_review_intent(text)
+        if self.profile and review_intent['kind'] in {'scale','definition'}:
             self._user(text,False,'scale_request')
-            level=re.search(r'\blevel ([1-9])\b',value)
+            level=[None,str(review_intent['level'])] if review_intent['kind']=='definition' else None
             anchors=self._rubric()['anchors']
             selected=[a for a in anchors if level and a['level']==int(level[1])] if level else anchors
             if level:
@@ -2666,14 +2698,18 @@ class ChatSession:
             return
         if self.stage=='review' and self.review_step=='self_assessment':
             is_unsure=value in {'unsure','not sure','e','i am not sure','i’m not sure'}
-            match=re.fullmatch(r'(?:(?:i (?:choose|prefer|would choose)|my level is)\s+)?(?:level\s*)?([1-9])(?:\s*[—:-].*)?[.!]?',text.strip(),re.I)
             if empty:
                 self._user(text,False,'review_completion'); self.stage='ended'; self.stop_reason='respondent_review_complete'
                 self._assistant('Thank you. Your original answers and any assessment outcome are retained without a participant-selected level.',act='end'); return
-            if not match:
-                options=re.findall(r'\b(?:level|choose|prefer)\s*(?:level\s*)?([1-9])\b',text,re.I)
-                if len(set(options))==1 and not re.search(r'\b(?:or|maybe)\s+(?:level\s*)?[1-9]\b',text,re.I):
-                    match=re.match(r'([1-9])',options[0])
+            if review_intent['kind']=='rejected':
+                row=self._user(text,False,'participant_review_disagreement')
+                self.participant_review={'text':row['text'],'response_id':row['id'],'choice':'disagrees',
+                    'preferred_level':None,'rejected_levels':review_intent.get('levels',[]),
+                    'status':'pending_human_review','independent_validation':False,'automatic_reassessment':False}
+                self._assistant('I have recorded your disagreement; the automatic result is unchanged. Which level, if any, feels closer? You can also remain unsure or finish without choosing.',act='self_assessment_scale')
+                return
+            is_unsure=is_unsure or review_intent['kind']=='uncertain'
+            match=re.match(r'([1-9])',str(review_intent['level'])) if review_intent['kind']=='selected' else None
             if not match and not is_unsure:
                 self._user(text,False,'self_assessment_invalid_choice')
                 self._assistant('Please choose one of the nine levels shown above, or choose “I am not sure”.',act='self_assessment_scale')
@@ -2692,6 +2728,13 @@ class ChatSession:
                 'model_result_revision':(self.suggestion or {}).get('revision'),'automatic_reassessment':False}
             if estimate_only:
                 self.participant_review.update(model_estimate=True,validation='unvalidated_estimate_participant_opinion')
+            if review_intent['kind']=='uncertain':self.participant_review['candidate_levels']=review_intent.get('levels',[])
+            reason=re.search(r'\bbecause\s+(.+)',text,re.I)
+            if reason:
+                self.participant_review.update(reason_text=reason[1],reason_response_id=row['id'],reason_is_readiness_evidence=False)
+                self.stage='ended';self.stop_reason='respondent_review_complete'
+                self._assistant('Thank you. Your independent self-assessment and reason are recorded separately. The automatic result remains unchanged.',act='end')
+                return
             self.stage='review_addition';self.review_step='self_assessment_reason'
             prompt=('Why does this level best describe your situation?' if preferred is not None else
                     'What leaves you unsure about which level best describes your situation?')
@@ -3076,7 +3119,7 @@ class ChatSession:
         participant_messages = [{key:message[key] for key in ('id','role','text','act','resource','scale','in_reply_to','active','question_feedback_eligible','question_feedback_number') if key in message}
                                 for message in feedback_messages]
         educational_exit=self.stop_reason=='ended_early_after_recognition'
-        return {'mode': SCHEMA, 'stage': self.stage, 'depth': self.depth, 'profile': self.profile,
+        return {'mode': SCHEMA, 'privacy_contract':self.privacy_contract, 'stage': self.stage, 'depth': self.depth, 'profile': self.profile,
                 'response_options':self.response_options(),
                 'citizen_depth':self.depth if self.profile=='citizen' else None,
                 'depth_selection':deepcopy(self.depth_selection),'depth_history':deepcopy(self.depth_history),

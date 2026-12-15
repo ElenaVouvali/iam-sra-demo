@@ -11,7 +11,7 @@ import re
 from .settings import ROOT
 
 VERSION = 'fn-adaptive-interview-1.1.0'
-GUIDANCE_VERSION = 'fn-interview-guide-1.3.0'
+GUIDANCE_VERSION = 'fn-interview-guide-1.4.0'
 
 # Compact interviewer guidance distilled from the registered FN examples and
 # the corresponding semantic stages in configs/fn_interview.json.  The full

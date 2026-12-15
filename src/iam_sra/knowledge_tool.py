@@ -28,7 +28,7 @@ TOOL = {
     'name': 'search_iamcc_knowledge',
     'description': (
         'Find authorised, versioned IAM-CC project background. Search when the '
-        'participant requests project-specific facts; not needed for general knowledge. '
+        'participant requests project-specific facts or clarification of local/planning terminology. '
         'The corpus is not a live authorisation or operations register.'
     ),
     'parameters': Search.model_json_schema(),
@@ -108,6 +108,62 @@ def load_shareable_collection():
     return data
 
 
+def terminology_collection():
+    from .privacy import proportionate_candidate_policy
+    if not proportionate_candidate_policy():return []
+    from .settings import ROOT
+    data=json.loads((ROOT/'configs/knowledge_terminology.json').read_text())
+    require_safe_data(data)
+    return data['passages']
+
+
+def terminology_match(row,query):
+    import re
+    from .readiness_retrieval import tokens
+    base=set(tokens(query))
+    for alias in row.get('aliases',[]):
+        if ' ' not in alias and len(alias)<=8:
+            if re.search(r'(?<!\w)'+re.escape(alias)+r'(?!\w)',query,re.I):return True
+        elif set(tokens(alias)) and set(tokens(alias))<=base:return True
+    for variant in row.get('possible_spelling_variants',[]):
+        if not re.search(r'(?<!\w)'+re.escape(variant)+r'(?!\w)',query,re.I):continue
+        context={t for value in row.get('variant_context_terms',[]) for t in tokens(value)}
+        direct=re.search(r'\b(?:what (?:is|does)|know what)\s+'+re.escape(variant)+r'\b',query,re.I)
+        if context.intersection(base) or direct:return True
+    return False
+
+
+def expand_authorised_aliases(query_terms, rows, query=None):
+    """Retrieval only: no rewriting of testimony or invented factual aliases."""
+    from .readiness_retrieval import tokens
+    expanded=set(query_terms)
+    for row in rows:
+        aliases=row.get('aliases',[])
+        variants=row.get('possible_spelling_variants',[])
+        matched=terminology_match(row,query) if query is not None else any(set(tokens(a)) and set(tokens(a))<=query_terms for a in aliases)
+        if matched:
+            for alias in aliases:expanded.update(tokens(alias))
+    return expanded
+
+
+def validate_local_collection(data, *, strict_metadata=False):
+    if data.get('schema_version')!='iam-shareable-knowledge-1':raise ValueError('Unsupported local collection schema')
+    seen=set()
+    for row in data.get('passages',[]):
+        if row.get('id') in seen or not row.get('id'):raise ValueError('Passage IDs must be unique')
+        seen.add(row['id'])
+        source=row.get('source') or {}
+        if not all(source.get(k) for k in ('document','sha256','locator','version','source_status')):raise ValueError('Missing source provenance')
+        if len(source['sha256'])!=64:raise ValueError('Invalid original-source SHA-256')
+        if not isinstance(row.get('text'),str) or not row.get('search_text'):raise ValueError('Missing original-language passage or search text')
+        if strict_metadata:
+            if not all(row.get(k) for k in ('language','jurisdiction','document_type','review_status','permitted_use')):raise ValueError('Missing local-document review/scope metadata')
+            if not source.get('publication_date'):raise ValueError('Source version/date must be explicit, including unknown when unresolved')
+            if any(not isinstance(row.get(k),bool) for k in ('remote_processing_allowed','data_sharing_allowed')):raise ValueError('Explicit processing/sharing decisions required')
+    require_safe_data(data)
+    return data
+
+
 def search_tool(collection, arguments, *, remote, shared, trusted_scope=None, original_question=None):
     """Return at most three short, authorised passages with auditable provenance.
 
@@ -133,9 +189,16 @@ def search_tool(collection, arguments, *, remote, shared, trusted_scope=None, or
     if extra:
         rows = [*rows, *extra['passages']]
 
+    rows=[*rows,*terminology_collection()]
     ids=[r['id'] for r in rows]
     if len(ids)!=len(set(ids)):raise ValueError('Duplicate knowledge IDs across collections.')
-    query_terms = _query_terms(args.query)
+    # Aliases from a private unapproved source cannot influence a hosted query.
+    alias_rows=[row for row in rows if 'citizen_explanation' in row.get('permitted_use',[])
+                and (not remote or row.get('remote_processing_allowed') is True)
+                and (not shared or row.get('data_sharing_allowed') is True)
+                and (not args.city or not row.get('city') or row['city'].casefold()==args.city.casefold())]
+    query_terms = expand_authorised_aliases(_query_terms(args.query),alias_rows,args.query)
+    rows=[{**row,'search_text':row['search_text']+' '+' '.join(row.get('aliases',[]))} for row in rows]
     removed=[]
     authorised=0
     candidates = []
@@ -151,6 +214,8 @@ def search_tool(collection, arguments, *, remote, shared, trusted_scope=None, or
             continue
         authorised+=1
         if args.profile and row.get('profiles') and args.profile not in row['profiles']:
+            continue
+        if row.get('terminology_only') and not terminology_match(row,args.query):
             continue
         # Missing topic metadata is not evidence of irrelevance.
         # Apply the topic constraint only to explicitly tagged passages.
@@ -215,6 +280,9 @@ def search_tool(collection, arguments, *, remote, shared, trusted_scope=None, or
             'id': row['id'], 'text': row['text'], 'source': source, 'city':row.get('city'),
             'permitted_use': row['permitted_use'],
             'location_scope': 'city_specific' if row.get('city') else 'general_not_city_verified',
+            'language':row.get('language',source.get('language')),
+            'review_status':row.get('review_status'),
+            'terminology':{'aliases':row.get('aliases',[]),'possible_spelling_variants':row.get('possible_spelling_variants',[]),'notice':'Possible spellings require contextual clarification, not automatic equivalence.'} if row.get('aliases') else None,
             'remote_processing_allowed': row.get('remote_processing_allowed', False),
             'data_sharing_allowed': row.get('data_sharing_allowed', False),
         })

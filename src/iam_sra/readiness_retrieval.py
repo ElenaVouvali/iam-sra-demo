@@ -21,7 +21,9 @@ STOP = set('a an the is are be this that what how about does do can could would 
 
 
 def tokens(text):
-    words = [('scenario' if w == 'example' else w) for w in re.findall(r'[a-z0-9]+', text.casefold()) if w not in STOP]
+    import unicodedata
+    text=''.join(c for c in unicodedata.normalize('NFKD',text) if not unicodedata.combining(c))
+    words = [('scenario' if w == 'example' else w) for w in re.findall(r'[^\W_]+', text.casefold(),re.UNICODE) if w not in STOP]
     # Small documented plural normalisation, independent of any assessment case.
     return [w[:-3] + 'y' if w.endswith('ies') and len(w)>4 else
             w[:-1] if w.endswith('s') and not w.endswith('ss') and len(w)>3 else w for w in words]

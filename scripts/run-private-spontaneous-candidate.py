@@ -44,6 +44,8 @@ def main():
     if env.get('IAM_HOSTED_USAGE_MODE')!='synthetic_private':raise SystemExit('Provider sharing must remain disabled.')
     os.environ.update(env)
     sys.path.insert(0,str(ROOT/'src'))
+    from iam_sra.privacy import VERSION,CANDIDATE_VERSION
+    if VERSION!=CANDIDATE_VERSION:raise SystemExit('Explicit private synthetic privacy policy required; no broad-screen fallback for this candidate.')
     from iam_sra.fn_interview import topic_guidance_allowed
     from types import SimpleNamespace
     provider=SimpleNamespace(name='openai',usage_mode='synthetic_private')

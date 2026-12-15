@@ -124,6 +124,8 @@ class AssessmentService:
                             version=version, generation=body['generation']+bool(pending),
                             preview=None if pending else body['preview'], retry=pending or body['retry'],
                             receipts=OrderedDict(body['receipts']))
+            from ..privacy import proportionate_candidate_policy
+            if proportionate_candidate_policy():record.preview=None
             if record.preview:
                 record.preview['binding'] = tuple(record.preview['binding'])
             self.records[sid] = record

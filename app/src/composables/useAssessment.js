@@ -23,6 +23,8 @@ export function useAssessment(options = {}) {
   let active = true
   let epoch = 0
   let logicalAction = null
+  let pendingOperation = null, bootstrapPromise = null
+  const operationKind = ref('')
   const accept = (value, signal, mine) => {
     if (!active || signal.aborted || mine !== epoch) return
     if (!session.value || value.id !== session.value.id || value.version >= session.value.version) session.value = value
@@ -86,7 +88,7 @@ export function useAssessment(options = {}) {
     try {
       if (kind === 'new') {
         const result = await api(TOOL, '/v1/sessions', { method: 'POST', body: options, headers, signal })
-        if (mine === epoch && !signal.aborted) { expired.value = false; ended.value = false }
+        if (mine === epoch && !signal.aborted) { expired.value = false; ended.value = false; logicalAction=null;saveState.value='saved' }
         accept(result.session, signal, mine)
       } else if (kind === 'refresh') {
         const current = await read(signal, mine)
@@ -94,7 +96,7 @@ export function useAssessment(options = {}) {
       } else if (kind === 'end') {
         const current = session.value
         await api(TOOL, `/v1/sessions/${current.id}`, { method: 'DELETE', headers: { ...headers, 'X-Session-Version': String(current.version) }, signal })
-        if (!signal.aborted && mine === epoch) { session.value = null; ended.value = true }
+        if (!signal.aborted && mine === epoch) { session.value = null; ended.value = true;logicalAction=null;saveState.value='saved' }
       } else if (kind === 'export') {
         const latest=await read(signal,mine)
         if(!latest || latest.busy_job || latest.retry_draft) throw new ApiError('Wait until the latest response is reconciled before downloading.',{code:'session_busy',status:409})
@@ -114,7 +116,7 @@ export function useAssessment(options = {}) {
           && logicalAction.action===kind && JSON.stringify(logicalAction.data)===JSON.stringify(data)
         const requestId = replaySafe && same ? logicalAction.request_id : crypto.randomUUID()
         const expectedVersion = replaySafe && same ? logicalAction.expected_version : current.version
-        if(replaySafe && !same) logicalAction={session_id:current.id,action:kind,data:structuredClone(data),request_id:requestId,expected_version:expectedVersion}
+        if(replaySafe && !same) logicalAction={session_id:current.id,action:kind,data:structuredClone(data),request_id:requestId,expected_version:expectedVersion,before_message_ids:new Set(current.chat?.messages?.map(row=>row.id)||[])}
         if(kind==='chat_message') saveState.value='sending'
         if(kind==='chat_question_feedback') saveState.value='sending'
         const body = { action: kind, data, expected_version: expectedVersion, request_id: requestId }
@@ -130,14 +132,20 @@ export function useAssessment(options = {}) {
       }
       return true
     } catch (error) {
+      if(['privacy','privacy_clarification'].includes(error?.code)){logicalAction=null;saveState.value='unsent'}
       if (!signal.aborted && mine === epoch && session.value) {
         try {
           const current=await read(signal,mine)
-          if(logicalAction && current?.busy_job) saveState.value='accepted'
+          if(logicalAction && current?.busy_job) {
+            saveState.value='accepted'
+            await poll(current.busy_job,signal,mine)
+            logicalAction=null;saveState.value='saved';return true
+          }
           else if(logicalAction && current?.retry_draft?.action===logicalAction.action) saveState.value='uncertain'
           else if(logicalAction && logicalAction.action==='chat_message'
-            && current?.chat?.messages?.some((row)=>row.role==='respondent' && row.text===logicalAction.data.text)){
-            saveState.value='saved';logicalAction=null
+            && !current?.retry_draft && current?.chat?.messages?.some((row)=>row.role==='respondent' && !logicalAction.before_message_ids.has(row.id) && row.text===logicalAction.data.text)){
+            saveState.value='saved';logicalAction=null;return true
+          } else if(logicalAction?.action==='chat_question_feedback' && current?.chat?.question_feedback?.[logicalAction.data.question_id]?.text===logicalAction.data.text){logicalAction=null;saveState.value='saved';return true
           } else if(logicalAction) saveState.value='uncertain'
         } catch { saveState.value='uncertain' }
         if(error?.code==='stale_action') {logicalAction=null;saveState.value='unsent'}
@@ -150,14 +158,25 @@ export function useAssessment(options = {}) {
   const working = computed(() => operation.state.value === 'loading' || Boolean(session.value?.busy_job))
   const allowed = (action) => Boolean(session.value?.allowed_actions.includes(action))
   async function initialize() {
-    await boot.run()
-    if (session.value?.busy_job) await operation.run('refresh')
+    if(bootstrapPromise)return bootstrapPromise
+    bootstrapPromise=(async()=>{
+      await boot.run()
+      if(session.value?.busy_job)await operation.run('refresh')
+    })()
+    try{return await bootstrapPromise}finally{bootstrapPromise=null}
   }
   async function act(action, data) {
     if (working.value && action !== 'reset' && action !== 'refresh' && action !== 'end') return
-    return operation.run(action, data)
+    operationKind.value=action
+    const mine=operation.run(action,data)
+    pendingOperation=mine
+    try{return await mine}finally{if(pendingOperation===mine){pendingOperation=null;operationKind.value=''}}
+  }
+  async function waitForFeedback(){
+    if(operationKind.value==='chat_question_feedback' && pendingOperation)await pendingOperation
   }
   async function reset() {
+    logicalAction=null;saveState.value='saved'
     epoch++
     operation.reset()
     jobStatus.value = ''
@@ -168,6 +187,6 @@ export function useAssessment(options = {}) {
     if (draft && !session.value?.busy_job) {logicalAction=null;return act(draft.action, draft.data)}
     return act('refresh')
   }
-  onBeforeUnmount(() => { clearInterval(inferenceTimer); inferenceRequest?.abort(); active = false; epoch++; csrf = ''; session.value = null; capabilities.value = null })
-  return { session, capabilities, expired, ended, jobStatus, inferenceStatus, saveState, boot, operation, working, allowed, initialize, act, reset, retry }
+  onBeforeUnmount(() => { clearInterval(inferenceTimer); inferenceRequest?.abort(); active = false; epoch++; csrf = ''; logicalAction=null; session.value = null; capabilities.value = null })
+  return { session, capabilities, expired, ended, jobStatus, inferenceStatus, saveState, operationKind, waitForFeedback, boot, operation, working, allowed, initialize, act, reset, retry }
 }

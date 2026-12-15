@@ -245,7 +245,7 @@ test('validated result passages stay collapsed and resolve from original message
   {id:'m9',role:'assistant',act:'result_review',text:'Do you agree or disagree with this result?'})
  const ui=await mount(initial)
  try{
-  assert.ok(ui.text().includes('Provisional CRL 6 · Informed evaluation'))
+  assert.ok(ui.text().includes('Provisional Readiness level 6 · Informed evaluation'))
   assert.ok(ui.text().includes('No previous opportunity was reported.'))
   assert.ok(ui.text().includes('Why this result?'))
   assert.ok(ui.text().includes('What evidence would help you compare the options?'))
@@ -265,7 +265,7 @@ test('the structured score card uses the registered label for citizen, organisat
   initial.chat.messages.push({id:'m9',role:'assistant',act:'result_review',text:'Please review the scale and choose your view.'})
   const ui=await mount(initial)
   try{
-   assert.ok(ui.text().includes(`Provisional ${code} ${level} · ${label}`))
+   assert.ok(ui.text().includes(`Provisional Readiness level ${level} · ${label}`))
    assert.ok(ui.text().includes('Please read the full scale below'))
    assert.ok(!ui.text().includes('Please review the scale and choose your view.'))
   }finally{ui.unmount()}
@@ -325,4 +325,26 @@ test('registered scale remains visible when automatic assessment is unavailable'
   for(let level=1;level<=9;level++)assert.ok(ui.text().includes(`Exact scale description ${level}`))
   assert.ok(ui.byId('chat-message'))
  } finally {ui.unmount()}
+})
+
+test('double Send while an answer is pending creates one logical message',async()=>{
+ const ui=await mount(snapshot([],true))
+ try{
+  const field=ui.byId('chat-message');field.value='A normal answer.';field.listeners.input({target:field});await Vue.nextTick()
+  const form=ui.all().find(n=>n.type==='form' && n.props.onSubmit)
+  const event={preventDefault(){},stopPropagation(){}}
+  await Promise.all([form.props.onSubmit(event),form.props.onSubmit(event)])
+  assert.equal(ui.calls.filter(call=>call.action==='chat_message').length,1)
+ }finally{ui.unmount()}
+})
+test('unsaved optional question feedback does not block the ordinary answer',async()=>{
+ const ui=await mount(snapshot([],true),{VITE_PARTNER_REVIEW:'1'})
+ try{
+  const feedback=ui.byId('question-feedback-m3')
+  feedback.props.onInput({target:{value:'A comment remains unsaved.'}})
+  const field=ui.byId('chat-message');field.value='My answer is independent of the comment.';field.listeners.input({target:field});await Vue.nextTick()
+  const form=ui.all().find(n=>n.type==='form' && n.props.onSubmit)
+  await form.props.onSubmit({preventDefault(){},stopPropagation(){}})
+  assert.equal(ui.calls.find(call=>call.action==='chat_message')?.data.text,'My answer is independent of the comment.')
+ }finally{ui.unmount()}
 })

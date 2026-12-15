@@ -105,7 +105,8 @@ class ControllerAdapter:
         if self.readiness_override:
             return self.readiness_override()
         try:
-            detector()
+            from ..privacy import proportionate_candidate_policy
+            if not proportionate_candidate_policy():detector()
         except PrivacyError:
             raise APIError('privacy_unavailable', 503) from None
         from ..conversation_corpus import load_corpus
@@ -256,7 +257,9 @@ class ControllerAdapter:
                 _log.warning('assessment_privacy_failure stage=input_screening category=input_privacy field_paths=%s entity_types=%s',
                              [key], sorted(exc.entity_types))
                 if exc.preview is None:
-                    raise APIError(exc.code, 503 if exc.code == 'privacy_unavailable' else 422) from None
+                    from ..privacy import proportionate_candidate_policy
+                    code='privacy_clarification' if exc.code=='privacy' and proportionate_candidate_policy() else exc.code
+                    raise APIError(code, 503 if exc.code == 'privacy_unavailable' else 422) from None
                 cleaned[key] = exc.preview
                 changed = True
         if city_answer and action=='chat_message':

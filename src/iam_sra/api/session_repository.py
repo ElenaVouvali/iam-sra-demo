@@ -82,8 +82,11 @@ def restore(chat, body):
     # recoverable. Its transcript and completed assessment remain untouched;
     # subsequent turns use the current prompt.
     if (body['state'].get('architecture_v2') and isinstance(saved_inference, dict)
-            and saved_inference.get('interviewer_prompt') in {'fn-natural-turn-3.0.0','fn-natural-turn-3.1.0'}
-            and chat.inference_configuration.get('interviewer_prompt') in {'fn-natural-turn-3.1.0','fn-natural-turn-3.2.0'}):
+            and (saved_inference.get('interviewer_prompt'),chat.inference_configuration.get('interviewer_prompt')) in {
+                ('fn-natural-turn-3.0.0','fn-natural-turn-3.1.0'),
+                ('fn-natural-turn-3.0.0','fn-natural-turn-3.2.0'),('fn-natural-turn-3.1.0','fn-natural-turn-3.2.0'),
+                ('fn-natural-turn-3.0.0','fn-natural-turn-3.3.0'),('fn-natural-turn-3.1.0','fn-natural-turn-3.3.0'),
+                ('fn-natural-turn-3.2.0','fn-natural-turn-3.3.0')}):
         old = deepcopy(saved_inference)
         current = deepcopy(chat.inference_configuration)
         old['interviewer_prompt'] = current['interviewer_prompt']
@@ -106,6 +109,10 @@ def restore(chat, body):
     # subsequent assessment, validation and export can reuse the exact hashes.
     from ..privacy import screened_text_receipt, require_clean, VERSION as PRIVACY_VERSION
     stored=body['state'].get('_screening_receipts')
+    prior_policies=sorted({x.rsplit(':',1)[0] for x in stored or [] if isinstance(x,str)})
+    from ..privacy import CANDIDATE_VERSION
+    if CANDIDATE_VERSION in prior_policies and PRIVACY_VERSION!=CANDIDATE_VERSION:
+        raise ValueError('Private candidate privacy sessions require an explicit reverse-migration review.')
     texts={row.get('text') for row in chat.messages if row.get('role') in {'respondent','assistant'}
            and isinstance(row.get('text'),str)}
     expected={screened_text_receipt(text) for text in texts}
@@ -121,6 +128,8 @@ def restore(chat, body):
                 require_clean(text)
                 checked.add(text)
         chat._screening_receipts=expected
+        if prior_policies and prior_policies != [PRIVACY_VERSION]:
+            chat.routing_events.append({'event':'privacy_policy_transition','from':prior_policies,'to':PRIVACY_VERSION,'texts_rescreened':True,'historical_results_unchanged':True})
     for key, value in body['fn'].items():
         setattr(chat.fn, key, value)
     return chat

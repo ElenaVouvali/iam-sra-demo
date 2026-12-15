@@ -483,7 +483,8 @@ def test_assessment_question_is_answered_without_selecting_a_level_or_changing_s
     assert chat.messages[-2]['evidence_status']=='interaction_only'
     assert chat.suggestion==before
     assert chat.stage=='review' and chat.review_step=='self_assessment'
-    assert scorer.payload['cited_dialogue'][0]['interviewer_question']==question['text']
+    assert not hasattr(scorer,'payload')
+    assert answer['text'] in chat.messages[-1]['text']
     assert answer['id'] not in {row['id'] for row in chat.respondent_messages()
                                 if row.get('act')=='assessment_clarification_request'}
     chat._fn_review('6',scorer)
@@ -512,7 +513,7 @@ def test_result_clarification_includes_linked_testimony_not_selected_as_a_citati
             self.payload=payload
             return 'Your question about risks was not established by the selected result evidence.'
     scorer=Scorer();before=dict(chat.suggestion)
-    chat._fn_review('Did you use my other answer about risks?',scorer)
+    chat._fn_review('How did the interpretation account for my earlier description?',scorer)
     transcript=scorer.payload['transcript']
     assert any(row.get('id')==other_a['id'] and row.get('text')==other_a['text'] for row in transcript)
     assert any(row.get('id')==other_q['id'] and row.get('text')==other_q['text'] for row in transcript)

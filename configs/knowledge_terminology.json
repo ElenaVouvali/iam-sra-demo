@@ -1,0 +1,57 @@
+{
+  "schema_version": "iam-shareable-knowledge-1",
+  "review_status": "reviewed_public_terminology_only",
+  "passages": [
+    {
+      "id": "public-it-pums-terminology",
+      "text": "PUMS: Piano Urbano della Mobilità Sostenibile. English: Sustainable Urban Mobility Plan (SUMP; plural SUMPs). PUMPS is only a possible spelling variant for clarification, not a verified formal acronym. This terminology does not establish a particular plan’s IAM content, adoption or implementation.",
+      "search_text": "PUMS SUMP SUMPs Piano Urbano della Mobilità Sostenibile Sustainable Urban Mobility Plan Italian terminology planning",
+      "language": "it",
+      "city": null,
+      "jurisdiction": "Italy; terminology only",
+      "document_type": "public municipal mobility plan",
+      "review_status": "reviewed_terminology_only",
+      "aliases": [
+        "PUMS",
+        "SUMP",
+        "SUMPs",
+        "Piano Urbano della Mobilità Sostenibile",
+        "Sustainable Urban Mobility Plan",
+        "Piano Urbano Mobilità Sostenibile"
+      ],
+      "possible_spelling_variants": [
+        "PUMPS"
+      ],
+      "permitted_use": [
+        "citizen_explanation"
+      ],
+      "remote_processing_allowed": true,
+      "data_sharing_allowed": false,
+      "source": {
+        "id": "comune-milano-pums-2018",
+        "document": "Comune di Milano — PUMS, Documento di Piano",
+        "sha256": "44467c6b259babf8eab7e42802d563382030a67added67aff6d54435fd2c9cc7",
+        "hash_scope": "complete_original_pdf",
+        "url": "https://www.comune.milano.it/documents/20118/462821/DCC_38-2018_All%202a_DdP%20%281552925707315%29.pdf/0c354c0d-9aae-ecfa-695f-cf7f1cd877cb",
+        "locator": "Section 3, Riferimenti normativi e programmatici, printed page 23/374",
+        "version": "DCC 38/2018 document",
+        "publication_date": "not independently verified; package labelled 2018",
+        "language": "it",
+        "source_status": "public_terminology_not_current_local_verification",
+        "file_modified_date": "2019-03-22 (PDF metadata; not proof of adoption date)"
+      },
+      "terminology_only": true,
+      "variant_context_terms": [
+        "pums",
+        "sump",
+        "italian",
+        "planning",
+        "mobility",
+        "mobilità",
+        "meaning",
+        "acronym",
+        "significa"
+      ]
+    }
+  ]
+}

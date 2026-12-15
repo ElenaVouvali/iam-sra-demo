@@ -92,7 +92,8 @@ def test_scale_and_independent_self_assessment_without_a_model_result(status):
     assert chat.participant_review['preferred_level']==3
     assert not chat.participant_review['independent_validation']
     assert chat.participant_review['choice']=='independent_level'
-    chat._fn_review('This describes my situation.')
+    assert chat.stage=='ended'
+    assert chat.participant_review['reason_text']=='I recognise some concerns.'
     assert chat.participant_review['reason_is_readiness_evidence'] is False
     assert chat.suggestion==original
 

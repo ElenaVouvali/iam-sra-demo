@@ -11,6 +11,7 @@ const { session, boot, operation, working, inferenceStatus, expired, ended: sess
 defineExpose({refreshSession:()=>flow.act('refresh')})
 const chat = computed(() => session.value?.chat)
 const draft = ref(''), questionFeedbackDrafts = ref({}), questionFeedbackState=ref({}), notice = ref(''), endDialog = ref(null), ending = ref(false)
+const feedbackSaving = computed(()=>working.value && flow.operationKind?.value==='chat_question_feedback')
 const ended = computed(() => chat.value?.stage === 'ended')
 const introducedSession = ref(null), conversationStart = ref(null)
 const followingConversation=ref(true), showJumpLatest=ref(false)
@@ -87,10 +88,11 @@ watch(() => chat.value?.messages.at(-1)?.id, async () => {
  showJumpLatest.value=!followingConversation.value
 })
 watch(working,(busy,wasBusy)=>{
- if(wasBusy && !busy){
+ if(wasBusy && !busy && !pendingSend.value && !operation.error.value){
   for(const [id,state] of Object.entries(questionFeedbackState.value)) if(state==='pending') flushQuestionFeedback(id)
  }
 })
+watch(pendingSend,(busy)=>{if(!busy && !working.value && !operation.error.value)for(const [id,state] of Object.entries(questionFeedbackState.value))if(state==='pending')flushQuestionFeedback(id)})
 function composerKey(event) {
  if(event.key==='Enter' && !event.shiftKey && !event.isComposing){event.preventDefault();send()}
 }
@@ -108,19 +110,20 @@ async function beginConversation() {
  conversationStart.value?.focus()
 }
 async function send() {
- if (!draft.value.trim() || working.value) return
- if(partnerReview && !await flushAllQuestionFeedback()){
-  notice.value='Your answer was not sent because question feedback is still unsaved. Retry the feedback save or continue once connected.';return
- }
- if(working.value) return
- const submitted = draft.value
+ if (!draft.value.trim() || pendingSend.value || (working.value && !feedbackSaving.value)) return
+ const submitted=draft.value
  pendingSend.value=true
- const ok = await flow.act('chat_message', { text: submitted })
- pendingSend.value=false
- if (ok && !session.value?.preview && draft.value === submitted) draft.value = ''
- await nextTick(); composerInput.value?.focus(); if(composerInput.value) composerInput.value.style.height='auto'
- if (!session.value) return
- notice.value = ok ? 'Response ready below.' : 'Your draft is retained. Please check the error.'
+ try{
+  if(feedbackSaving.value){notice.value='Your message is queued while the optional feedback save finishes.';await flow.waitForFeedback()}
+  if(working.value)return
+  const ok=await flow.act('chat_message',{text:submitted})
+  const rejected=operation.error.value?.code==='privacy_clarification'
+  if((rejected || (ok && !session.value?.preview)) && draft.value===submitted)draft.value=''
+  notice.value=rejected?'Your message was not sent. Please describe it without private details.':ok?'Response ready below.':'Your draft is retained. Please check the error.'
+ }finally{
+  pendingSend.value=false
+  await nextTick();composerInput.value?.focus();if(composerInput.value)composerInput.value.style.height='auto'
+ }
 }
 function setQuestionFeedback(event){
  const id=selectedQuestionId.value
@@ -136,18 +139,19 @@ async function flushQuestionFeedback(id=selectedQuestionId.value){
  const timer=feedbackTimers.get(id);if(timer)clearTimeout(timer);feedbackTimers.delete(id)
  const selected=eligibleQuestions.value.find(row=>row.id===id)
  if(!selected)return false
- if(working.value){questionFeedbackState.value[id]='pending';return false}
+ if(working.value || pendingSend.value){questionFeedbackState.value[id]='pending';return false}
  const text=questionFeedbackDrafts.value[id]
  const saved=chat.value?.question_feedback?.[id]?.text || ''
  if(text===saved){questionFeedbackState.value[id]='saved';return true}
  questionFeedbackState.value[id]='saving'
  const ok=await flow.act('chat_question_feedback',{question_id:id,question_number:selected.question_number,text})
  if(ok && !session.value?.preview){questionFeedbackState.value[id]='saved';return true}
- questionFeedbackState.value[id]='pending';return false
+ if(operation.error.value?.code==='privacy_clarification')questionFeedbackDrafts.value[id]=''
+ questionFeedbackState.value[id]='failed';return false
 }
 async function flushAllQuestionFeedback(){
  for(const [id,state] of Object.entries(questionFeedbackState.value))
-  if((state==='dirty'||state==='pending') && !await flushQuestionFeedback(id))return false
+  if((state==='dirty'||state==='pending'||state==='failed') && !await flushQuestionFeedback(id))return false
  return true
 }
 async function selectQuestion(id){
@@ -278,7 +282,7 @@ onMounted(start)
         <span class="sr-only">{{ message.role === 'assistant' ? 'AI assistant' : 'You' }}</span>
         <section v-if="chat?.suggestion && message.id === assessmentResultMessage?.id" class="assessment-result" aria-label="Assessment result">
          <h2>{{ chat.suggestion.level ? 'Provisional result' : 'Assessment result' }}</h2>
-         <p v-if="chat.suggestion.level"><b>Provisional {{ {citizen:'CRL',organisational:'ORL',technical:'TRL'}[chat.profile] }} {{ chat.suggestion.level }} · {{ chat.suggestion.anchor?.label }}</b></p>
+         <p v-if="chat.suggestion.level"><b>Provisional Readiness level {{ chat.suggestion.level }} · {{ chat.suggestion.anchor?.label }}</b></p>
          <template v-else-if="chat.suggestion.model_estimate"><p><b>Unvalidated model estimate: {{ chat.suggestion.model_estimate.profile_code }} {{ chat.suggestion.model_estimate.level }} · {{ chat.suggestion.model_estimate.anchor_label }}</b></p><p>This estimate is not a validated readiness result and is not treated as an accepted assessment.</p></template>
          <p v-else-if="chat.suggestion.status === 'unavailable'">The assessment could not be completed because of a processing or permission problem. This is not a finding about readiness.</p>
          <p v-else>No provisional number is shown because the interview did not establish enough reliable, relevant evidence for a defensible readiness level.</p>
@@ -292,18 +296,18 @@ onMounted(start)
         <button v-if="partnerReview && reviewable(message)" class="review-message-button" type="button" @click="selectQuestion(message.id)">{{ selectedQuestionId===message.id ? 'Selected for feedback' : `Review question ${message.question_feedback_number || eligibleQuestions.findIndex(row=>row.id===message.id)+1}` }}</button>
         <section v-if="(message.scale || chat?.scale) && ['scale_disclosure', 'methodology', 'self_assessment_scale'].includes(message.act)" aria-label="Scale disclosure"><h2>Readiness scale</h2><p>This registered scale describes levels of readiness. The tool's suggestion is provisional and based on the interview.</p><ol><li v-for="anchor in (message.scale || chat.scale).anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></section>
        </li>
-       <li v-if="pendingSend" class="respondent" role="status">Answer received · preparing a reply…</li>
+       <li v-if="pendingSend" class="respondent" role="status">{{ feedbackSaving ? 'Your message is queued while feedback finishes…' : saveState==='accepted' ? 'Answer accepted · preparing a reply…' : 'Sending your message…' }}</li>
       </ol>
       <section v-if="chat?.pending_comparison" aria-label="Optional wording preference"><p v-for="(variant, index) in chat.pending_comparison.variants" :key="variant.response_id"><b>{{ index + 1 }}.</b> {{ variant.text }}</p></section>
       <section v-if="chat?.initial_suggestion" aria-label="Initial provisional result"><h2>Initial result · reassessment not performed</h2><p>{{ chat.initial_suggestion.level ? `Initial provisional level ${chat.initial_suggestion.level}` : 'The initial result was an abstention.' }}</p><p>{{ chat.initial_suggestion.explanation }}</p><p>Additional information has been recorded separately. This has not been reassessed.</p></section>
       <section v-if="chat?.participant_review" aria-label="Your review"><h2>Your review</h2><p>{{ chat.participant_review.text }}</p><p v-if="chat.participant_review.status==='agreed'">You agreed with the provisional result.</p><p v-else-if="chat.participant_review.status==='completed_without_numeric_result'">Your review is recorded; no numerical result was available.</p><p v-else-if="chat.participant_review.status==='pending_after_new_evidence'">Your additional information is recorded. The original result is preserved and has not been reassessed.</p><p v-else>Your self-assessment and comments are recorded separately from the model's provisional result.</p></section>
       <div v-if="session?.preview" class="alert" data-testid="chat-cleaned-preview"><h2>Check the cleaned message</h2><p>Some private details were removed. Use this only if it still says what you meant.</p><p>{{ session.preview.fields.text }}</p><div class="row"><button class="btn secondary" :disabled="working" @click="confirmCleaned">Use cleaned message</button><button class="btn secondary" :disabled="working" @click="flow.act('discard_preview')">Return to editing</button></div></div>
-      <p v-if="working" role="status">{{ longWait ? 'Your response is still being prepared…' : 'AI assistant is preparing a reply…' }}</p>
+      <p v-if="working && !feedbackSaving" role="status">{{ longWait ? 'Your response is still being prepared…' : 'AI assistant is preparing a reply…' }}</p>
      </div>
      <button v-if="showJumpLatest && !showIntroduction" class="jump-latest" @click="jumpToLatest">Jump to latest</button>
      <form v-if="chat && !ended && !session.preview" class="composer" @submit.prevent="send">
       <label for="chat-message">Your message</label><textarea id="chat-message" ref="composerInput" placeholder="Write your message..." v-model="draft" @keydown="composerKey" @input="grow" class="input" rows="1" maxlength="1800" aria-describedby="chat-hint" />
-      <p id="chat-hint" class="t-small">Write in your own words or ask a question. Enter sends; Shift+Enter adds a new line.</p><button class="btn accent" :disabled="working || !draft.trim()">Send</button>
+      <p id="chat-hint" class="t-small">Write in your own words or ask a question. Enter sends; Shift+Enter adds a new line.</p><button class="btn accent" :disabled="pendingSend || (working && !feedbackSaving) || !draft.trim()">Send</button>
      </form>
      <p v-if="notice" class="notice" role="status" aria-live="polite">{{ notice }}</p>
     </template>
@@ -320,8 +324,8 @@ onMounted(start)
      <blockquote class="feedback-question-text">{{ selectedQuestion.text }}</blockquote>
      <label :for="`question-feedback-${selectedQuestion.id}`">Your comment</label>
      <textarea :id="`question-feedback-${selectedQuestion.id}`" class="input feedback-editor" rows="8" maxlength="1200" :value="selectedFeedback" @input="setQuestionFeedback" @blur="flushQuestionFeedback(selectedQuestion.id)" placeholder="Was it clear, relevant, or repetitive?" />
-     <p class="feedback-status" role="status" aria-live="polite">{{ selectedFeedbackState==='saving' ? 'Saving…' : selectedFeedbackState==='pending' || selectedFeedbackState==='dirty' ? 'Not saved yet' : chat?.question_feedback?.[selectedQuestion.id] ? 'Saved · separate from readiness evidence' : 'No feedback saved' }}</p>
-     <button v-if="selectedFeedbackState==='pending' && !working" class="btn secondary sm" type="button" @click="flushQuestionFeedback(selectedQuestion.id)">Retry feedback save</button>
+     <p class="feedback-status" role="status" aria-live="polite">{{ selectedFeedbackState==='saving' ? 'Saving…' : ['pending','dirty','failed'].includes(selectedFeedbackState) ? 'Not saved yet' : chat?.question_feedback?.[selectedQuestion.id] ? 'Saved · separate from readiness evidence' : 'No feedback saved' }}</p>
+     <button v-if="['pending','failed'].includes(selectedFeedbackState) && !working" class="btn secondary sm" type="button" @click="flushQuestionFeedback(selectedQuestion.id)">Retry feedback save</button>
      <div class="feedback-navigation"><button class="btn secondary sm" :disabled="selectedQuestionIndex<=0" @click="navigateQuestion(-1)">Previous</button><button class="btn secondary sm" :disabled="selectedQuestionIndex<0 || selectedQuestionIndex>=eligibleQuestions.length-1" @click="navigateQuestion(1)">Next</button></div>
      <button v-if="latestQuestion && selectedQuestion.id!==latestQuestion.id" class="latest-question" @click="selectQuestion(latestQuestion.id)">Return to latest question</button>
     </template>

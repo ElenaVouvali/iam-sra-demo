@@ -1,5 +1,6 @@
 """Public errors never carry exception strings, transport bodies or addresses."""
 MESSAGES = {
+    'privacy_clarification':'Please describe this without private contact details, residential addresses, credentials or identifying patient information. Your message was not sent. Use a general description instead.',
     'invalid_request': 'Check the submitted fields and try again.',
     'invalid_action': 'This action is not available at the current step. Refresh the interview.',
     'stale_action': 'The interview has changed. Review its current step before submitting again.',
