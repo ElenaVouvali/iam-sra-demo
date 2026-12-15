@@ -160,7 +160,17 @@ class UsageBudget:
                     db.execute('INSERT INTO rolling_reservations VALUES (?,?,?)',(time.time(),identity,amount))
                     if self.financial_mode:
                         input_units=max(0,amount-max_output)
-                        cost=(input_units*float(self.input_price_per_million)+max_output*float(self.output_price_per_million))/1_000_000
+                        # The application reserves UTF-8 bytes as a conservative
+                        # input-token upper bound. Apply the documented long
+                        # context surcharge whenever that upper bound crosses
+                        # the model threshold; the output cap is reserved in
+                        # full, including for retries and failed requests.
+                        if input_units > 272_000:
+                            cost=(input_units*2*float(self.input_price_per_million)
+                                  +max_output*1.5*float(self.output_price_per_million))/1_000_000
+                        else:
+                            cost=(input_units*float(self.input_price_per_million)
+                                  +max_output*float(self.output_price_per_million))/1_000_000
                         spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(self.allocation,)).fetchone()[0]
                         interview_spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=? AND interview=?',(self.allocation,identity)).fetchone()[0]
                         cap=float(self.financial_budget_usd)

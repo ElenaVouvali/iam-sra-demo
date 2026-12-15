@@ -99,6 +99,22 @@ def test_financial_reservation_protects_assessment_headroom_and_settles(tmp_path
     assert row[0]>row[1] and row[1]>0 and row[2:]==(10,5,'settled')
 
 
+def test_financial_reservation_applies_long_context_surcharge_conservatively(tmp_path):
+    budget=UsageBudget(5,400000,None,max_requests=None,interview_requests=None,daily_tokens=None,
+        journal=str(tmp_path/'usage.sqlite'),financial_budget_usd=1000,financial_baseline_usd=0,
+        input_price_per_million=1000,output_price_per_million=1000,
+        assessment_reserve_usd=1.5,allocation='public',interview_budget_usd=1000,
+        interview_assessment_reserve_usd=.5)
+    token=interview_identity.set('long-context')
+    try:
+        reservation=budget.reserve(273_001,max_output=1_000,stage='chat_profile_match')
+    finally:
+        interview_identity.reset(token)
+    with sqlite3.connect(tmp_path/'usage.sqlite') as db:
+        reserved=db.execute('select reserved_usd from financial_reservations where id=?',(reservation,)).fetchone()[0]
+    assert reserved==pytest.approx(545.502)
+
+
 def test_rolling_limit_is_shared_across_budget_instances(tmp_path):
     path=tmp_path/'usage.sqlite'
     first=make_financial_budget(path,rpm=1)
