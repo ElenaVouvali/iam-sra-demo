@@ -238,11 +238,18 @@ def runtime_compatibility(previous, target):
     if all(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path)
            for path in identity):
         return {'transition': 'none'}
-    require(previous == POLICY_TRANSITION_BASE,
-            'Only the reviewed interviewer-policy transition from the established baseline is permitted')
-    require(git('diff', '--name-only', previous, target, '--', *identity).splitlines()
+    if previous == POLICY_TRANSITION_BASE:
+        source, destination, direction = previous, target, 'forward'
+    elif target == POLICY_TRANSITION_BASE:
+        # Reverse code is syntactically permitted only for this exact transition;
+        # compatibility() below must prove the live DB contains no 3.1-only sessions
+        # before the release is stopped or replaced.
+        source, destination, direction = target, previous, 'rollback'
+    else:
+        raise RuntimeError('Only the reviewed 3.0/3.1 interviewer-policy transition is permitted')
+    require(git('diff', '--name-only', source, destination, '--', *identity).splitlines()
             == sorted(identity), 'Unexpected files changed in the interviewer-policy migration')
-    patch = run(['git', 'diff', '--binary', previous, target, '--', *identity])
+    patch = run(['git', 'diff', '--binary', source, destination, '--', *identity])
     require(hashlib.sha256(patch.encode()).hexdigest() == POLICY_TRANSITION_PATCH,
             'Interviewer-policy runtime patch differs from the reviewed transition')
     # Forward restore is exercised below on a private SQLite copy. Registered
@@ -251,8 +258,8 @@ def runtime_compatibility(previous, target):
                  'src/iam_sra/api/migrations/002_minimal_interviewer.sql']:
         require(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path),
                 'Registered FN methodology or database schema changed')
-    return {'transition': 'fn-natural-turn-3.0.0-to-3.1.0',
-            'rollback_after_new_policy_sessions': 'blocked-until-compatible-rollback-release'}
+    return {'transition': 'fn-natural-turn-3.0.0-to-3.1.0', 'direction':direction,
+            'database_restore_required_before_switch':direction=='rollback'}
 
 
 def result_clarification_environment(env, confirmed=False):
