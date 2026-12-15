@@ -381,7 +381,8 @@ class ControllerAdapter:
                 if hasattr(client, 'bind_session'):
                     provenance=getattr(chat_session(engine),'reconstruction_provenance',None) or {}
                     client.bind_session(engine.session_id, engine.edit_epoch,
-                        billing_identity=provenance.get('original_session_id'))
+                        billing_identity=provenance.get('original_session_id'),
+                        billing_allocation='recovery' if provenance.get('record_id') else 'public')
         return clients
 
     def apply(self, engine, action, data, deadline):

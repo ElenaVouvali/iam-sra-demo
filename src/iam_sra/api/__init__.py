@@ -97,9 +97,15 @@ def create_app(config=None, *, service=None):
                     raise APIError('csrf',403)
                 from hashlib import sha256
                 token=supplied[7:]
-                if not 32 <= len(token) <= 128 or not manager.repository or not manager.repository.recovery_claim_valid(sha256(token.encode()).hexdigest()):
+                token_hash=sha256(token.encode()).hexdigest() if 32 <= len(token) <= 128 else ''
+                if request.endpoint=='capabilities' and manager.repository and manager.repository.recovery_claim_valid(token_hash):
+                    session['recovery_bootstrap_hash']=token_hash
+                elif request.endpoint=='claim_recovery' and session.get('recovery_bootstrap_hash'):
+                    pass
+                else:
                     raise APIError('csrf',403)
-            session['synthetic_access'] = True
+            else:
+                session['synthetic_access'] = True
         if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             request_origin = request.headers.get('Origin')
             allowed = set(app.config['ALLOWED_ORIGINS']) | {request.host_url.rstrip('/')}
@@ -199,7 +205,12 @@ def create_app(config=None, *, service=None):
         if not isinstance(token,str) or not 32 <= len(token) <= 128:
             raise APIError('not_found',404)
         from hashlib import sha256
-        claimed=manager.claim_recovery(owner(),sha256(token.encode()).hexdigest())
+        token_hash=sha256(token.encode()).hexdigest()
+        if not secrets.compare_digest(session.get('recovery_bootstrap_hash',''),token_hash):
+            raise APIError('not_found',404)
+        claimed=manager.claim_recovery(owner(),token_hash)
+        session.pop('recovery_bootstrap_hash',None)
+        session['synthetic_access']=True
         return jsonify(session=claimed),201
 
     def developer_token():

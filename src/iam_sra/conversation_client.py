@@ -24,11 +24,12 @@ class ConversationClient(LLMTransport):
         return _LOCK if self.provider is None else nullcontext()
 
     def provider_generate(self, *args, **kwargs):
-        from .inference import interview_identity
+        from .inference import interview_identity, interview_allocation
         from hashlib import sha256
         identity = str(getattr(self, '_billing_identity', None) or
                        getattr(self, '_cache_scope', ('unbound',))[0])
         token = interview_identity.set(sha256(identity.encode()).hexdigest())
+        allocation_token=interview_allocation.set(getattr(self,'_billing_allocation','public'))
         stage=kwargs.pop('_stage',None)
         if stage and hasattr(self.provider,'budget'):
             kwargs['_stage']=stage
@@ -56,6 +57,7 @@ class ConversationClient(LLMTransport):
             raise
         finally:
             interview_identity.reset(token)
+            interview_allocation.reset(allocation_token)
 
     def _provider_request(self, stage, system, user, schema, validator):
         import json
@@ -123,11 +125,12 @@ class ConversationClient(LLMTransport):
         self.last_settings['expected_deployment'].update(max_model_len=context_tokens(),
             reasoning_parser='deepseek_r1' if thinking_enabled() else None)
 
-    def bind_session(self,session_id,edit_epoch,*,billing_identity=None):
+    def bind_session(self,session_id,edit_epoch,*,billing_identity=None,billing_allocation='public'):
         scope=(session_id,edit_epoch)
         if getattr(self,'_cache_scope',None)!=scope:
             self._request_cache={};self._token_count_cache={};self._cache_scope=scope
         self._billing_identity=str(billing_identity) if billing_identity else str(session_id)
+        self._billing_allocation=billing_allocation if billing_allocation in {'public','recovery'} else 'public'
 
     def _request(self,client,stage,system,user,schema,validator,retry_hint=None):
         from .privacy import require_safe_data

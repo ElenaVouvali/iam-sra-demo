@@ -8,7 +8,7 @@ import pytest
 from iam_sra import interview_recovery
 from iam_sra.api.session_repository import SessionRepository
 from iam_sra.assessment import AssessmentError
-from iam_sra.inference import Generation, UsageBudget, interview_identity
+from iam_sra.inference import Generation, UsageBudget, interview_identity, interview_allocation
 from iam_sra.chat_session import ChatSession
 
 
@@ -127,6 +127,37 @@ def test_rolling_limit_is_shared_across_budget_instances(tmp_path):
         assert error.value.code=='service_busy'
     finally:
         interview_identity.reset(token)
+
+
+def test_recovery_dollar_allocation_isolated_from_public_legacy_caps(tmp_path):
+    path=tmp_path/'usage.sqlite'
+    budget=UsageBudget(10,100000,1000,max_requests=1,interview_requests=1,daily_tokens=1000,
+        journal=str(path),recovery_budget_usd=3,recovery_assessment_reserve_usd=1.5,
+        recovery_interview_budget_usd=3,recovery_interview_assessment_reserve_usd=1.5,
+        prices=(1000,1000),input_price_per_million=1000,output_price_per_million=1000)
+    token=interview_identity.set('ordinary')
+    try:
+        budget.reserve(100,max_output=10)
+        with pytest.raises(AssessmentError):
+            budget.reserve(100,max_output=10)
+    finally:
+        interview_identity.reset(token)
+    allocation=interview_allocation.set('recovery')
+    identity=interview_identity.set('original-session-hash')
+    try:
+        recovery_id=budget.reserve(1500,max_output=10,stage='chat_natural_turn')
+        assert recovery_id is not None
+        with pytest.raises(AssessmentError) as error:
+            budget.reserve(1500,max_output=10,stage='chat_natural_turn')
+        assert error.value.code=='budget'
+    finally:
+        interview_identity.reset(identity)
+        interview_allocation.reset(allocation)
+    with sqlite3.connect(path) as db:
+        assert db.execute('select count(*) from reservations').fetchone()[0]==1
+        assert db.execute("select count(*) from financial_reservations where allocation='recovery'").fetchone()[0]==1
+        assert db.execute('select count(*) from rolling_reservations').fetchone()[0]==2
+    assert budget.snapshot()['recovery_reserved_or_actual_usd']==pytest.approx(1.5)
 
 
 def test_financial_allocation_replaces_fixed_session_call_and_turn_ceilings(monkeypatch):
