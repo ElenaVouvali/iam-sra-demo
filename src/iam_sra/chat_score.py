@@ -401,8 +401,10 @@ class ChatScoreClient(ConversationClient):
         self.prompt_version = PROFILE_SCORING_POLICY
         system=(
             'Answer the participant’s question about an already selected provisional readiness result. Use only the '
-            'provided registered scale descriptions, stored explanation, gaps, original cited respondent answers and '
-            'their interviewer questions as context. The interviewer question is context, not participant evidence. '
+            'provided registered scale descriptions, stored explanation, gaps, selected citations and the screened original '
+            'question-linked transcript. The interviewer question is context, not participant evidence. The selected citations '
+            'show what the existing result relied on; other transcript answers may be discussed as not reflected in those '
+            'citations, but do not change or reassess the result. '
             'Explain what the result was based on, and acknowledge plainly when a capability was not established. '
             'Distinguish a spontaneous idea, prompted agreement, substantive reasoning after a prompt, and information '
             'supplied during the interview. Do not call supplied information prior knowledge. Do not invent evidence, '

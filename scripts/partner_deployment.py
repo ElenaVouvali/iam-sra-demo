@@ -27,6 +27,10 @@ PYTHON = ROOT.parent / 'iam-sra-observable-assistant/.runtime/hosted-python/bin/
 NODE = ROOT.parent / '.tools/node-v22.23.5/bin'
 ORIGIN = 'https://fiona-postallantoic-botchily.ngrok-free.dev'
 BRANCH = 'feat/iam-sraa-minimal-interviewer'
+POLICY_TRANSITION_BASE = 'a21e2d220aa20a21823c7aa6b8e142789d823ec5'
+# Exact patch for the four runtime identity files in the reviewed 3.0 -> 3.1
+# spontaneous-first transition. Any additional runtime change fails closed.
+POLICY_TRANSITION_PATCH = '0df73a60a81057f1da07d26abbfd92e477effc88dedcaf97ac9a0558852915d3'
 LAUNCH = ['scripts/start-observable-assistant.py', '--mode', 'openai', '--authorise-hosted',
           '--profile', 'full', '--full-debug', '--api-port', '18525', '--ui-port', '15525',
           '--runtime', '.runtime/partner-testing', '--approve-profile-scoring', 'all']
@@ -222,6 +226,52 @@ def compatibility(source, env):
         shutil.rmtree(folder)
 
 
+def runtime_compatibility(previous, target):
+    """Allow only the reviewed interviewer-policy migration, never schema/runtime drift."""
+    fixed = ['configs/gunicorn_api.py']
+    for path in fixed:
+        require(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path),
+                'Runtime/launcher compatibility changed; review migration separately')
+    identity = ['src/iam_sra/api/session_repository.py', 'src/iam_sra/fn_interview.py',
+                'src/iam_sra/api/adapter.py', 'src/iam_sra/natural_turn.py',
+                'scripts/start-observable-assistant.py']
+    if all(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path)
+           for path in identity):
+        return {'transition': 'none'}
+    require(previous == POLICY_TRANSITION_BASE,
+            'Only the reviewed interviewer-policy transition from the established baseline is permitted')
+    require(git('diff', '--name-only', previous, target, '--', *identity).splitlines()
+            == sorted(identity), 'Unexpected files changed in the interviewer-policy migration')
+    patch = run(['git', 'diff', '--binary', previous, target, '--', *identity])
+    require(hashlib.sha256(patch.encode()).hexdigest() == POLICY_TRANSITION_PATCH,
+            'Interviewer-policy runtime patch differs from the reviewed transition')
+    # Forward restore is exercised below on a private SQLite copy. Registered
+    # FN configuration and DB schema/migrations must remain byte-identical.
+    for path in ['configs/fn_interview.json', 'src/iam_sra/api/migrations/001_fn_sessions.sql',
+                 'src/iam_sra/api/migrations/002_minimal_interviewer.sql']:
+        require(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path),
+                'Registered FN methodology or database schema changed')
+    return {'transition': 'fn-natural-turn-3.0.0-to-3.1.0',
+            'rollback_after_new_policy_sessions': 'blocked-until-compatible-rollback-release'}
+
+
+def result_clarification_environment(env, confirmed=False):
+    """Opt in only for separately approved hosted processing, never shared-token mode."""
+    result = dict(env)
+    if not confirmed:
+        return result
+    require(result.get('IAM_LLM_PROVIDER') == 'openai',
+            'Result clarification approval is limited to the configured OpenAI deployment')
+    require(result.get('IAM_HOSTED_USAGE_MODE') != 'complimentary_synthetic',
+            'Result clarification is not enabled in provider data-sharing mode')
+    if result.get('IAM_HOSTED_USAGE_MODE') == 'approved_research':
+        require(result.get('IAM_RESEARCH_PROCESSING_APPROVED') == '1'
+                and result.get('IAM_PROVIDER_DATA_SHARING_DISABLED_CONFIRMED') == '1',
+                'Institutional processing and disabled provider sharing must already be confirmed')
+    result['IAM_REMOTE_RESULT_CLARIFICATION_APPROVED'] = '1'
+    return result
+
+
 
 def health(env, source):
     code, body, _ = request('http://127.0.0.1:18525/v1/health', env)
@@ -306,10 +356,14 @@ def main():
     modes.add_argument('--deploy', metavar='TESTED_TARGET')
     modes.add_argument('--rollback', action='store_true')
     modes.add_argument('--recover', action='store_true', help='Finish an interrupted, already-staged deployment when its owned launcher has exited')
+    parser.add_argument('--approve-result-clarification', action='store_true',
+                        help='Explicitly approve hosted clarification using the already-approved profile rubric; requires --approve to deploy')
     parser.add_argument('--approve', action='store_true', help='Explicit approval to stop/restart the confirmed application')
     parser.add_argument('--rotate-access-code', action='store_true', help='Explicitly issue a new partner interview credential; never changes provider/developer keys')
     parser.add_argument('--allow-active', action='store_true', help='Separately approve interrupting retained unfinished interviews')
     args = parser.parse_args()
+    require(not (args.approve_result_clarification and (args.rollback or args.recover)),
+            'Result-clarification approval applies only to a checked/deployed forward release')
     require(socket.gethostname() == 'liono' and ROOT == Path.home() / 'IAM_CC/iam-sraa-minimal-interviewer', 'This deployment is configured only for liono and its established checkout')
     private(RUNTIME); private(RUNTIME / 'operator-secrets.json')
     OPS.mkdir(mode=0o700, exist_ok=True); private(OPS)
@@ -345,14 +399,16 @@ def main():
         env = read_env(processes['children'][0])
         keys = check_env(env)
         previous_env, previous_keys = dict(env), dict(keys)
+        # This flag changes only the staged deployment environment. The
+        # previous environment is retained verbatim for rollback.
+        env = result_clarification_environment(env, args.approve_result_clarification)
         previous = git('rev-parse', 'HEAD')
         target = json.loads((OPS / 'last-deployment.json').read_text())['previous'] if args.rollback else git('rev-parse', '--verify', (args.check or args.deploy) + '^{commit}')
         if not args.rollback:
             require(git('branch', '--show-current') in (BRANCH, ''), 'Unexpected deployment branch')
             run(['git', 'merge-base', '--is-ancestor', previous, target])
         # Runtime/protocol changes require a separate migration review, including rollback compatibility.
-        for path in ['src/iam_sra/api/session_repository.py', 'src/iam_sra/fn_interview.py', 'scripts/start-observable-assistant.py', 'configs/gunicorn_api.py']:
-            require(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path), 'Runtime/launcher compatibility changed; review migration separately')
+        runtime_compatibility(previous, target)
         require(request('http://127.0.0.1:18525/v1/health', env)[0] == 200, 'Existing API is not healthy; operator recovery required')
         before_tunnel = tunnel()
         source = stage(target)

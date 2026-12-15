@@ -2535,6 +2535,22 @@ class ChatSession:
                             (self.assessment_evidence_review or {}).get('messages',[])
                             if row.get('evidence_id')==evidence_id),['uncertain_origin'])})
                 if cited:
+                    # A participant may ask about relevant testimony that was
+                    # not among the scorer's selected citations. Supply the
+                    # screened original answers and their linked questions so
+                    # the clarification can acknowledge that testimony without
+                    # silently treating it as part of the existing judgment.
+                    transcript=[]
+                    for original in originals.values():
+                        prompt=next((row for row in self.messages if row.get('id')==original.get('in_reply_to')
+                                     and row.get('role')=='assistant'),None)
+                        if prompt:
+                            transcript.append({'id':prompt['id'],'role':'interviewer','text':prompt['text']})
+                        transcript.append({'id':original['id'],'role':'respondent','text':original['text'],
+                            'in_reply_to':prompt['id'] if prompt else None,
+                            'evidence_origins':next((row.get('origins',['uncertain_origin']) for row in
+                                (self.assessment_evidence_review or {}).get('messages',[])
+                                if row.get('evidence_id')==original['id']),['uncertain_origin'])})
                     anchor=result.get('anchor') or {}
                     scale=[{'level':row['level'],'label':row.get('label',''),
                             'description':row.get('description','')} for row in self._rubric()['anchors']]
@@ -2542,7 +2558,7 @@ class ChatSession:
                         'selected_result':{'level':result.get('level'),'label':anchor.get('label',''),
                             'explanation':result.get('explanation',''),'boundary':result.get('boundary',''),
                             'gaps':result.get('gaps',[])},
-                        'registered_scale':scale,'cited_dialogue':cited,
+                        'registered_scale':scale,'cited_dialogue':cited,'transcript':transcript,
                         'assessment_policy':PROFILE_SCORING_POLICY}
                     from .privacy import trusted_assessment_context
                     started=time.monotonic()

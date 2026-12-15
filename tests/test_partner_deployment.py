@@ -100,6 +100,29 @@ def test_recorded_exited_launcher_is_missing_not_identity_mismatch(tmp_path):
         d.owned()
 
 
+def test_only_the_reviewed_forward_interviewer_policy_transition_is_allowed():
+    base=d.POLICY_TRANSITION_BASE
+    target=d.git('rev-parse','refs/heads/feat/iam-sraa-spontaneous-evidence')
+    assert d.runtime_compatibility(base,target)['transition']=='fn-natural-turn-3.0.0-to-3.1.0'
+    with pytest.raises(RuntimeError,match='Only the reviewed interviewer-policy transition'):
+        d.runtime_compatibility(target,base)
+
+
+def test_clarification_permission_requires_explicit_nonsharing_approval():
+    source={'IAM_LLM_PROVIDER':'openai','IAM_HOSTED_USAGE_MODE':'approved_research',
+            'IAM_RESEARCH_PROCESSING_APPROVED':'1','IAM_PROVIDER_DATA_SHARING_DISABLED_CONFIRMED':'1',
+            'IAM_REMOTE_RESULT_CLARIFICATION_APPROVED':'0'}
+    unchanged=d.result_clarification_environment(source)
+    assert unchanged['IAM_REMOTE_RESULT_CLARIFICATION_APPROVED']=='0'
+    enabled=d.result_clarification_environment(source,confirmed=True)
+    assert enabled['IAM_REMOTE_RESULT_CLARIFICATION_APPROVED']=='1'
+    assert source['IAM_REMOTE_RESULT_CLARIFICATION_APPROVED']=='0'
+    with pytest.raises(RuntimeError,match='provider data-sharing mode'):
+        d.result_clarification_environment({**source,'IAM_HOSTED_USAGE_MODE':'complimentary_synthetic'},True)
+    with pytest.raises(RuntimeError,match='disabled provider sharing'):
+        d.result_clarification_environment({**source,'IAM_PROVIDER_DATA_SHARING_DISABLED_CONFIRMED':'0'},True)
+
+
 def test_restart_waits_out_transient_port_reuse():
     socket = Mock()
     socket.__enter__ = Mock(return_value=socket)

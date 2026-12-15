@@ -175,6 +175,42 @@ def test_origin_metadata_survives_profile_compaction_and_indicator_projection(mo
     assert result['i1']['status']=='not_explored'
 
 
+@pytest.mark.parametrize('depth',['short','extended'])
+def test_transcript_review_output_limit_is_bounded_for_both_citizen_depths(depth):
+    import json
+    from iam_sra.chat_score import ChatScoreClient
+    from iam_sra.inference import Generation
+    class Capture:
+        name='mock';model='synthetic'
+        def generate(self,system,prompt,*,schema=None,tools=(),max_tokens,deadline,history=()):
+            self.max_tokens=max_tokens
+            return Generation(json.dumps({'messages':[],'scope':[]}))
+    provider=Capture();client=ChatScoreClient(provider=provider)
+    client.bind_session(f'citizen-{depth}',0)
+    result=client.review_transcript({'profile':'citizen','depth':depth,'respondent_ids':[],
+                                     'transcript':[],'scope_context':{}})
+    assert result=={'messages':[],'scope':[]}
+    assert provider.max_tokens==4000
+
+
+@pytest.mark.parametrize('depth',['short','extended'])
+def test_transcript_review_output_limit_is_bounded_for_both_citizen_depths(depth):
+    import json
+    from iam_sra.chat_score import ChatScoreClient
+    from iam_sra.inference import Generation
+    class Capture:
+        name='mock';model='synthetic'
+        def generate(self,system,prompt,*,schema=None,tools=(),max_tokens,deadline,history=()):
+            self.max_tokens=max_tokens
+            return Generation(json.dumps({'messages':[],'scope':[]}))
+    provider=Capture();client=ChatScoreClient(provider=provider)
+    client.bind_session(f'citizen-{depth}',0)
+    result=client.review_transcript({'profile':'citizen','depth':depth,'respondent_ids':[],
+                                     'transcript':[],'scope_context':{}})
+    assert result=={'messages':[],'scope':[]}
+    assert provider.max_tokens==4000
+
+
 def test_hosted_structured_schemas_are_valid_for_each_profile():
     from iam_sra.assessment_evidence import TranscriptReview
     from iam_sra.chat_score import transcript_review_schema, profile_match_schema
@@ -407,6 +443,16 @@ def test_summary_correction_is_not_mistaken_for_confirmation():
                and row.get('act')=='correction' for row in chat.messages)
 
 
+def test_summary_correction_that_also_asks_a_question_is_preserved():
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.stage='summary';chat.profile='citizen'
+    calls=[];chat._report=lambda *a,**k:calls.append(True)
+    chat._send('Actually, I meant the demonstration already happened. Could you correct that?',None)
+    assert calls==[] and chat.pending_correction=='clarify'
+    assert any(row.get('evidence_status')=='candidate_unreviewed' and
+               row.get('act')=='correction' for row in chat.messages)
+
+
 def test_assessment_question_is_answered_without_selecting_a_level_or_changing_score():
     from copy import deepcopy
     chat=ChatSession(bank(),synthetic=True)
@@ -443,6 +489,34 @@ def test_assessment_question_is_answered_without_selecting_a_level_or_changing_s
     chat._fn_review('6',scorer)
     assert chat.participant_review['preferred_level']==6
     assert chat.stage=='review_addition'
+
+
+def test_result_clarification_includes_linked_testimony_not_selected_as_a_citation():
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.profile='citizen';chat.stage='review';chat.review_step='self_assessment'
+    anchor=next(item for item in chat._rubric()['anchors'] if item['level']==5)
+    cited_q=chat._assistant('What could improve the service?',act='natural_reply')
+    cited_a=chat._user('The public should review the demonstration.',True,'answer',evidence_status='respondent_provided')
+    cited_a['in_reply_to']=cited_q['id']
+    other_q=chat._assistant('What do you understand about possible risks?',act='natural_reply')
+    other_a=chat._user('I am not sure what risks might apply.',True,'answer',evidence_status='respondent_provided')
+    other_a['in_reply_to']=other_q['id']
+    chat.assessment_evidence_review={'messages':[{'evidence_id':cited_a['id'],'origins':['prompted_elaboration']},
+        {'evidence_id':other_a['id'],'origins':['uncertain_origin']}]}
+    chat.suggestion={'status':'suggested','level':5,'anchor':anchor,'explanation':'A public review proposal supports this result.',
+        'boundary':'The next level requires actual influence.','gaps':['Understanding of specific risks was not established.'],
+        'citations':[{'evidence_id':cited_a['id'],'quote':cited_a['text']}]}
+    class Scorer:
+        provider=None
+        def clarify_profile_result(self,payload):
+            self.payload=payload
+            return 'Your question about risks was not established by the selected result evidence.'
+    scorer=Scorer();before=dict(chat.suggestion)
+    chat._fn_review('Did you use my other answer about risks?',scorer)
+    transcript=scorer.payload['transcript']
+    assert any(row.get('id')==other_a['id'] and row.get('text')==other_a['text'] for row in transcript)
+    assert any(row.get('id')==other_q['id'] and row.get('text')==other_q['text'] for row in transcript)
+    assert chat.suggestion==before and chat.calls==0
 
 
 def test_result_clarification_has_a_grounded_local_fallback_when_inference_is_unavailable():

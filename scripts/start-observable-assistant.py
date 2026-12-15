@@ -15,6 +15,17 @@ from urllib.request import urlopen
 
 ROOT=Path(__file__).resolve().parents[1]
 
+def usage_journal_path(runtime, configured, environ):
+    """Use an existing shared journal only with the caller's explicit limits."""
+    path=runtime/'usage.sqlite'
+    if not configured:return path
+    path=Path(configured).expanduser()
+    if path.is_symlink() or not path.is_file():raise ValueError('Shared usage journal must already exist as a regular file.')
+    if path.stat().st_uid!=os.getuid() or path.stat().st_mode & 0o077:raise ValueError('Shared usage journal must be owner-only.')
+    required=('IAM_LLM_TEST_TOKEN_BUDGET','IAM_LLM_DAILY_TOKEN_LIMIT','IAM_LLM_MAX_REQUESTS','IAM_LLM_MAX_INTERVIEW_REQUESTS')
+    if any(not environ.get(name) for name in required):raise ValueError('Shared usage journal requires the existing authorised aggregate limits to be configured explicitly.')
+    return path.resolve()
+
 def write(path,value):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w') as stream:json.dump(value,stream)
@@ -30,12 +41,15 @@ def main():
     p.add_argument('--profile',choices=['smoke','full'],default='smoke')
     p.add_argument('--api-port',type=int,default=18510);p.add_argument('--ui-port',type=int,default=15510)
     p.add_argument('--runtime',default='.runtime/observable-first')
+    p.add_argument('--usage-journal',help='Reuse an existing owner-only aggregate usage journal; requires explicit existing budget limits in the environment.')
     p.add_argument('--check-only',action='store_true')
     a=p.parse_args()
     runtime=(ROOT/a.runtime).resolve()
     if not runtime.is_relative_to(ROOT/'.runtime'):p.error('Keep runtime state in this worktree .runtime directory.')
     runtime.mkdir(parents=True,exist_ok=True,mode=0o700)
     if runtime.stat().st_mode & 0o077:p.error('Runtime directory must be private (0700). Choose a new directory or fix its permissions.')
+    try:usage_journal=usage_journal_path(runtime,a.usage_journal,os.environ)
+    except ValueError as exc:p.error(str(exc))
     if a.api_port==a.ui_port:p.error('API and UI ports must differ.')
     for port in (a.api_port,a.ui_port):
         if not 1024<=port<=65535:p.error('Invalid unprivileged port.')
@@ -84,7 +98,7 @@ def main():
         'IAM_SRA_ALLOWED_ORIGINS':os.getenv(
             'IAM_SRA_ALLOWED_ORIGINS',
             f'http://127.0.0.1:{a.ui_port}'),
-        'IAM_SRA_SESSION_DB':str(runtime/'sessions.sqlite'),'IAM_LLM_USAGE_JOURNAL':str(runtime/'usage.sqlite')}
+        'IAM_SRA_SESSION_DB':str(runtime/'sessions.sqlite'),'IAM_LLM_USAGE_JOURNAL':str(usage_journal)}
     approved=set(a.approve_profile_scoring)
     if 'all' in approved:approved.update({'citizen','organisational','technical'})
     for profile,variable in {'citizen':'IAM_REMOTE_CITIZEN_SCORING_APPROVED',
