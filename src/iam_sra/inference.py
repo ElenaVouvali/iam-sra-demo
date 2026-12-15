@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 import math
 import os
+import re
 from threading import Lock
 import time
 from typing import Protocol
@@ -34,6 +35,28 @@ class Generation:
     continuation: tuple = ()
     resolved_model: str | None = None
     response_id: str | None = None
+    rate_limit_headers: dict | None = None
+
+
+RATE_LIMIT_HEADER_NAMES = frozenset({
+    'x-ratelimit-limit-requests', 'x-ratelimit-limit-tokens',
+    'x-ratelimit-remaining-requests', 'x-ratelimit-remaining-tokens',
+    'x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens',
+    'x-ratelimit-limit-project-tokens', 'x-ratelimit-remaining-project-tokens',
+    'x-ratelimit-reset-project-tokens', 'retry-after',
+})
+
+
+def safe_rate_limit_headers(headers):
+    """Retain only numeric provider throttling metadata, never arbitrary headers."""
+    if headers is None:
+        return None
+    found = {}
+    for key, value in headers.items():
+        name = str(key).lower()
+        if name in RATE_LIMIT_HEADER_NAMES:
+            found[name] = str(value)[:80]
+    return found or None
 
 
 class InferenceProvider(Protocol):
@@ -61,7 +84,9 @@ def strict_schema(value):
 class UsageBudget:
     """Process-wide rolling reservations and cumulative ceiling, including retries."""
     def __init__(self, rpm, tpm, total, prices=None, *, max_requests=200, interview_requests=60,
-                 max_output=2400, daily_tokens=None, journal=None):
+                 max_output=2400, daily_tokens=None, journal=None, candidate_budget_id=None,
+                 candidate_max_requests=None, candidate_max_units=None, candidate_max_usd=None,
+                 candidate_input_usd_per_million=None, candidate_output_usd_per_million=None):
         if min(rpm, tpm, total) <= 0:
             raise ValueError('Hosted inference needs positive request and token limits.')
         if prices and any(not math.isfinite(price) or price < 0 for price in prices):
@@ -70,6 +95,23 @@ class UsageBudget:
             raise ValueError('All hosted limits must be positive.')
         self.max_requests, self.interview_requests, self.max_output = max_requests, interview_requests, max_output
         self.daily_tokens, self.journal = (total if daily_tokens is None else daily_tokens), journal
+        candidate_values = (candidate_max_requests, candidate_max_units, candidate_max_usd,
+                            candidate_input_usd_per_million, candidate_output_usd_per_million)
+        if candidate_budget_id is not None:
+            if (not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', candidate_budget_id) or not journal
+                    or any(value is None for value in candidate_values)
+                    or any(not math.isfinite(float(value)) for value in candidate_values)
+                    or candidate_max_requests <= 0 or candidate_max_units <= 0 or candidate_max_usd <= 0
+                    or candidate_input_usd_per_million <= 0 or candidate_output_usd_per_million <= 0):
+                raise ValueError('Candidate spending limits require a valid allocation, shared journal, request/unit/USD ceilings and pricing.')
+        elif any(value is not None for value in candidate_values):
+            raise ValueError('Candidate spending limits require an allocation ID.')
+        self.candidate_budget_id = candidate_budget_id
+        self.candidate_max_requests = candidate_max_requests
+        self.candidate_max_units = candidate_max_units
+        self.candidate_max_usd = candidate_max_usd
+        self.candidate_input_usd_per_million = candidate_input_usd_per_million
+        self.candidate_output_usd_per_million = candidate_output_usd_per_million
         self.interview_calls = {}
         self.day = time.strftime('%Y-%m-%d', time.gmtime())
         self.day_tokens = 0
@@ -84,6 +126,18 @@ class UsageBudget:
                 raise ValueError('Usage journal must be owner-only.')
             with sqlite3.connect(path) as db:
                 db.execute('CREATE TABLE IF NOT EXISTS reservations (day TEXT, interview TEXT, tokens INTEGER)')
+                # Durable rolling reservations coordinate candidate API worker
+                # processes that share this journal. The live FN 3.0 process
+                # does not yet write this table, so this alone is not an
+                # aggregate limiter while that process remains unchanged.
+                db.execute('''CREATE TABLE IF NOT EXISTS rolling_reservations
+                    (reserved_at REAL NOT NULL, interview TEXT NOT NULL, units INTEGER NOT NULL)''')
+                db.execute('CREATE INDEX IF NOT EXISTS rolling_reservations_time ON rolling_reservations(reserved_at)')
+                if candidate_budget_id is not None:
+                    db.execute('''CREATE TABLE IF NOT EXISTS candidate_budget_reservations
+                        (allocation TEXT NOT NULL, request_id TEXT PRIMARY KEY, reserved_at REAL NOT NULL,
+                         units INTEGER NOT NULL, reserved_usd REAL NOT NULL)''')
+                    db.execute('CREATE INDEX IF NOT EXISTS candidate_budget_scope ON candidate_budget_reservations(allocation)')
         self.prices = prices
         self.rpm, self.tpm, self.total = rpm, tpm, total
         self.window = deque()
@@ -91,7 +145,7 @@ class UsageBudget:
         self.input_tokens = self.output_tokens = self.calls = 0
         self.lock = Lock()
 
-    def reserve(self, amount):
+    def reserve(self, amount, *, request_bytes=None, output_tokens=0):
         now = time.monotonic()
         with self.lock:
             identity = interview_identity.get()
@@ -105,41 +159,111 @@ class UsageBudget:
                 self.window.popleft()
             if self.reserved + amount > self.total:
                 raise AssessmentError('Hosted test token budget reached.', code='budget')
-            if len(self.window) >= self.rpm or sum(n for _, n in self.window) + amount > self.tpm:
-                raise AssessmentError('Hosted request limit reached. Try again shortly.', code='service_busy')
+            candidate_request_id = None
             if self.journal:
                 import sqlite3
                 with sqlite3.connect(self.journal, timeout=5) as db:
                     db.execute('BEGIN IMMEDIATE')
+                    # Wall-clock timestamps are shared by workers and survive
+                    # process restarts. BEGIN IMMEDIATE makes the check and
+                    # reservation atomic across concurrent processes.
+                    wall_now = time.time()
+                    cutoff = wall_now - 60
+                    db.execute('DELETE FROM rolling_reservations WHERE reserved_at < ?', (cutoff,))
+                    recent_count, recent_units = db.execute(
+                        'SELECT COUNT(*), COALESCE(SUM(units),0) FROM rolling_reservations WHERE reserved_at >= ?',
+                        (cutoff,)).fetchone()
+                    if recent_count >= self.rpm or recent_units + amount > self.tpm:
+                        raise AssessmentError('Hosted request limit reached. Try again shortly.', code='service_busy')
                     total, requests = db.execute('SELECT COALESCE(SUM(tokens),0), COUNT(*) FROM reservations').fetchone()
                     used = db.execute('SELECT COALESCE(SUM(tokens),0) FROM reservations WHERE day=?', (day,)).fetchone()[0]
                     count = db.execute('SELECT COUNT(*) FROM reservations WHERE interview=?', (identity,)).fetchone()[0]
                     if (total + amount > self.total or requests >= self.max_requests or count >= self.interview_requests
                             or used + amount > self.daily_tokens):
                         raise AssessmentError('Durable hosted usage ceiling reached.', code='budget')
+                    if self.candidate_budget_id is not None:
+                        # UTF-8 bytes conservatively bound input tokens. Add API framing,
+                        # use GPT-5.6 Sol's long-context 30-minute cache-write ceiling,
+                        # reserve the complete output allowance, then add a 25% margin.
+                        input_ceiling = int(request_bytes or 0) + 1024
+                        cost = ((input_ceiling * self.candidate_input_usd_per_million
+                                 + output_tokens * self.candidate_output_usd_per_million)
+                                / 1_000_000 * 1.25)
+                        candidate_count, candidate_units, candidate_usd = db.execute(
+                            'SELECT COUNT(*), COALESCE(SUM(units),0), COALESCE(SUM(reserved_usd),0) '
+                            'FROM candidate_budget_reservations WHERE allocation=?',
+                            (self.candidate_budget_id,)).fetchone()
+                        if candidate_count >= self.candidate_max_requests:
+                            raise AssessmentError('Candidate request allowance exhausted.', code='budget')
+                        if candidate_units + amount > self.candidate_max_units:
+                            raise AssessmentError('Candidate reservation allowance exhausted.', code='budget')
+                        if candidate_usd + cost > self.candidate_max_usd:
+                            raise AssessmentError('Candidate spending reservation would exceed its authorised USD ceiling.', code='budget')
+                        from uuid import uuid4
+                        candidate_request_id = uuid4().hex
+                        db.execute('INSERT INTO candidate_budget_reservations VALUES (?,?,?,?,?)',
+                                   (self.candidate_budget_id, candidate_request_id, wall_now, amount, cost))
                     db.execute('INSERT INTO reservations VALUES (?,?,?)', (day, identity, amount))
+                    db.execute('INSERT INTO rolling_reservations VALUES (?,?,?)', (wall_now, identity, amount))
+            elif len(self.window) >= self.rpm or sum(n for _, n in self.window) + amount > self.tpm:
+                raise AssessmentError('Hosted request limit reached. Try again shortly.', code='service_busy')
             self.interview_calls[identity] = self.interview_calls.get(identity, 0) + 1
             self.day_tokens += amount
             self.reserved += amount
             self.window.append((now, amount))
             self.calls += 1
+            return candidate_request_id
 
     def snapshot(self):
         with self.lock:
             now = time.monotonic()
             recent = [amount for started, amount in self.window if now-started < 60]
+            shared_recent = None
+            if self.journal:
+                import sqlite3
+                cutoff = time.time() - 60
+                with sqlite3.connect(self.journal, timeout=5) as db:
+                    row = db.execute('SELECT COUNT(*), COALESCE(SUM(units),0) FROM rolling_reservations WHERE reserved_at >= ?',
+                                     (cutoff,)).fetchone()
+                    shared_recent = {'attempts': row[0], 'reserved_units': row[1]}
             return {'attempted_calls': self.calls, 'reserved_test_tokens': self.reserved,
                     'provider_input_tokens': self.input_tokens, 'provider_output_tokens': self.output_tokens,
                     'test_token_limit': self.total,
-                    'attempts_last_minute': len(recent), 'reserved_tokens_last_minute': sum(recent),
+                    'attempts_last_minute': shared_recent['attempts'] if shared_recent else len(recent),
+                    'reserved_tokens_last_minute': shared_recent['reserved_units'] if shared_recent else sum(recent),
+                    'rolling_window_scope': 'shared_journal' if shared_recent else 'process',
+                    'candidate_budget': self._candidate_snapshot(),
                     'requests_per_minute_limit': self.rpm, 'tokens_per_minute_limit': self.tpm,
                     'estimated_usage_usd': (sum(t*p for t,p in zip(
                         (self.input_tokens, self.output_tokens), self.prices))/1_000_000 if self.prices else None)}
 
-    def record(self, generation):
+    def _candidate_snapshot(self):
+        if not self.candidate_budget_id:
+            return None
+        import sqlite3
+        with sqlite3.connect(self.journal, timeout=5) as db:
+            row = db.execute('SELECT COUNT(*), COALESCE(SUM(units),0), COALESCE(SUM(reserved_usd),0) '
+                             'FROM candidate_budget_reservations WHERE allocation=?',
+                             (self.candidate_budget_id,)).fetchone()
+        return {'allocation': self.candidate_budget_id, 'reserved_attempts': row[0],
+                'max_attempts': self.candidate_max_requests, 'reserved_units': row[1],
+                'max_units': self.candidate_max_units, 'reserved_usd': round(row[2], 6),
+                'max_usd': self.candidate_max_usd}
+
+    def record(self, generation, *, candidate_request_id=None):
         with self.lock:
             self.input_tokens += generation.input_tokens
             self.output_tokens += generation.output_tokens
+            if candidate_request_id is not None and generation.input_tokens > 0:
+                actual_ceiling = ((generation.input_tokens * self.candidate_input_usd_per_million
+                                   + generation.output_tokens * self.candidate_output_usd_per_million)
+                                  / 1_000_000 * 1.25)
+                import sqlite3
+                with sqlite3.connect(self.journal, timeout=5) as db:
+                    # Ambiguous failures retain their full reservation; only
+                    # a completed response is settled against provider usage.
+                    db.execute('UPDATE candidate_budget_reservations SET reserved_usd=? WHERE request_id=?',
+                               (actual_ceiling, candidate_request_id))
 
 
 def screen_generation_request(system, prompt, schema, tools, history):
@@ -188,12 +312,29 @@ class HostedProvider:
         structure = strict_schema(schema) if schema is not None else None
         # Reserve conservatively by UTF-8 bytes plus the output allowance. Usage
         # returned by the SDK is measured separately for evaluation.
-        amount = len(json.dumps([system, prompt, structure, tools, history], ensure_ascii=False).encode()) + max_tokens
+        request_bytes = len(json.dumps([system, prompt, structure, tools, history], ensure_ascii=False).encode())
+        amount = request_bytes + max_tokens
         started = time.monotonic()
         for attempt in range(2):
             check_cancellation(deadline)
             remaining = deadline - time.monotonic()
-            self.budget.reserve(amount)
+            if amount > self.budget.tpm:
+                raise AssessmentError('This request exceeds the authorised per-minute capacity.', code='budget', field='request_size')
+            while True:
+                check_cancellation(deadline)
+                try:
+                    reservation_id = self.budget.reserve(amount, request_bytes=request_bytes, output_tokens=max_tokens)
+                    break
+                except AssessmentError as exc:
+                    if exc.code != 'service_busy':
+                        raise
+                    # Wait for the shared rolling window, never raise its limits
+                    # or submit another provider request to work around it.
+                    emit('provider.rate_wait', data={'scope':'shared_local_window'})
+                    if deadline - time.monotonic() <= 1:
+                        raise AssessmentError('The authorised rate window did not clear before the deadline.', code='service_busy') from None
+                    time.sleep(min(1, deadline-time.monotonic()))
+            remaining = deadline - time.monotonic()
             emit('provider.http_request',data={'provider':self.name,'model':self.model,'attempt':attempt,
                  'output_limit':max_tokens},http_attempts=1,reserved_tokens=amount,retry_attempts=int(attempt>0))
             try:
@@ -224,12 +365,16 @@ class HostedProvider:
                 code = ('service_busy' if status == 429 else 'timeout' if 'Timeout' in type(exc).__name__
                         else 'transport')
                 raise AssessmentError('The model service request could not complete.', code=code) from None
-            self.budget.record(generation)
-            emit('provider.http_response',data={'attempt':attempt,'seconds':time.monotonic()-started})
+            self.budget.record(generation, candidate_request_id=reservation_id)
+            response_data={'attempt':attempt,'seconds':time.monotonic()-started}
+            if generation.rate_limit_headers:
+                response_data['rate_limit_headers']=generation.rate_limit_headers
+            emit('provider.http_response',data=response_data)
             require_safe_data({'text': generation.text, 'tool_calls': list(generation.tool_calls)})
             check_cancellation(deadline)
             return Generation(generation.text, generation.input_tokens, generation.output_tokens,
-                              generation.tool_calls, time.monotonic() - started, generation.continuation,generation.resolved_model,generation.response_id)
+                              generation.tool_calls, time.monotonic() - started, generation.continuation,
+                              generation.resolved_model,generation.response_id,generation.rate_limit_headers)
         raise AssertionError('unreachable')
 
     def _send(self, system, prompt, schema, tools, maximum, timeout, history=()):
@@ -250,8 +395,19 @@ class HostedProvider:
                                      'description': tool['description'], 'strict': True,
                                      'parameters': strict_schema(tool['parameters'])} for tool in tools]
                 options['include'] = ['reasoning.encrypted_content']
-            reply = client.responses.create(model=self.model, instructions=system, input=list(history) if history else prompt,
-                                            max_output_tokens=maximum, store=False, **options)
+            response = client.responses
+            raw_api = getattr(response, 'with_raw_response', None)
+            if raw_api is not None and hasattr(raw_api, 'create'):
+                raw_reply = raw_api.create(model=self.model, instructions=system,
+                    input=list(history) if history else prompt, max_output_tokens=maximum,
+                    store=False, **options)
+                response_headers = safe_rate_limit_headers(getattr(raw_reply, 'headers', None))
+                reply = raw_reply.parse()
+            else:
+                response_headers = None
+                reply = response.create(model=self.model, instructions=system,
+                    input=list(history) if history else prompt, max_output_tokens=maximum,
+                    store=False, **options)
             if reply.status != 'completed':
                 raise AssessmentError('Incomplete model response.', code='truncated')
             calls = tuple({'id': item.call_id, 'name': item.name, 'arguments': json.loads(item.arguments)}
@@ -262,7 +418,9 @@ class HostedProvider:
             continuation = tuple(item.model_dump(exclude_none=True) for item in reply.output) if calls else ()
             usage = reply.usage
             return Generation(reply.output_text or '', getattr(usage, 'input_tokens', 0),
-                              getattr(usage, 'output_tokens', 0), calls, continuation=continuation,resolved_model=getattr(reply,'model',None),response_id=getattr(reply,'id',None))
+                              getattr(usage, 'output_tokens', 0), calls, continuation=continuation,
+                              resolved_model=getattr(reply,'model',None),response_id=getattr(reply,'id',None),
+                              rate_limit_headers=response_headers)
 
         options = {}
         if schema is not None:
@@ -344,7 +502,13 @@ def make_provider():
                          interview_requests=int(os.getenv('IAM_LLM_MAX_INTERVIEW_REQUESTS', '60')),
                          max_output=int(os.getenv('IAM_LLM_MAX_OUTPUT_TOKENS', '2400')),
                          daily_tokens=int(os.getenv('IAM_LLM_DAILY_TOKEN_LIMIT', os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0'))),
-                         journal=os.getenv('IAM_LLM_USAGE_JOURNAL'))
+                         journal=os.getenv('IAM_LLM_USAGE_JOURNAL'),
+                         candidate_budget_id=os.getenv('IAM_LLM_CANDIDATE_BUDGET_ID'),
+                         candidate_max_requests=int(os.environ['IAM_LLM_CANDIDATE_MAX_REQUESTS']) if os.getenv('IAM_LLM_CANDIDATE_MAX_REQUESTS') else None,
+                         candidate_max_units=int(os.environ['IAM_LLM_CANDIDATE_MAX_RESERVED_UNITS']) if os.getenv('IAM_LLM_CANDIDATE_MAX_RESERVED_UNITS') else None,
+                         candidate_max_usd=float(os.environ['IAM_LLM_CANDIDATE_MAX_USD']) if os.getenv('IAM_LLM_CANDIDATE_MAX_USD') else None,
+                         candidate_input_usd_per_million=float(os.environ['IAM_LLM_CANDIDATE_MAX_INPUT_USD_PER_MILLION']) if os.getenv('IAM_LLM_CANDIDATE_MAX_INPUT_USD_PER_MILLION') else None,
+                         candidate_output_usd_per_million=float(os.environ['IAM_LLM_CANDIDATE_MAX_OUTPUT_USD_PER_MILLION']) if os.getenv('IAM_LLM_CANDIDATE_MAX_OUTPUT_USD_PER_MILLION') else None)
     if name == 'openai':
         from openai import OpenAI
         sdk = OpenAI(max_retries=0)

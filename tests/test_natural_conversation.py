@@ -190,4 +190,5 @@ def test_spontaneous_first_policy_is_available_in_prompt_and_citizen_guide():
     assert 'Broad agreement with a supplied list is not independent identification' in guide['principles']
     assert 'first invite the participant\'s own views' in prompt
     assert 'do not treat each item as an independently raised concern' in prompt
-    assert 'Offer a small, balanced, explicitly non-exhaustive set only when the participant asks' in prompt
+    assert 'normally broaden reflection with relevant considerations' in prompt
+    assert 'even without an explicit request for examples' in prompt

@@ -189,7 +189,7 @@ def test_transcript_review_output_limit_is_bounded_for_both_citizen_depths(depth
     client.bind_session(f'citizen-{depth}',0)
     result=client.review_transcript({'profile':'citizen','depth':depth,'respondent_ids':[],
                                      'transcript':[],'scope_context':{}})
-    assert result=={'messages':[],'scope':[]}
+    assert result=={'messages':[],'scope':[],'topic_prompts':[]}
     assert provider.max_tokens==4000
 
 
@@ -207,7 +207,7 @@ def test_transcript_review_output_limit_is_bounded_for_both_citizen_depths(depth
     client.bind_session(f'citizen-{depth}',0)
     result=client.review_transcript({'profile':'citizen','depth':depth,'respondent_ids':[],
                                      'transcript':[],'scope_context':{}})
-    assert result=={'messages':[],'scope':[]}
+    assert result=={'messages':[],'scope':[],'topic_prompts':[]}
     assert provider.max_tokens==4000
 
 

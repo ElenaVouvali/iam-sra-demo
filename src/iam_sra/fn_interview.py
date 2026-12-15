@@ -11,7 +11,7 @@ import re
 from .settings import ROOT
 
 VERSION = 'fn-adaptive-interview-1.1.0'
-GUIDANCE_VERSION = 'fn-interview-guide-1.2.0'
+GUIDANCE_VERSION = 'fn-interview-guide-1.3.0'
 
 # Compact interviewer guidance distilled from the registered FN examples and
 # the corresponding semantic stages in configs/fn_interview.json.  The full
@@ -23,8 +23,10 @@ _PROFILE_PRINCIPLES = {
         'For a new substantive issue, first ask openly for the respondent’s own view; '
         'do not list possible benefits, risks, concerns, information needs, safeguards, '
         'solutions or participation routes before they have had a chance to raise their own. '
-        'Follow the respondent’s own issues. Offer a short balanced set of examples only '
-        'when requested or genuinely needed, and make clear that examples can be rejected '
+        'Follow the respondent’s own issues and give them room to raise other issues. '
+        'After meaningful open exploration, normally broaden reflection with relevant registered topics, '
+        'without waiting for a request for examples. Invite their own priorities, including none or several. '
+        'This is guidance, not a required stage sequence. Make clear suggestions can be rejected '
         'or replaced. Broad agreement with a supplied list is not independent identification '
         'or understanding of every item. Preserve meaningful reasoning and proposals the '
         'respondent adds after a prompt, while noting that the topic was prompted. '
@@ -67,17 +69,32 @@ def flow_key(profile, depth):
     return 'citizen_' + depth if profile == 'citizen' else profile
 
 
-def methodological_guide(profile, depth='short'):
+def methodological_guide(profile, depth='short', *, include_topics=True):
     """Return the compact internal roadmap, without canonical question text."""
     if profile not in _PROFILE_PRINCIPLES:
         return None
     stages = specification()['flows'].get(flow_key(profile, depth), [])
+    from hashlib import sha256
+    key=flow_key(profile,depth)
+    register=json.loads((ROOT/'references/chat-source-register.json').read_text())
+    topics=deepcopy(specification()['topic_suggestions'][key])
+    topic_identity=sha256(json.dumps(topics,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
     return {
+        'topic_guidance_policy':'source-grounded-autonomous-1.0',
+        'registered_topics':topics if include_topics else [],
+        'topic_source':deepcopy(register['sources'][key]) if include_topics else None,
+        'complete_topic_bank_sha256':topic_identity if include_topics else None,
+        'topic_use':('These are possible considerations, not facts about a local service or required sections. '
+                    'Use context-sensitive examples after useful open exploration; explain that they are optional. '
+                    'Invite respondent-selected priorities and substantive reasoning; never infer priorities from agreement. '
+                    'Retain the complete bank identity; selective suggestions are contextual, not a claim of full coverage. '
+                    'Respect someone who wants one topic, declines suggestions or stops. You decide the wording, timing and conclusion.'),
+        'topic_processing': 'authorised' if include_topics else 'withheld_pending_topic_processing_permission',
         'source_version': VERSION,
         'guidance_version': GUIDANCE_VERSION,
         'profile': profile,
         'depth': depth,
-        'principles': _PROFILE_PRINCIPLES[profile],
+        'principles': _PROFILE_PRINCIPLES[profile]+' For every profile, begin with their own views and useful neutral follow-ups. Normally offer relevant additional topics after useful open exploration and invite their priorities, without waiting for a request. Do not treat this as stages to complete or override a wish to stop.',
         'roadmap': [{'id': stage['id'], 'purpose': stage['purpose']} for stage in stages],
     }
 
@@ -428,3 +445,19 @@ class FNInterview:
         return {'version': VERSION, 'stages': stages, 'unresolved_gaps':list(self.unresolved_gaps),
                 'boundary_uncertainty':list(self.boundary_uncertainty),
                 'next_action':self.next_action,'coverage_is_readiness':False}
+
+
+def topic_guidance_allowed(profile,depth,provider):
+    """A separate, explicit processing scope; scoring permission is not reused."""
+    if provider is None or provider.name not in {'openai','anthropic'}:
+        return True
+    import os
+    from hashlib import sha256
+    register=json.loads((ROOT/'references/chat-source-register.json').read_text())
+    source=register['sources'][flow_key(profile,depth)]
+    approved={v.strip().lower() for v in os.getenv('IAM_REMOTE_SCORING_SOURCE_SHA256','').split(',')}
+    return (os.getenv('IAM_REMOTE_TOPIC_GUIDANCE_APPROVED')=='1'
+            and source['sha256'] in approved
+            and sha256((ROOT/'references/private'/source['document']).read_bytes()).hexdigest()==source['sha256']
+            and (getattr(provider,'usage_mode','')!='complimentary_synthetic'
+                 or os.getenv('IAM_SHARED_TOPIC_GUIDANCE_APPROVED')=='1'))

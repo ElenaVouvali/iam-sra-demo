@@ -82,12 +82,13 @@ def restore(chat, body):
     # recoverable. Its transcript and completed assessment remain untouched;
     # subsequent turns use the current prompt.
     if (body['state'].get('architecture_v2') and isinstance(saved_inference, dict)
-            and saved_inference.get('interviewer_prompt') == 'fn-natural-turn-3.0.0'
-            and chat.inference_configuration.get('interviewer_prompt') == 'fn-natural-turn-3.1.0'):
+            and saved_inference.get('interviewer_prompt') in {'fn-natural-turn-3.0.0','fn-natural-turn-3.1.0'}
+            and chat.inference_configuration.get('interviewer_prompt') in {'fn-natural-turn-3.1.0','fn-natural-turn-3.2.0'}):
         old = deepcopy(saved_inference)
         current = deepcopy(chat.inference_configuration)
         old['interviewer_prompt'] = current['interviewer_prompt']
-        if old == current:
+        if old == current and saved_inference['interviewer_prompt'] != current['interviewer_prompt']:
+            body['state'].setdefault('routing_events',[]).append({'event':'interviewer_guidance_upgrade','from':saved_inference['interviewer_prompt'],'to':current['interviewer_prompt'],'historical_results_unchanged':True})
             body['state']['inference_configuration'] = deepcopy(chat.inference_configuration)
     if legacy_snapshot and isinstance(saved_inference, dict):
         old = deepcopy(saved_inference)

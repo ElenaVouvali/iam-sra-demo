@@ -7,7 +7,7 @@ from .privacy import require_safe_data
 from .schemas import Strict
 from .execution_trace import emit
 
-VERSION = 'fn-natural-turn-3.1.0'
+VERSION = 'fn-natural-turn-3.2.0'
 
 
 class NaturalTurn(Strict):
@@ -117,6 +117,10 @@ def run_turn(chat, text, client, indicator_client=None, score_client=None,
     chat._assistant(turn['reply'], act='natural_reply')
     assistant = chat.messages[-1]
     assistant['model_generated'] = True
+    assistant['interviewer_policy'] = VERSION
+    # Receipt of authorised context, not a claim that any topic was offered.
+    guide=getattr(client,'_natural_request',{}).get('guide') or {}
+    assistant['methodology_context']={key:guide[key] for key in ('guidance_version','complete_topic_bank_sha256','topic_source') if guide.get(key) is not None}
     _record_exposure(chat, assistant, turn['reply'], getattr(client, 'knowledge_sources', {}))
     chat.calls += getattr(client, 'last_metrics', {}).get('generation_calls', 1)
     metrics = {'stage': 'natural_turn', 'generation_calls':

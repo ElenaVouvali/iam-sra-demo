@@ -229,7 +229,7 @@ class ConversationClient(LLMTransport):
         self.last_metrics['retrieval_calls'] = 0
         self._natural_collection = collection
         self._natural_system = (ROOT / 'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8')
-        from .fn_interview import methodological_guide
+        from .fn_interview import methodological_guide, topic_guidance_allowed
         profile = request.get('profile')
         payload = {
             'profile': profile,
@@ -238,7 +238,7 @@ class ConversationClient(LLMTransport):
             'established_scope': {key: value for key, value in request.get('scope', {}).items()
                                   if key != 'city' and value and not key.endswith('_status')},
             'current_methodological_focus': request.get('focus'),
-            'guide': methodological_guide(profile, request.get('depth', 'short')) if profile else None,
+            'guide': methodological_guide(profile, request.get('depth', 'short'), include_topics=topic_guidance_allowed(profile,request.get('depth','short'),self.provider)) if profile else None,
             'administrative_help': bool(request.get('administrative_help')),
             'conversation': deepcopy(request.get('conversation', [])),
         }

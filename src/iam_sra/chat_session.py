@@ -269,10 +269,12 @@ def _assessment_failure_category(exc):
     from .exception_diagnostics import category
     code=getattr(exc,'code',None)
     if code=='source_permission':return 'source_permission'
+    if code=='service_busy':return 'rate_limited'
+    if code=='truncated':return 'invalid_output'
     return {'provider_transport':'transport_failure','provider_http_failure':'provider_failure',
             'timeout_or_cancellation':'timeout','budget_exhausted':'budget_exhausted',
             'schema_validation':'invalid_output','privacy_rejection':'privacy_failure',
-            'evidence_validation':'invalid_output'}.get(category(exc),'assessment_failure')
+            'evidence_validation':'invalid_evidence'}.get(category(exc),'assessment_failure')
 
 
 class ChatSession:
@@ -2217,7 +2219,8 @@ class ChatSession:
             try:
                 from .assessment_evidence import POLICY_VERSION as evidence_review_policy
                 if ((self.assessment_evidence_review or {}).get('status') == 'completed'
-                        and (self.assessment_evidence_review or {}).get('policy_version')==evidence_review_policy and not any(
+                        and (self.assessment_evidence_review or {}).get('policy_version')==evidence_review_policy
+                        and {r['evidence_id'] for r in self.assessment_evidence_review.get('messages',[])}.issubset({r['id'] for r in self.messages if r.get('role')=='respondent' and r.get('active')}) and not any(
                         row.get('evidence_status') == 'candidate_unreviewed'
                         for row in self.respondent_messages())):
                     reviewed = self.active_evidence()
@@ -2346,7 +2349,8 @@ class ChatSession:
                     }.get(field,'The scoring step did not produce a valid evidence-grounded result, so no numeric result is shown.')
                     self.suggestion.update(status='unavailable', explanation='A valid provisional profile judgment is unavailable. Your original words are retained.',
                                            gaps=[participant_reason],
-                                           scoring_outcome='invalid_model_output' if code in {'schema','evidence'} else 'scoring_model_error',
+                                           scoring_outcome='assessment_unavailable_'+('invalid_evidence' if code=='evidence' else 'rate_limited' if code=='service_busy' else _assessment_failure_category(exc)),
+                                           evidence_sufficiency='not_judged', failure_code=code, validation_field=field,
                                            considered_evidence_ids=[m['id'] for m in originals])
                     if model_estimate:
                         self.suggestion['model_estimate']=model_estimate
@@ -2460,8 +2464,9 @@ class ChatSession:
                     text=result.get('explanation') or 'The conversation did not establish enough relevant evidence for a defensible provisional level.'
                 text += ' Is there anything you would like to add or correct? You can say “no changes” to finish.'
             self._assistant(text, act='result_review')
-            if self._has_model_score():
-                self._assistant('Your self-assessment',act='self_assessment_scale')
+            if self.profile:
+                self.review_step='self_assessment'
+                self._assistant('Your independent self-assessment · you can choose a level, remain unsure or finish without choosing.',act='self_assessment_scale')
             return
         if not self._has_model_score():
             estimate=(self.suggestion or {}).get('model_estimate')
@@ -2594,6 +2599,23 @@ class ChatSession:
     def _fn_review(self, text, score_client=None):
         value=text.strip().casefold().rstrip('.!')
         empty=value in {'no changes','nothing to add','no additional facts','nothing','no'}
+        if self.profile and (re.search(r'\bscale\b',value) or re.search(r'\b(?:what is|explain|describe) (?:the )?level [1-9]\b',value) or re.search(r'\b(?:choose|pick) my own level\b',value)):
+            self._user(text,False,'scale_request')
+            level=re.search(r'\blevel ([1-9])\b',value)
+            anchors=self._rubric()['anchors']
+            selected=[a for a in anchors if level and a['level']==int(level[1])] if level else anchors
+            if level:
+                self._assistant('\n\n'.join(f"{a['level']} · {a['label']}\n{a['description']}" for a in selected),act='assessment_scale_answer')
+            else:
+                self._assistant('Here is the registered readiness scale. You can choose your own level or remain unsure. This is separate from any automatic result.',act='scale_disclosure')
+                self.messages[-1]['scale']=self._rubric()
+            return
+        if self.profile and re.search(r'\b(?:why|reason|how come)\b',value) and re.search(r'\b(?:no score|unavailable|no result|not produced|fail|failed)\b',value):
+            self._user(text,False,'assessment_status_request')
+            result=self.suggestion or {}
+            status=result.get('status')
+            self._assistant(('Processing did not produce a valid assessment. This is not a finding of low readiness. Your answers remain recorded; an authorised operator can retry only the assessment.' if status=='unavailable' else result.get('explanation','No automatic assessment is available.'))+' You can still review the registered scale and choose your own level.',act='assessment_status')
+            return
         if _assessment_question(text) and self.review_step in {
                 None,'self_assessment','self_assessment_reason','result_reason','explanation',
                 'estimate_reason','detail','outstanding'}:
@@ -2616,7 +2638,7 @@ class ChatSession:
                         self.participant_review['validation']='respondent_agrees_with_estimate' if same else 'respondent_disagrees_with_estimate'
                     self.participant_review['status']='pending_human_review'
                 self.stage='ended';self.stop_reason='respondent_review_complete'
-                self._assistant('Thank you. Your agreement or disagreement and reason are recorded separately from the interview evidence. The provisional score is unchanged; download a copy to keep your record.',act='end')
+                self._assistant('Thank you. Your self-assessment and reason are recorded separately from the interview evidence. Any automatic assessment remains unchanged; download a copy to keep your record.',act='end')
                 return
             if empty:
                 self._user(text,False,'review_completion')
@@ -2644,7 +2666,14 @@ class ChatSession:
             return
         if self.stage=='review' and self.review_step=='self_assessment':
             is_unsure=value in {'unsure','not sure','e','i am not sure','i’m not sure'}
-            match=re.fullmatch(r'(?:level\s*)?([1-9])(?:\s*[—:-].*)?',text.strip(),re.I)
+            match=re.fullmatch(r'(?:(?:i (?:choose|prefer|would choose)|my level is)\s+)?(?:level\s*)?([1-9])(?:\s*[—:-].*)?[.!]?',text.strip(),re.I)
+            if empty:
+                self._user(text,False,'review_completion'); self.stage='ended'; self.stop_reason='respondent_review_complete'
+                self._assistant('Thank you. Your original answers and any assessment outcome are retained without a participant-selected level.',act='end'); return
+            if not match:
+                options=re.findall(r'\b(?:level|choose|prefer)\s*(?:level\s*)?([1-9])\b',text,re.I)
+                if len(set(options))==1 and not re.search(r'\b(?:or|maybe)\s+(?:level\s*)?[1-9]\b',text,re.I):
+                    match=re.match(r'([1-9])',options[0])
             if not match and not is_unsure:
                 self._user(text,False,'self_assessment_invalid_choice')
                 self._assistant('Please choose one of the nine levels shown above, or choose “I am not sure”.',act='self_assessment_scale')
@@ -2652,11 +2681,11 @@ class ChatSession:
             preferred=int(match[1]) if match else None
             row=self._user(text,False,'participant_self_assessment')
             estimate_only=(not self._has_model_score() and bool((self.suggestion or {}).get('model_estimate')))
-            same=preferred==self.suggestion.get('level') if preferred is not None and not estimate_only else None
+            same=preferred==self.suggestion.get('level') if preferred is not None and self._has_model_score() and not estimate_only else None
             self.participant_review={'text':row['text'],'response_id':row['id'],
                 'choice':('same_level' if same is True else 'different_level' if same is False else
                     'same_as_unvalidated_estimate' if estimate_only and preferred==self.suggestion['model_estimate'].get('level') else
-                    'different_from_unvalidated_estimate' if estimate_only and preferred is not None else 'uncertain'),
+                    'different_from_unvalidated_estimate' if estimate_only and preferred is not None else 'independent_level' if preferred is not None else 'uncertain'),
                 'validation':'respondent_self_assessment_recorded','status':'pending_human_review',
                 'preferred_level':preferred,'self_assessment_anchor_id':next((a['id'] for a in self._rubric()['anchors'] if a['level']==preferred),None) if preferred is not None else None,
                 'self_assessment_is_readiness_evidence':False,'independent_validation':False,
@@ -3056,18 +3085,15 @@ class ChatSession:
                 'messages': deepcopy(participant_messages), 'pending_comparison': deepcopy(self.pending_comparison),
                 'summary': self._summary() if self.stage in {'summary','review','review_addition'} or (self.stage=='ended' and self.participant_review and not self.partial) else [],
                 'scale': self._rubric() if self.profile and not educational_exit and (self.stage in {'review','review_addition','ended'} or any(e.get('kind')=='reference_scale' for e in self.exposures)) else None,
-                'suggestion': deepcopy(self.suggestion), 'self_assessment_available':self.stage=='review' and self._has_numeric_result(), 'participant_review': deepcopy(self.participant_review),
+                'suggestion': deepcopy(self.suggestion), 'self_assessment_available':self.stage=='review' and bool(self.profile), 'participant_review': deepcopy(self.participant_review),
                 'reviewer_feedback':deepcopy(self.reviewer_feedback),
                 'question_feedback':question_feedback_records(self.messages,self.question_feedback),
                 'initial_suggestion': deepcopy(self.initial_results[0]['suggestion']) if self.initial_results and self.participant_review else None,
                 'assisted': self.assisted,
                 'completion': {'conversation': self.stage == 'ended', 'partial':self.partial,
                                'termination_reason':self.stop_reason,
-                               'methodological_progression':('incomplete' if not self.profile or
-                                   (self.fn.model_led_unconsidered_stages(self.profile,self.depth,self.concerns)
-                                    if self.fn.strategy=='model_led_fn' else
-                                    self.fn.next(self.profile,self.depth,self.concerns))
-                                   else 'goals_explored'),
+                               'methodological_progression':('retrospective_review_required' if self.architecture_v2 else
+                                   ('incomplete' if not self.profile or (self.fn.model_led_unconsidered_stages(self.profile,self.depth,self.concerns) if self.fn.strategy=='model_led_fn' else self.fn.next(self.profile,self.depth,self.concerns)) else 'goals_explored')),
                                'evidence_sufficiency': 'unassessed' if educational_exit else (self.suggestion or {}).get('evidence_sufficiency', 'pending_after_new_evidence' if self.initial_results else 'not_judged'),
                                'participant_review': 'provided' if self.participant_review else 'not_provided',
                                'review': (self.participant_review or {}).get('status', 'not_reviewed')}}

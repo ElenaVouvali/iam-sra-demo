@@ -58,7 +58,7 @@ class ProfileCitation(Strict):
 
 
 def transcript_review_schema(payload):
-    from .assessment_evidence import TranscriptReview, ScopeReference
+    from .assessment_evidence import TranscriptReview, ScopeReference, TopicPrompt
     schema = TranscriptReview.model_json_schema()
     ids = list(payload['respondent_ids'])
     schema['$defs']['MessageReview']['properties']['evidence_id']['enum'] = ids
@@ -76,6 +76,7 @@ def transcript_review_schema(payload):
     scope_schema['properties']['field']['enum']=fields
     scope_schema['properties']['evidence_ids']['items']['enum']=ids
     schema['properties']['scope']['items']=scope_schema
+    schema['properties']['topic_prompts']['items']=TopicPrompt.model_json_schema()
     return schema
 
 
@@ -180,9 +181,9 @@ def parse_profile_match(raw):
             raise AssessmentError('Profile assessment is not valid structured output.',code='schema') from None
     if not isinstance(raw,dict):
         raise AssessmentError('Profile assessment must be an object.',code='schema')
-    # These fields belonged to the prior contract. Ignore them if an offline
-    # fixture or cached result still contains them; none affects the judgment.
-    legacy={'alternative_anchor_id','consistency_check','consistency_evidence_ids'}
+    # Ignore retired/derived metadata on revalidation, never respondent refs or
+    # quotes: citations and adjacent anchors are resolved and checked again.
+    legacy={'alternative_anchor_id','consistency_check','consistency_evidence_ids','_citation_quote_resolved_ids'}
     try:
         return ProfileMatch.model_validate({key:value for key,value in raw.items() if key not in legacy})
     except Exception as exc:
@@ -202,14 +203,12 @@ def validate_profile_match(raw, payload):
     anchors={a['id']:a for a in payload['anchors']}
     evidence={e['id']:e['text'] for e in payload['originals']}
     selected=value.selected_anchor_id
+    if selected is not None and selected not in anchors:
+        raise AssessmentError('Unsupported or incomplete profile selection.',code='evidence',field='selected_anchor_id')
+    if selected is not None and (value.material_conflict or value.evidence_incomplete):
+        value=value.model_copy(update={'selected_anchor_id':None,'boundary_direction':None,'citations':[],'boundary':None})
+        selected=None
     if selected is not None:
-        if selected not in anchors:
-            raise AssessmentError('Unsupported or incomplete profile selection.',code='evidence',field='selected_anchor_id')
-        if value.material_conflict or value.evidence_incomplete:
-            result = value.model_dump()
-            result.update(selected_anchor_id=None, boundary_direction=None,
-                          citations=[], boundary=None)
-            return result
         if not value.citations:
             raise AssessmentError('A provisional selection needs respondent evidence references.',code='evidence',field='citations')
         if value.boundary_direction not in {'higher','lower'}:
@@ -303,7 +302,13 @@ class ChatScoreClient(ConversationClient):
             'environment where stated. Return '
             'only message IDs and scope field references; do not generate quotations, summaries or new facts. If a '
             'scope field is not explicit, omit it. Do not infer missing scope. If optional scope annotations are '
-            'uncertain, omit them; do not weaken valid testimony decisions.'
+            'uncertain, omit them; do not weaken valid testimony decisions. '
+            'When registered_topic_context is available, optionally annotate explicit interviewer-introduced topics '
+            'in topic_prompts using interviewer message IDs and zero-based registered topic indices. This is '
+            'retrospective navigation observation, never respondent evidence, prior knowledge or proof of coverage. '
+            'A suggested topic is not factual information; post_information_reasoning requires actual supplied '
+            'information, not simply a topic prompt. Do not assign understanding from broad endorsement. '
+            'If uncertain about a mapping, omit it. No quote text or new facts are needed.'
         )
         schema = transcript_review_schema(payload)
         def validate(raw):
@@ -318,7 +323,7 @@ class ChatScoreClient(ConversationClient):
             scope=raw.get('scope',[])
             if not isinstance(scope,list):scope=[]
             from .assessment_evidence import normalise_origin_fields
-            review = TranscriptReview.model_validate({'messages':normalise_origin_fields(raw.get('messages')), 'scope':scope})
+            review = TranscriptReview.model_validate({'messages':normalise_origin_fields(raw.get('messages')), 'scope':scope, 'topic_prompts':[row for row in raw.get('topic_prompts',[]) if isinstance(row,dict)][:40] if isinstance(raw.get('topic_prompts',[]),list) else []})
             return review.model_dump()
         with self.inference_lock(), httpx.Client(trust_env=False) as client:
             return self._request(client, 'chat_evidence_review', system, payload, schema, validate,

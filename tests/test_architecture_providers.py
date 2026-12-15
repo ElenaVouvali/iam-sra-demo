@@ -108,3 +108,60 @@ def test_usage_snapshot_uses_configured_rates_for_estimated_spend():
     assert usage['estimated_usage_usd'] == pytest.approx(.002)
     assert usage['attempts_last_minute'] == 1
     assert usage['reserved_tokens_last_minute'] == 2000
+
+
+def test_candidate_cost_reservations_are_durable_and_settle_only_successes(tmp_path):
+    journal = tmp_path / 'shared-usage.sqlite'
+    journal.touch(mode=0o600)
+    limits = dict(candidate_budget_id='candidate-personal-v1', candidate_max_requests=2,
+                  candidate_max_units=1000, candidate_max_usd=.03,
+                  candidate_input_usd_per_million=12.5,
+                  candidate_output_usd_per_million=45)
+    first = UsageBudget(6, 100000, 1000000, max_requests=200, interview_requests=50,
+                        daily_tokens=1000000, journal=journal, **limits)
+    reservation_id = first.reserve(500, request_bytes=100, output_tokens=100)
+    assert reservation_id
+    before = first.snapshot()['candidate_budget']
+    assert before['reserved_attempts'] == 1
+    assert before['reserved_units'] == 500
+    assert before['reserved_usd'] == pytest.approx((1124 * 12.5 + 100 * 45) / 1_000_000 * 1.25, abs=1e-6)
+
+    # A restarted process sees the same candidate allowance in the shared journal.
+    restarted = UsageBudget(6, 100000, 1000000, max_requests=200, interview_requests=50,
+                            daily_tokens=1000000, journal=journal, **limits)
+    with pytest.raises(AssessmentError, match='spending reservation'):
+        restarted.reserve(500, request_bytes=100, output_tokens=2400)
+    assert restarted.snapshot()['candidate_budget']['reserved_attempts'] == 1
+
+    # A known successful response releases only its unused conservative reserve.
+    first.record(NS(input_tokens=80, output_tokens=50), candidate_request_id=reservation_id)
+    settled = first.snapshot()['candidate_budget']
+    assert settled['reserved_usd'] == pytest.approx((80 * 12.5 + 50 * 45) / 1_000_000 * 1.25, abs=1e-6)
+    restarted.reserve(500, request_bytes=100, output_tokens=100)
+    with pytest.raises(AssessmentError, match='request allowance'):
+        restarted.reserve(1, request_bytes=1, output_tokens=1)
+
+
+def test_candidate_usd_cap_fails_closed_without_a_durable_journal():
+    with pytest.raises(ValueError, match='shared journal'):
+        UsageBudget(6, 100000, 1000000, candidate_budget_id='candidate',
+                    candidate_max_requests=40, candidate_max_units=1000000,
+                    candidate_max_usd=3, candidate_input_usd_per_million=12.5,
+                    candidate_output_usd_per_million=45)
+
+
+def test_openai_response_keeps_only_safe_rate_limit_headers():
+    body = NS(status='completed', output=[NS(type='message', content=[])], output_text='{"ok":true}',
+              usage=NS(input_tokens=12, output_tokens=4), model='gpt-5.6-sol', id='resp_test')
+    raw = NS(headers={'x-ratelimit-limit-requests':'5000',
+                      'x-ratelimit-limit-project-tokens':'1000000',
+                      'authorization':'Bearer must-not-be-retained'}, parse=lambda: body)
+    sdk = NS(responses=NS(with_raw_response=NS(create=lambda **_: raw)))
+    sdk.with_options = lambda **kwargs: sdk
+    provider = HostedProvider('openai','gpt-5.6-sol',sdk,UsageBudget(6,100000,1000000))
+    generation = provider.generate('Answer safely.','Synthetic question.',max_tokens=80,
+                                   deadline=time.monotonic()+2)
+    assert generation.rate_limit_headers == {
+        'x-ratelimit-limit-requests':'5000',
+        'x-ratelimit-limit-project-tokens':'1000000',
+    }

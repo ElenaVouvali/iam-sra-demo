@@ -313,3 +313,16 @@ test('post-review UX feedback is optional and sent through the separate feedback
   assert.equal(ui.all().some(n=>n.type==='textarea' && n.props.id==='reviewer-feedback'),false)
  } finally { ui.unmount() }
 })
+
+test('registered scale remains visible when automatic assessment is unavailable', async () => {
+ const initial=snapshot([],true)
+ initial.chat.stage='review'
+ initial.chat.suggestion={status:'unavailable',level:null,explanation:'Processing was unavailable.'}
+ initial.chat.scale={anchors:Array.from({length:9},(_,i)=>({level:i+1,label:`Registered level ${i+1}`,description:`Exact scale description ${i+1}`}))}
+ initial.chat.messages.push({id:'m4',role:'assistant',act:'self_assessment_scale',text:'Choose independently or remain unsure.'})
+ const ui=await mount(initial)
+ try {
+  for(let level=1;level<=9;level++)assert.ok(ui.text().includes(`Exact scale description ${level}`))
+  assert.ok(ui.byId('chat-message'))
+ } finally {ui.unmount()}
+})

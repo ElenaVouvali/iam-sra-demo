@@ -30,8 +30,14 @@ class ScopeReference(Strict):
     evidence_ids: list[str] = Field(min_length=1, max_length=6)
 
 
+class TopicPrompt(Strict):
+    message_id: str
+    topic_indices: list[int] = Field(min_length=1,max_length=6)
+
+
 class TranscriptReview(Strict):
     messages: list[MessageReview] = Field(max_length=120)
+    topic_prompts: list[dict] = Field(default_factory=list,max_length=40)
     # Scope is useful metadata, but must not invalidate otherwise usable
     # testimony. Each scope row is validated independently below.
     scope: list[dict] = Field(default_factory=list, max_length=8)
@@ -66,6 +72,8 @@ def review_transcript(client, chat):
                   or row.get('objective_id') not in {'perspective', 'area', 'citizen_duration'}]
     if not candidates:
         chat.assessment_evidence_review = {
+            'topic_exposures':[],
+            'topic_observation_policy':'fn-topic-observation-1.0.0',
             'status': 'completed', 'policy_version':POLICY_VERSION,
             'profile': chat.profile, 'messages': [], 'scope': [],
             'source': 'screened_original_transcript', 'revision': chat.revision,
@@ -90,6 +98,10 @@ def review_transcript(client, chat):
     } for row in chat.messages if row.get('role') in {'respondent', 'assistant'}]
     payload = {'profile': chat.profile, 'depth': chat.depth, 'scope_context': chat.context,
                'respondent_ids': sorted(candidate_ids), 'transcript': transcript}
+    from .fn_interview import methodological_guide, topic_guidance_allowed
+    allowed=topic_guidance_allowed(chat.profile,chat.depth,getattr(client,'provider',None))
+    guide=methodological_guide(chat.profile,chat.depth,include_topics=allowed)
+    payload['registered_topic_context']={key:guide[key] for key in ('registered_topics','topic_source','complete_topic_bank_sha256')}
     emit('assessment.evidence_review', 'started', 'transcript_sent_for_assessment_review',
          data={'profile': chat.profile, 'respondent_ids': sorted(candidate_ids),
                'transcript': transcript}, component='assessment_evidence.review_transcript')
@@ -106,7 +118,7 @@ def review_transcript(client, chat):
         ignored_scope_rows=sum(not isinstance(item,dict) for item in raw_scope)
         try:
             result=TranscriptReview.model_validate({'messages':normalise_origin_fields(result.get('messages')),
-                'scope':[item for item in raw_scope if isinstance(item,dict)]}).model_dump()
+                'scope':[item for item in raw_scope if isinstance(item,dict)], 'topic_prompts':[row for row in result.get('topic_prompts',[]) if isinstance(row,dict)][:40] if isinstance(result.get('topic_prompts',[]),list) else []}).model_dump()
         except ValidationError:
             raise AssessmentError('Transcript review did not match the evidence-reference contract.',
                                   code='schema',field='messages') from None
@@ -162,7 +174,24 @@ def review_transcript(client, chat):
             chat.context.setdefault('scope_evidence_ids', {})[field] = scope_ids[field]
         if scope:
             chat.context['scope_status'] = 'respondent_described'
+        observations=[]
+        messages={row['id']:row for row in chat.messages}
+        chronology={row['id']:i for i,row in enumerate(chat.messages)}
+        for raw in result.get('topic_prompts',[]):
+            try: observed=TopicPrompt.model_validate(raw)
+            except ValidationError: continue
+            message=messages.get(observed.message_id)
+            topics=guide['registered_topics']
+            if not message or message['role']!='assistant' or any(i<0 or i>=len(topics) for i in observed.topic_indices):continue
+            observations.append({'message_id':message['id'],'chronology':chronology[message['id']],
+                'topic_references':[{'index':i,'label':topics[i]} for i in observed.topic_indices],
+                'source_identity':guide['topic_source'],'topic_bank_sha256':guide['complete_topic_bank_sha256'],
+                'kind':'retrospective_topic_prompt_annotation','newly_supplied_information':False,
+                'prior_knowledge':False,'readiness_evidence':False,
+                'mapping_status':'model_reviewed_not_independently_verified'})
         chat.assessment_evidence_review = {
+            'topic_exposures':sorted(observations,key=lambda row:row['chronology']),
+            'topic_observation_policy':'fn-topic-observation-1.0.0',
             'status': 'completed', 'policy_version':POLICY_VERSION, 'profile': chat.profile,
             'messages': [{'evidence_id': key, **value} for key, value in accepted.items()],
             'scope': [{'field': field, 'evidence_ids': scope_ids[field]} for field in scope],
