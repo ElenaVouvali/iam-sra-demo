@@ -32,6 +32,8 @@ LAUNCH = ['scripts/start-observable-assistant.py', '--mode', 'openai', '--author
           '--runtime', '.runtime/partner-testing', '--approve-profile-scoring', 'all']
 RECOVERY_BASELINE = 'a21e2d220aa20a21823c7aa6b8e142789d823ec5'
 RECOVERY_REPOSITORY_BLOB = '597bb745a1d20c9b8dd6cdd356a347857dfe876b'
+REUSABLE_ACCESS_BASELINE = 'b6095d6ef4ee5c977e9f5c997399903bd09be20e'
+REUSABLE_ACCESS_REPOSITORY_BLOB = '2c76f2e452d2c258f968593260a2bd83372389f9'
 
 
 def require(value, message):
@@ -181,8 +183,12 @@ def runtime_transition(previous, target):
              'scripts/start-observable-assistant.py','configs/gunicorn_api.py']
     changed=[path for path in guarded if git('rev-parse',f'{previous}:{path}')!=git('rev-parse',f'{target}:{path}')]
     if not changed:return
-    require(changed==['src/iam_sra/api/session_repository.py'] and previous==RECOVERY_BASELINE
-            and git('rev-parse',f'{target}:src/iam_sra/api/session_repository.py')==RECOVERY_REPOSITORY_BLOB,
+    exact_repository_transition=(changed==['src/iam_sra/api/session_repository.py'] and
+        ((previous==RECOVERY_BASELINE and
+          git('rev-parse',f'{target}:src/iam_sra/api/session_repository.py')==RECOVERY_REPOSITORY_BLOB) or
+         (previous==REUSABLE_ACCESS_BASELINE and
+          git('rev-parse',f'{target}:src/iam_sra/api/session_repository.py')==REUSABLE_ACCESS_REPOSITORY_BLOB)))
+    require(exact_repository_transition,
             'Runtime/launcher compatibility changed; review migration separately')
 
 

@@ -39,6 +39,21 @@ def test_only_exact_additive_recovery_repository_transition_is_allowed():
             d.runtime_transition('another-base',target)
 
 
+def test_only_exact_reusable_access_repository_transition_is_allowed():
+    previous=d.REUSABLE_ACCESS_BASELINE
+    target='verified-reusable-access-target'
+    def show(*args):
+        revision_path=args[-1]
+        revision,path=revision_path.split(':',1)
+        if path=='src/iam_sra/api/session_repository.py':
+            return d.REUSABLE_ACCESS_REPOSITORY_BLOB if revision==target else 'baseline-blob'
+        return 'same-blob'
+    with patch.object(d,'git',side_effect=show):
+        d.runtime_transition(previous,target)
+        with pytest.raises(RuntimeError,match='compatibility changed'):
+            d.runtime_transition('another-base',target)
+
+
 def test_process_identity_mismatch_never_sends_signal():
     with patch.object(d, 'owned', return_value={'launcher_pid': 999}), patch.object(d.os, 'kill') as kill:
         with pytest.raises(RuntimeError, match='identity changed'):
