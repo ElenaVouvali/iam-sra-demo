@@ -23,6 +23,29 @@ Frontend assets and previous commit/environment are staged before shutdown. Only
 The fixed HTTPS partner link stays:
 `https://fiona-postallantoic-botchily.ngrok-free.dev/chat`
 
+## Reusable access for reconstructed interviews
+
+Recovery-import codes are single-use. For an already reconstructed session
+that must be reopened after operator testing, issue a separate reusable,
+session-bound access code only after deploying the release that supports
+`session_access` recovery claims:
+
+```bash
+scripts/issue-recovery-access-code.py \
+  --database .runtime/partner-testing/sessions.sqlite \
+  --session-id <reconstructed-session-id> \
+  --credential-out /home/elvouvali/IAM_CC/private-recovery/<participant>-access-code.txt \
+  --expires-hours 24
+```
+
+The credential is stored hashed in SQLite and written once to a new `0600`
+file in an owner-only directory. It can be reused until expiry or revocation.
+Each use transfers browser ownership to that browser and invalidates the prior
+browser cookie for that session; do not use it to switch devices while another
+participant is actively answering. Revoke a reusable code using the existing
+operator revoke option, supplying the private credential file. Never place the
+code in a URL, log, issue, or Git commit.
+
 The healthy existing ngrok process, domain, configuration and access policy are never changed. If that verified tunnel is absent/unhealthy, checks fail closed: restore its existing authenticated tmux tunnel using the original private configuration, then rerun. This script deliberately does not guess tunnel authentication or generate a new domain.
 
 ## Rollback

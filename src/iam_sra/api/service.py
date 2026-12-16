@@ -307,7 +307,7 @@ class AssessmentService:
             return self._view(record)
 
     def claim_recovery(self, owner, token_hash):
-        """Claim and persist one export recovery package exactly once."""
+        """Claim an import once or reauthorize an existing recovered session."""
         if not self.repository:
             raise APIError('not_found',404)
         with self.lock:
@@ -315,6 +315,23 @@ class AssessmentService:
             payload=self.repository.recovery_payload(token_hash)
             if payload is None:
                 raise APIError('not_found',404)
+            if payload.get('recovery_kind')=='session_access':
+                sid=payload.get('session_id')
+                record=self.records.get(sid)
+                if (not record or record.busy or record.retry or record.preview or
+                        record.engine.withdrawn or record.engine.stage=='ended'):
+                    raise APIError('not_found',404)
+                owner_hash=self._owner_key(owner)
+                version=self.repository.rebind_session_owner(token_hash,sid,owner_hash,record.owner,record.version)
+                if version is None:
+                    raise APIError('not_found',404)
+                self._invalidate(record)
+                record.owner=owner_hash
+                record.version=version
+                record.touched=self.clock()
+                record.view=self.adapter.present(record.engine,sid,version)
+                record.view['version']=version
+                return self._view(record)
             if len(self.records)>=self.capacity:
                 raise APIError('capacity',503)
             sid=str(uuid4())

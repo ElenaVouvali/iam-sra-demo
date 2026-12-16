@@ -225,6 +225,58 @@ class SessionRepository:
             except sqlite3.IntegrityError:
                 raise ValueError('This authorised export already has an active or claimed recovery.') from None
 
+    def create_session_access_claim(self, token_hash, session_id, expires_at):
+        """Issue a reusable, session-bound credential for a restored interview."""
+        now=time.time()
+        payload={'recovery_kind':'session_access','session_id':session_id}
+        source_key=sha256(f'session-access:{session_id}:{token_hash}'.encode()).hexdigest()
+        with self._db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            session_row=db.execute('SELECT created_at,touched_at,body FROM fn_session WHERE id=?',(session_id,)).fetchone()
+            if session_row is None:
+                raise ValueError('The recovery session is unavailable.')
+            body=json.loads(session_row[2]); state=body.get('state',{})
+            recovery_state=(state.get('developer_notes') or {}).get('_iam_sra_recovery_state') or {}
+            provenance=recovery_state.get('reconstruction_provenance')
+            if (state.get('withdrawn') or state.get('stage')=='ended' or
+                    state.get('profile') not in {'citizen','organisational','technical'} or
+                    body.get('pending') or body.get('preview') or body.get('retry') or
+                    not isinstance(provenance,dict) or not provenance.get('original_session_id')):
+                raise ValueError('The recovery session is not eligible for access-code issue.')
+            for existing in db.execute('SELECT payload,expires_at FROM fn_recovery_claim WHERE claimed_at IS NULL OR payload<>\'{}\''):
+                try: old=json.loads(existing[0])
+                except (TypeError,ValueError):continue
+                if (old.get('recovery_kind')=='session_access' and old.get('session_id')==session_id
+                        and existing[1]>now):
+                    raise ValueError('This session already has an active reusable access code.')
+            try:
+                db.execute('INSERT INTO fn_recovery_claim (token_hash,source_key,payload,created_at,expires_at) VALUES (?,?,?,?,?)',
+                    (token_hash,source_key,json.dumps(payload,separators=(',',':')),now,expires_at))
+            except sqlite3.IntegrityError:
+                raise ValueError('This access credential already exists.') from None
+
+    def rebind_session_owner(self, token_hash, session_id, owner, previous_owner, version, now=None):
+        """Atomically let a reusable recovery code bind a browser to its existing session."""
+        now=time.time() if now is None else now
+        with self._db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            claim=db.execute('SELECT payload,expires_at,claimed_session_id FROM fn_recovery_claim WHERE token_hash=?',(token_hash,)).fetchone()
+            if claim is None or claim[1]<=now or claim[2] not in (None,session_id):return None
+            try:payload=json.loads(claim[0])
+            except (TypeError,ValueError):return None
+            if payload!={'recovery_kind':'session_access','session_id':session_id}:return None
+            record=db.execute('SELECT owner_hash,session_version,body FROM fn_session WHERE id=?',(session_id,)).fetchone()
+            if record is None or record[0]!=previous_owner or record[1]!=version:return None
+            body=json.loads(record[2])
+            if body.get('pending') or body.get('preview') or body.get('retry'):return None
+            next_version=version+1
+            changed=db.execute('UPDATE fn_session SET owner_hash=?,updated_at=?,touched_at=?,session_version=? WHERE id=? AND owner_hash=? AND session_version=?',
+                (owner,now,now,next_version,session_id,previous_owner,version)).rowcount
+            if changed!=1:return None
+            db.execute('UPDATE fn_recovery_claim SET claimed_at=?,claimed_session_id=? WHERE token_hash=?',
+                (now,session_id,token_hash))
+            return next_version
+
     def prune_recovery_claims(self, now=None):
         with self._db() as db:
             return db.execute('DELETE FROM fn_recovery_claim WHERE claimed_session_id IS NULL AND expires_at<=?',
@@ -245,21 +297,35 @@ class SessionRepository:
 
     def recovery_claim_valid(self, token_hash):
         with self._db() as db:
-            db.execute('DELETE FROM fn_recovery_claim WHERE claimed_session_id IS NULL AND expires_at<=?',(time.time(),))
-            return db.execute('SELECT 1 FROM fn_recovery_claim WHERE token_hash=? AND claimed_at IS NULL AND expires_at>?',
-                              (token_hash,time.time())).fetchone() is not None
+            now=time.time()
+            db.execute('DELETE FROM fn_recovery_claim WHERE claimed_session_id IS NULL AND expires_at<=?',(now,))
+            row=db.execute('SELECT payload,claimed_at,expires_at FROM fn_recovery_claim WHERE token_hash=?',(token_hash,)).fetchone()
+            if row is None or row[2]<=now:return False
+            try:payload=json.loads(row[0])
+            except (TypeError,ValueError):return False
+            return payload.get('recovery_kind')=='session_access' or row[1] is None
 
     def recovery_payload(self, token_hash):
         with self._db() as db:
-            db.execute('DELETE FROM fn_recovery_claim WHERE claimed_session_id IS NULL AND expires_at<=?',(time.time(),))
-            row=db.execute('SELECT payload FROM fn_recovery_claim WHERE token_hash=? AND claimed_at IS NULL AND expires_at>?',
-                           (token_hash,time.time())).fetchone()
-        return json.loads(row[0]) if row else None
+            now=time.time()
+            db.execute('DELETE FROM fn_recovery_claim WHERE claimed_session_id IS NULL AND expires_at<=?',(now,))
+            row=db.execute('SELECT payload,claimed_at,expires_at FROM fn_recovery_claim WHERE token_hash=?',(token_hash,)).fetchone()
+        if row is None or row[2]<=now:return None
+        try:payload=json.loads(row[0])
+        except (TypeError,ValueError):return None
+        if payload.get('recovery_kind')=='session_access' or row[1] is None:return payload
+        return None
 
     def revoke_recovery_claim(self, token_hash):
         with self._db() as db:
-            return db.execute('UPDATE fn_recovery_claim SET claimed_at=?,payload="{}",source_key=NULL WHERE token_hash=? AND claimed_at IS NULL',
-                              (time.time(),token_hash)).rowcount==1
+            row=db.execute('SELECT payload,claimed_at FROM fn_recovery_claim WHERE token_hash=?',(token_hash,)).fetchone()
+            if row is None:return False
+            reusable=False
+            try:reusable=json.loads(row[0]).get('recovery_kind')=='session_access'
+            except (TypeError,ValueError):pass
+            if row[1] is not None and not reusable:return False
+            return db.execute('UPDATE fn_recovery_claim SET claimed_at=?,expires_at=?,payload="{}",source_key=NULL WHERE token_hash=?',
+                              (time.time(),time.time(),token_hash)).rowcount==1
 
     def consume_recovery_and_save(self, token_hash, sid, owner, created, version, body):
         now=time.time()

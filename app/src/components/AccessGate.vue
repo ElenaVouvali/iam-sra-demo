@@ -28,7 +28,7 @@ async function unlock(){
 <template>
 <section class="access-gate">
 <h1>Private synthetic interview</h1>
-<p>{{ recoveryMode ? 'Enter your private, single-use recovery code. It opens only your recovered interview.' : 'Use the interview access credential supplied by your operator.' }} Never enter a provider API key here.</p>
+<p>{{ recoveryMode ? 'Enter your private access code for this recovered interview. You can reuse it until it expires. Opening it in another browser moves access to that browser.' : 'Use the interview access credential supplied by your operator.' }} Never enter a provider API key here.</p>
 <p v-if="checking" role="status">Checking this browser for an already opened interview…</p>
 <form @submit.prevent="unlock">
 <label for="interview-access">{{ recoveryMode ? 'Recovery code' : 'Interview access credential' }}</label>

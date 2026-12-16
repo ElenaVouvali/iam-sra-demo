@@ -86,24 +86,28 @@ def create_app(config=None, *, service=None):
     def boundary():
         if request.environ.get('wsgi.multiprocess'):
             raise APIError('deployment', 503)
-        if (provider and provider.name in {'openai', 'anthropic'} and not session.get('synthetic_access')
+        if (provider and provider.name in {'openai', 'anthropic'}
                 and request.endpoint not in {'export_research_session', 'hosted_usage', 'developer_trace', 'developer_note', 'developer_replay', 'developer_status', 'developer_assessment_retry', 'developer_assessment_permissions', 'developer_assessment_result', 'developer_job'}):
             expected = 'Bearer ' + os.environ['IAM_SRA_SYNTHETIC_ACCESS_TOKEN']
             supplied=request.headers.get('Authorization', '')
-            if not secrets.compare_digest(expected,supplied):
-                # A pending single-use recovery code bootstraps a browser via
-                # capabilities, then the same cookie and CSRF token authorize
-                # its claim. The claim endpoint verifies the submitted code
-                # against this session-bound hash before consuming it.
-                if request.endpoint=='capabilities' and supplied.startswith('Bearer '):
-                    from hashlib import sha256
-                    token=supplied[7:]
-                    token_hash=sha256(token.encode()).hexdigest() if 32 <= len(token) <= 128 else ''
-                    if manager.repository and manager.repository.recovery_claim_valid(token_hash):
-                        session['recovery_bootstrap_hash']=token_hash
-                    else:
-                        raise APIError('csrf',403)
-                elif (request.endpoint=='capabilities' and session.get('recovery_bootstrap_hash')
+            recovery_bootstrap=False
+            if request.endpoint=='capabilities' and supplied.startswith('Bearer '):
+                from hashlib import sha256
+                token=supplied[7:]
+                token_hash=sha256(token.encode()).hexdigest() if 32 <= len(token) <= 128 else ''
+                if manager.repository and manager.repository.recovery_claim_valid(token_hash):
+                    session['recovery_bootstrap_hash']=token_hash
+                    recovery_bootstrap=True
+            if recovery_bootstrap:
+                pass
+            elif secrets.compare_digest(expected,supplied):
+                session['synthetic_access'] = True
+            elif session.get('synthetic_access'):
+                pass
+            else:
+                # Recovery codes bootstrap a browser via capabilities; the
+                # same cookie and CSRF token then authorize a claim or rebind.
+                if (request.endpoint=='capabilities' and session.get('recovery_bootstrap_hash')
                       and manager.repository
                       and manager.repository.recovery_claim_valid(session['recovery_bootstrap_hash'])):
                     # The Vue flow checks capabilities again after AccessGate
@@ -113,8 +117,6 @@ def create_app(config=None, *, service=None):
                     pass
                 else:
                     raise APIError('csrf',403)
-            else:
-                session['synthetic_access'] = True
         if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             request_origin = request.headers.get('Origin')
             allowed = set(app.config['ALLOWED_ORIGINS']) | {request.host_url.rstrip('/')}

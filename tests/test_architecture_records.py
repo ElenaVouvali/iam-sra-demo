@@ -547,6 +547,15 @@ def test_hosted_recovery_claim_bootstrap_and_csrf_flow(tmp_path,monkeypatch):
         def close(self):pass
         def owned_sessions(self,_owner):return []
         def claim_recovery(self,owner,token_hash):
+            payload=repository.recovery_payload(token_hash)
+            if payload and payload.get('recovery_kind')=='session_access':
+                sid=payload['session_id']
+                with repository._db() as db:
+                    previous,version=db.execute('select owner_hash,session_version from fn_session where id=?',(sid,)).fetchone()
+                from iam_sra.api.session_repository import owner_key
+                next_version=repository.rebind_session_owner(token_hash,sid,owner_key(owner),previous,version)
+                if next_version is None:raise APIError('not_found',404)
+                return {'id':sid,'version':next_version,'owner':owner}
             if repository.claim_recovery(token_hash) is None:raise APIError('not_found',404)
             return {'id':'recovered-session','owner':owner}
     manager=Manager()
@@ -571,3 +580,65 @@ def test_hosted_recovery_claim_bootstrap_and_csrf_flow(tmp_path,monkeypatch):
     assert replay.status_code==404
     other=app.test_client()
     assert other.get('/v1/capabilities',headers={'Authorization':'Bearer '+credential}).status_code==403
+
+    # A reusable recovery credential rebinds the same session owner each time;
+    # it never creates another transcript or restores an import payload.
+    from iam_sra.api.session_repository import owner_key
+    sid='existing-recovery-session'; now=time.time()
+    state={'withdrawn':False,'stage':'conversation','profile':'citizen','developer_notes':{'_iam_sra_recovery_state':{
+        'reconstruction_provenance':{'original_session_id':'approved-source'}}}}
+    body={'state':state,'pending':None,'preview':None,'retry':None}
+    with repository._db() as db:
+        db.execute('insert into fn_session (id,owner_hash,created_at,updated_at,touched_at,session_version,body) values (?,?,?,?,?,?,?)',
+            (sid,owner_key('prior-owner'),now,now,now,0,json.dumps(body)))
+    reusable='reusable-session-access-code-for-this-test'
+    reusable_hash=__import__('hashlib').sha256(reusable.encode()).hexdigest()
+    repository.create_session_access_claim(reusable_hash,sid,now+300)
+    first_browser=app.test_client()
+    first_open=first_browser.get('/v1/capabilities',headers={'Authorization':'Bearer '+reusable})
+    assert first_open.status_code==200
+    first_csrf=first_browser.get('/v1/capabilities').json['csrf_token']
+    first_claim=first_browser.post('/v1/recovery/claim',json={'credential':reusable},headers={'X-CSRF-Token':first_csrf})
+    assert first_claim.status_code==201 and first_claim.json['session']['id']==sid
+    second_browser=app.test_client()
+    second_open=second_browser.get('/v1/capabilities',headers={'Authorization':'Bearer '+reusable})
+    assert second_open.status_code==200
+    second_csrf=second_browser.get('/v1/capabilities').json['csrf_token']
+    second_claim=second_browser.post('/v1/recovery/claim',json={'credential':reusable},headers={'X-CSRF-Token':second_csrf})
+    assert second_claim.status_code==201 and second_claim.json['session']['id']==sid
+    with repository._db() as db:
+        assert db.execute('select count(*) from fn_session where id=?',(sid,)).fetchone()[0]==1
+    assert repository.recovery_claim_valid(reusable_hash)
+
+
+def test_reusable_recovery_credential_rebinds_one_existing_session(tmp_path):
+    service=new_service(tmp_path)
+    try:
+        created=service.create('original-browser','chat')
+        sid=created['id'];record=service.records[sid]
+        chat=record.engine
+        chat.profile='citizen';chat.reconstruction_provenance={'original_session_id':'approved-export'}
+        chat.recovery_pending_resume=True;chat.recovery_resume_after='m1'
+        record.version+=1;record.view=service.adapter.present(chat,sid,record.version)
+        record.view['version']=record.version;service._persist(record)
+        token_hash='d'*64
+        service.repository.create_session_access_claim(token_hash,sid,time.time()+300)
+        assert service.repository.recovery_claim_valid(token_hash)
+
+        first=service.claim_recovery('first-browser',token_hash)
+        assert first['id']==sid and first['version']==record.version
+        assert len(service.records)==1
+        with pytest.raises(APIError):service.read(sid,'original-browser')
+        assert service.read(sid,'first-browser')['id']==sid
+
+        second=service.claim_recovery('participant-browser',token_hash)
+        assert second['id']==sid and second['version']==first['version']+1
+        assert len(service.records)==1
+        with pytest.raises(APIError):service.read(sid,'first-browser')
+        assert service.read(sid,'participant-browser')['id']==sid
+        assert service.repository.recovery_claim_valid(token_hash)
+
+        assert service.repository.revoke_recovery_claim(token_hash)
+        assert not service.repository.recovery_claim_valid(token_hash)
+        with pytest.raises(APIError):service.claim_recovery('another-browser',token_hash)
+    finally:service.close()
