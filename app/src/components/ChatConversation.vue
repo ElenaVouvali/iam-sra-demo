@@ -5,6 +5,7 @@ import { useAssessment } from '@/composables/useAssessment'
 const emit=defineEmits(['session-change'])
 const props = defineProps({ developer: Boolean })
 const partnerReview = import.meta.env?.VITE_PARTNER_REVIEW === '1'
+const recoveryMode = new URLSearchParams(location.search).has('recover')
 const reviewPanelOpen=ref(partnerReview && window.matchMedia('(min-width: 821px)').matches), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
 const flow = useAssessment({ mode: 'chat', depth: 'short', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
 const { session, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
@@ -188,7 +189,7 @@ async function start(recoveryCredential=null) {
   if(claimed && session.value?.chat?.recovery_pending_resume)await flow.act('chat_resume')
   return
  }
- if (boot.state.value === 'ready' && !session.value && !new URLSearchParams(location.search).has('recover')) await flow.act('new')
+ if (boot.state.value === 'ready' && !session.value && !recoveryMode) await flow.act('new')
  if(session.value?.chat?.recovery_pending_resume)await flow.act('chat_resume')
 }
 async function endSession() {
@@ -235,7 +236,7 @@ onMounted(start)
 </script>
 
 <template>
- <AccessGate v-if="boot.error.value?.status === 403" @ready="start" />
+ <AccessGate v-if="(recoveryMode && !session) || boot.error.value?.status === 403" @ready="start" />
  <article class="chat-workspace" data-testid="chat-conversation">
   <header class="chat-topbar">
    <div><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></div>

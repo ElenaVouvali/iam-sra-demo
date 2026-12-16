@@ -24,7 +24,7 @@ function node(type, text = '') {
   getRootNode() { return globalThis.document }, style: {}, focus() { this.focused = true }, addEventListener(name, fn) { this.listeners[name] = fn }, removeEventListener(name) { delete this.listeners[name] },
   showModal() { this.open = true }, close() { this.open = false } }
 }
-async function mount(initial = snapshot(), env = {}) {
+async function mount(initial = snapshot(), env = {}, search = '') {
  const calls = [], session = Vue.shallowRef(initial)
  const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(null) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
   working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), saveState: Vue.ref('saved'), initialize: async () => {},
@@ -39,13 +39,13 @@ async function mount(initial = snapshot(), env = {}) {
      { id: 'm5', role: 'assistant', act: 'question', text: 'Which EU city or urban area?' }] } }
    return true
   } }
- const context = vm.createContext({ location: { search: '' }, window:{matchMedia:()=>({matches:true})}, URLSearchParams, setTimeout, clearTimeout })
+ const context = vm.createContext({ location: { search }, window:{matchMedia:()=>({matches:true})}, URLSearchParams, setTimeout, clearTimeout })
  const component = new vm.SourceTextModule(compiled, { context, initializeImportMeta(meta) { meta.env = env } })
  const vueModule = new vm.SyntheticModule(Object.keys(Vue), function () {
   for (const [key, value] of Object.entries(Vue)) this.setExport(key, value)
  }, { context })
  const assessment = new vm.SyntheticModule(['useAssessment'], function () { this.setExport('useAssessment', () => flow) }, { context })
- const access = new vm.SyntheticModule(['default'],function(){this.setExport('default',{render:()=>null})},{context})
+ const access = new vm.SyntheticModule(['default'],function(){this.setExport('default',{render:()=>Vue.h('section',{'data-testid':'recovery-access-gate'},[Vue.h('label',{},'Recovery code')])})},{context})
  await component.link((name) => name === 'vue' ? vueModule : name.includes('AccessGate') ? access : assessment); await component.evaluate()
  const renderer = Vue.createRenderer({
   createElement: (tag) => node(tag), createText: (text) => node('#text', text), createComment: (text) => node('#comment', text),
@@ -68,6 +68,15 @@ async function mount(initial = snapshot(), env = {}) {
  const click = async (n) => { assert.ok(n); await n.props.onClick(); await Vue.nextTick() }
  return { flow, calls, all, text, button, byId, click, unmount: () => app.unmount() }
 }
+
+test('unclaimed recovery URL keeps the code gate visible after cookie bootstrap', async () => {
+ const ui = await mount(null, {}, '?recover=1')
+ try {
+  assert.ok(ui.text().includes('Recovery code'))
+  assert.ok(ui.all().some(n => n.props['data-testid'] === 'recovery-access-gate'))
+  assert.equal(ui.calls.length, 0)
+ } finally { ui.unmount() }
+})
 
 test('participant information precedes free-text conversation without a model request', async () => {
  const ui = await mount()
