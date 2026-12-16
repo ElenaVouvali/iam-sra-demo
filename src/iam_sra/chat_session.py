@@ -771,9 +771,14 @@ class ChatSession:
     def _ask_fn(self, node, act='question'):
         self.objective = node['id']
         if node['id'] not in self.fn.asked: self.fn.asked.append(node['id'])
-        text = node.get('preface', '')
-        if text: text += '\n\n'
-        text += node['canonical_question']
+        preface = str(node.get('preface', '')).strip()
+        if node['id']=='organisation_context':
+            text=node['canonical_question'].strip()
+            if preface:text+=' '+preface
+        else:
+            text = node.get('preface', '')
+            if text: text += '\n\n'
+            text += node['canonical_question']
         scoped_technical_preface = False
         if (self.profile == 'technical'
                 and node['id'] in {'controlled', 'representative', 'complete'}
@@ -805,7 +810,7 @@ class ChatSession:
         self._assistant(text, self.objective, act)
         self.messages[-1]['source'] = {**deepcopy(self._rubric()['source']),
             'locator':node['source_locator'], 'specification_version':self.fn.version,
-            'wording':'authored adaptation' if 'authored' in node['source_locator'] else 'canonical question'}
+            'wording':'authored adaptation' if 'authored' in node['source_locator'] or node['id']=='organisation_context' else 'canonical question'}
         if scoped_technical_preface:
             self.messages[-1]['source']['wording']='authored scoped preface with unchanged canonical question'
         if educational:
@@ -830,16 +835,20 @@ class ChatSession:
             obj=self.context['technical_object'][:180]
             prefixes.append('Please answer for the assessed object ('+obj+'). Distinguish tests of this component from tests of an integrated drone system.')
         preface=str(node.get('preface','')).strip()
-        if preface:
+        normalized=' '.join(text.casefold().split())
+        if preface and node['id']=='organisation_context':
+            if ' '.join(preface.casefold().split()) not in normalized:
+                text=text.rstrip()+' '+preface
+        elif preface:
             prefixes.append(preface)
         prefix='\n\n'.join(dict.fromkeys(prefixes))
-        normalized=' '.join(text.casefold().split())
         if prefix and ' '.join(prefix.casefold().split()) not in normalized:
             text=prefix+'\n\n'+text
         self._assistant(text,node['id'],'question')
         self.messages[-1]['source']={**deepcopy(self._rubric()['source']),
             'locator':node['source_locator'],'specification_version':self.fn.version,
-            'wording': ('Model wording checked by the controller' if self.architecture_v2 else
+            'wording': ('Model wording checked by the controller with authored clarification' if node['id']=='organisation_context' and self.architecture_v2 else
+                       'Model wording checked by the controller' if self.architecture_v2 else
                        'Qwen proposed; FN harness validated')}
         stage=self.fn.stage_for(self.profile,self.depth,node['id'])
         self.routing_events.append({'event':'model_led_question_accepted','objective_id':node['id'],

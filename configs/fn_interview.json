@@ -1165,12 +1165,12 @@
           },
           {
             "id": "organisation_context",
-            "canonical_question": "What organisation do you work for?",
+            "canonical_question": "What kind of organisation do you work for?",
             "response_type": "open",
             "evidence_goal": "organisation_context",
             "source_locator": "page 2",
             "context_field": "organisation_or_unit",
-            "preface": "You do not need to name it. If you prefer not to name it, please briefly describe what kind of organisation it is and what it does."
+            "preface": "You do not need to name it; a brief description of its role and activities is sufficient."
           },
           {
             "id": "remit",
@@ -1687,12 +1687,12 @@
           },
           {
             "id": "organisation_context",
-            "canonical_question": "What organisation do you work for?",
+            "canonical_question": "What kind of organisation do you work for?",
             "response_type": "open",
             "evidence_goal": "organisation_context",
             "source_locator": "page 2",
             "context_field": "organisation_or_unit",
-            "preface": "You do not need to name it. If you prefer not to name it, please describe what kind of organisation it is and what it does."
+            "preface": "You do not need to name it; a brief description of its role and activities is sufficient."
           },
           {
             "id": "technical_role",
