@@ -34,6 +34,8 @@ RECOVERY_BASELINE = 'a21e2d220aa20a21823c7aa6b8e142789d823ec5'
 RECOVERY_REPOSITORY_BLOB = '597bb745a1d20c9b8dd6cdd356a347857dfe876b'
 REUSABLE_ACCESS_BASELINE = 'b6095d6ef4ee5c977e9f5c997399903bd09be20e'
 REUSABLE_ACCESS_REPOSITORY_BLOB = '2c76f2e452d2c258f968593260a2bd83372389f9'
+RETENTION_OVERRIDE_BASELINE = '950e3d4196b6625e4a423805664d1bf703c1f240'
+RETENTION_OVERRIDE_REPOSITORY_BLOB = '23a28dde0329669c8ff9c0543f0fab777ec465b1'
 
 
 def require(value, message):
@@ -196,7 +198,9 @@ def runtime_transition(previous, target):
         ((previous==RECOVERY_BASELINE and
           git('rev-parse',f'{target}:src/iam_sra/api/session_repository.py')==RECOVERY_REPOSITORY_BLOB) or
          (previous==REUSABLE_ACCESS_BASELINE and
-          git('rev-parse',f'{target}:src/iam_sra/api/session_repository.py')==REUSABLE_ACCESS_REPOSITORY_BLOB)))
+          git('rev-parse',f'{target}:src/iam_sra/api/session_repository.py')==REUSABLE_ACCESS_REPOSITORY_BLOB) or
+         (previous==RETENTION_OVERRIDE_BASELINE and
+          git('rev-parse',f'{target}:src/iam_sra/api/session_repository.py')==RETENTION_OVERRIDE_REPOSITORY_BLOB)))
     require(exact_repository_transition,
             'Runtime/launcher compatibility changed; review migration separately')
 

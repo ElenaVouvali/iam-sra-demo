@@ -49,6 +49,7 @@ class Record:
     preview: dict | None = None
     retry: dict | None = None
     receipts: OrderedDict = field(default_factory=OrderedDict)
+    retention_expires: float | None = None
 
 
 @dataclass
@@ -113,6 +114,7 @@ class AssessmentService:
     def _restore_sessions(self):
         from .session_repository import restore
         now, wall = self.clock(), time.time()
+        overrides=self.repository.retention_overrides()
         for sid, owner, created, touched, version, body in self.repository.load(self.session_ttl, self.session_max_age):
             state = body['state']
             engine = restore(self.adapter.create_chat(state['depth'], state['assisted'], sid), body)
@@ -124,6 +126,8 @@ class AssessmentService:
                             version=version, generation=body['generation']+bool(pending),
                             preview=None if pending else body['preview'], retry=pending or body['retry'],
                             receipts=OrderedDict(body['receipts']))
+            if sid in overrides:
+                record.retention_expires=now+max(0,overrides[sid]-wall)
             if record.preview:
                 record.preview['binding'] = tuple(record.preview['binding'])
             self.records[sid] = record
@@ -233,7 +237,7 @@ class AssessmentService:
             self._storage_call(self.repository.prune_recovery_claims,self.clock())
         now = self.clock()
         for sid, record in list(self.records.items()):
-            if now - record.touched >= self.session_ttl or now - record.created >= self.session_max_age:
+            if self._record_expired(record,now):
                 self._invalidate(record)
                 self.expired[sid] = (record.owner, now)
                 if self.repository:
@@ -269,6 +273,12 @@ class AssessmentService:
         finished = [job for job in self.jobs.values() if job.finished is not None]
         for job in finished[:-self.result_capacity]:
             self.jobs.pop(job.id, None)
+
+    def _record_expired(self, record, now=None):
+        now=self.clock() if now is None else now
+        if record.retention_expires is not None:
+            return now>=record.retention_expires
+        return now-record.touched>=self.session_ttl or now-record.created>=self.session_max_age
 
     def _record(self, sid, owner):
         self._prune()
@@ -356,7 +366,7 @@ class AssessmentService:
             if not diagnostics:self._prune()
             return [{'id': record.id, 'version': record.version, 'state': record.view['state'], 'mode': 'chat' if chat_session(record.engine) is not None else 'legacy'}
                     for record in self.records.values() if record.owner == self._owner_key(owner)
-                    and self.clock()-record.touched<self.session_ttl and self.clock()-record.created<self.session_max_age]
+                    and not self._record_expired(record)]
 
     def record_api_attempt(self,sid,owner,reason,exception=None):
         """Owner-scoped pre-turn metadata only; bounded and lost on restart."""
@@ -382,8 +392,7 @@ class AssessmentService:
         """Owner/TTL checked read only: diagnostics remain readable when storage is fenced."""
         record=self.records.get(sid)
         now=self.clock()
-        if (record is None or record.owner!=self._owner_key(owner)
-                or now-record.touched>=self.session_ttl or now-record.created>=self.session_max_age):
+        if (record is None or record.owner!=self._owner_key(owner) or self._record_expired(record,now)):
             raise APIError('not_found',404)
         return record
 
@@ -442,12 +451,9 @@ class AssessmentService:
     def _view(self, record):
         value = deepcopy(record.view)
         now=self.clock()
-        remaining=max(0,min(self.session_ttl-(now-record.touched),
-                            self.session_max_age-(now-record.created)))
-        value['retention_expires_at_utc']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+remaining))
-        now=self.clock()
-        remaining=max(0,min(self.session_ttl-(now-record.touched),
-                            self.session_max_age-(now-record.created)))
+        remaining=(max(0,record.retention_expires-now) if record.retention_expires is not None else
+                   max(0,min(self.session_ttl-(now-record.touched),
+                             self.session_max_age-(now-record.created))))
         value['retention_expires_at_utc']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+remaining))
         value.update(version=record.version, busy_job=record.busy,
                      preview=None if not record.preview else {

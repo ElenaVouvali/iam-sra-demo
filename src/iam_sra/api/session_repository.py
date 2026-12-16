@@ -41,6 +41,12 @@ def encode(chat, *, generation, receipts, pending, preview, retry):
         state[key]=sorted(value) if key=='_screening_receipts' and isinstance(value,set) else deepcopy(value)
     recovery_state={key:deepcopy(getattr(chat,key,None)) for key in
                     ('reconstruction_provenance','recovery_pending_resume','recovery_resume_after')}
+    retention_expiry=getattr(chat,'recovery_retention_expires_at',None)
+    if isinstance(retention_expiry,(int,float)):
+        recovery_state['retention_expires_at']=float(retention_expiry)
+    retention_approval=getattr(chat,'recovery_retention_approved_at',None)
+    if isinstance(retention_approval,(int,float)):
+        recovery_state['retention_extension_approved_at']=float(retention_approval)
     if any(value not in (None,False) for value in recovery_state.values()):
         notes=state.get('developer_notes')
         if not isinstance(notes,dict):notes={}
@@ -100,6 +106,8 @@ def restore(chat, body):
     chat.reconstruction_provenance=deepcopy(recovery_state.get('reconstruction_provenance'))
     chat.recovery_pending_resume=bool(recovery_state.get('recovery_pending_resume',False))
     chat.recovery_resume_after=recovery_state.get('recovery_resume_after')
+    chat.recovery_retention_expires_at=recovery_state.get('retention_expires_at')
+    chat.recovery_retention_approved_at=recovery_state.get('retention_extension_approved_at')
     # Older snapshots did not carry receipts. Re-screen their committed
     # original messages once under the current policy before minting receipts;
     # subsequent assessment, validation and export can reuse the exact hashes.
@@ -206,13 +214,74 @@ class SessionRepository:
         now = time.time()
         with self._db() as db:
             db.execute('DELETE FROM fn_recovery_claim WHERE claimed_session_id IS NULL AND expires_at<=?',(now,))
-            expired=[row[0] for row in db.execute('SELECT id FROM fn_session WHERE created_at<=? OR touched_at<=?',(now-max_age,now-ttl))]
+            rows=db.execute('SELECT id,owner_hash,created_at,touched_at,session_version,body FROM fn_session').fetchall()
+            expired=[]
+            for sid,_,created,touched,_,raw in rows:
+                try:
+                    state=json.loads(raw).get('state',{})
+                    notes=state.get('developer_notes') or {}
+                    recovery=(notes.get('_iam_sra_recovery_state') or {})
+                    override=recovery.get('retention_expires_at')
+                except (TypeError,ValueError,AttributeError):
+                    override=None
+                if isinstance(override,(int,float)) and now<override:
+                    continue
+                if created<=now-max_age or touched<=now-ttl:
+                    expired.append(sid)
             if expired:
                 db.executemany('DELETE FROM fn_recovery_claim WHERE claimed_session_id=?',((sid,) for sid in expired))
                 db.executemany('DELETE FROM fn_session WHERE id=?',((sid,) for sid in expired))
-            rows = db.execute('SELECT id, owner_hash, created_at, touched_at, session_version, body FROM fn_session').fetchall()
+                rows=db.execute('SELECT id,owner_hash,created_at,touched_at,session_version,body FROM fn_session').fetchall()
         return [(sid, owner, created, touched, version, json.loads(body))
                 for sid, owner, created, touched, version, body in rows]
+
+    def retention_overrides(self):
+        with self._db() as db:
+            result={}
+            for sid,raw in db.execute('SELECT id,body FROM fn_session'):
+                try:
+                    notes=(json.loads(raw).get('state',{}).get('developer_notes') or {})
+                    value=(notes.get('_iam_sra_recovery_state') or {}).get('retention_expires_at')
+                    if isinstance(value,(int,float)):
+                        result[sid]=float(value)
+                except (TypeError,ValueError,AttributeError):
+                    continue
+            return result
+
+    def extend_recovery_sessions(self, original_session_ids, expires_at, *, approved_at=None):
+        """Apply one atomic, time-limited retention extension to authorised recovered sessions."""
+        original_session_ids=tuple(original_session_ids)
+        if not original_session_ids or len(set(original_session_ids))!=len(original_session_ids):
+            raise ValueError('Provide distinct authorised original session IDs.')
+        approved_at=time.time() if approved_at is None else approved_at
+        with self._db() as db:
+            rows=db.execute('SELECT id,body FROM fn_session').fetchall()
+            found={original_id:[] for original_id in original_session_ids}
+            for sid,raw in rows:
+                body=json.loads(raw)
+                notes=(body.get('state',{}).get('developer_notes') or {})
+                provenance=(notes.get('_iam_sra_recovery_state') or {}).get('reconstruction_provenance') or {}
+                original_id=provenance.get('original_session_id')
+                if original_id in found:
+                    found[original_id].append(sid)
+            if any(len(matches)!=1 for matches in found.values()):
+                raise ValueError('Expected exactly one reconstructed session for each authorised original session.')
+            for matches in found.values():
+                sid=matches[0]
+                raw=db.execute('SELECT body FROM fn_session WHERE id=?',(sid,)).fetchone()[0]
+                body=json.loads(raw)
+                state=body.setdefault('state',{})
+                notes=state.setdefault('developer_notes',{})
+                recovery=notes.setdefault('_iam_sra_recovery_state',{})
+                recovery['retention_expires_at']=float(expires_at)
+                recovery['retention_extension_approved_at']=float(approved_at)
+                notes['_iam_sra_recovery_state']=recovery
+                state['developer_notes']=notes
+                body['state']=state
+                db.execute('UPDATE fn_session SET body=? WHERE id=?',
+                           (json.dumps(body,ensure_ascii=False,allow_nan=False),sid))
+                db.execute('UPDATE fn_recovery_claim SET expires_at=? WHERE claimed_session_id=?',(expires_at,sid))
+            return {original_id:matches[0] for original_id,matches in found.items()}
 
     def create_recovery_claim(self, token_hash, payload, expires_at):
         """Store a private unclaimed package without starting participant idle TTL."""
