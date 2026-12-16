@@ -11,7 +11,7 @@ const flow = useAssessment({ mode: 'chat', depth: 'short', assisted: new URLSear
 const { session, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
 defineExpose({refreshSession:()=>flow.act('refresh')})
 const chat = computed(() => session.value?.chat)
-const draft = ref(''), questionFeedbackDrafts = ref({}), questionFeedbackState=ref({}), notice = ref(''), endDialog = ref(null), ending = ref(false)
+const draft = ref(''), questionFeedbackDrafts = ref({}), questionFeedbackState=ref({}), notice = ref(''), recoveryError=ref(''), endDialog = ref(null), ending = ref(false)
 const ended = computed(() => chat.value?.stage === 'ended')
 const introducedSession = ref(null), conversationStart = ref(null)
 const followingConversation=ref(true), showJumpLatest=ref(false)
@@ -186,6 +186,7 @@ async function start(recoveryCredential=null) {
  await flow.initialize()
  if(recoveryCredential){
   const claimed=await flow.claimRecovery(recoveryCredential)
+  if(!claimed)recoveryError.value=operation.error.value?.userMessage || 'The recovery code could not open this interview. Check that it has not expired or already been used.'
   if(claimed && session.value?.chat?.recovery_pending_resume)await flow.act('chat_resume')
   return
  }
@@ -232,12 +233,15 @@ async function restart() {
   for(const timer of feedbackTimers.values())clearTimeout(timer);feedbackTimers.clear()
  }
 }
-onMounted(start)
+// Recovery URLs are bootstrapped by AccessGate first. Calling the normal
+// session bootstrap here would send an unauthenticated request in a fresh
+// private window and race the single-use-code cookie/CSRF handshake.
+onMounted(()=>{if(!recoveryMode)start()})
 </script>
 
 <template>
- <AccessGate v-if="(recoveryMode && !session) || boot.error.value?.status === 403" @ready="start" />
- <article class="chat-workspace" data-testid="chat-conversation">
+ <AccessGate v-if="(recoveryMode && !session) || boot.error.value?.status === 403" :external-error="recoveryError" @ready="start" />
+ <article v-if="!recoveryMode || session" class="chat-workspace" data-testid="chat-conversation">
   <header class="chat-topbar">
    <div><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></div>
    <nav class="session-controls" aria-label="Session controls">

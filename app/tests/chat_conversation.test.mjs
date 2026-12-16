@@ -25,9 +25,9 @@ function node(type, text = '') {
   showModal() { this.open = true }, close() { this.open = false } }
 }
 async function mount(initial = snapshot(), env = {}, search = '') {
- const calls = [], session = Vue.shallowRef(initial)
+ const calls = []; let initializeCalls = 0; const session = Vue.shallowRef(initial)
  const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(null) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
-  working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), saveState: Vue.ref('saved'), initialize: async () => {},
+  working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), saveState: Vue.ref('saved'), initialize: async () => { initializeCalls++ },
   reset: async () => { calls.push({ action: 'reset' }); session.value = snapshot(); return true },
   act: async (action, data) => {
    calls.push({ action, data })
@@ -66,7 +66,7 @@ async function mount(initial = snapshot(), env = {}, search = '') {
  const button = (label) => all().find((n) => n.type === 'button' && text(n).includes(label))
  const byId = (id) => all().find((n) => n.props.id === id)
  const click = async (n) => { assert.ok(n); await n.props.onClick(); await Vue.nextTick() }
- return { flow, calls, all, text, button, byId, click, unmount: () => app.unmount() }
+ return { flow, calls, all, text, button, byId, click, get initializeCalls(){return initializeCalls}, unmount: () => app.unmount() }
 }
 
 test('unclaimed recovery URL keeps the code gate visible after cookie bootstrap', async () => {
@@ -74,6 +74,8 @@ test('unclaimed recovery URL keeps the code gate visible after cookie bootstrap'
  try {
   assert.ok(ui.text().includes('Recovery code'))
   assert.ok(ui.all().some(n => n.props['data-testid'] === 'recovery-access-gate'))
+  assert.equal(ui.all().some(n=>n.props['data-testid']==='chat-conversation'),false,'unclaimed recovery pages must not render an authenticated chat shell')
+  assert.equal(ui.initializeCalls,0,'recovery mode must not race the recovery code bootstrap with an unauthenticated session request')
   assert.equal(ui.calls.length, 0)
  } finally { ui.unmount() }
 })
