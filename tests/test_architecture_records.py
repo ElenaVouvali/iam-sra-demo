@@ -525,3 +525,45 @@ def test_export_reconstruction_claim_resumes_once_with_original_context(tmp_path
         assert not service.repository.recovery_claim_valid(token_hash)
     finally:
         service.close()
+
+
+def test_hosted_recovery_claim_bootstrap_and_csrf_flow(tmp_path,monkeypatch):
+    import iam_sra.api as api
+    from iam_sra.api.session_repository import SessionRepository
+    from iam_sra.interview_recovery import new_credential
+    repository=SessionRepository(tmp_path/'recovery.sqlite')
+    credential,digest=new_credential()
+    repository.create_recovery_claim(digest,{'original_session_id':'source-session'},time.time()+300)
+    class Provider:
+        name='openai';model='gpt-5.6-sol'
+    provider=Provider()
+    class Adapter:
+        def __init__(self):self.provider=provider;self.fixture=False
+        def readiness(self):return {'privacy':'test-ready'}
+        def onboarding(self):return {}
+    adapter=Adapter()
+    class Manager:
+        def __init__(self):self.repository=repository;self.adapter=adapter
+        def close(self):pass
+        def owned_sessions(self,_owner):return []
+        def claim_recovery(self,owner,token_hash):
+            if repository.claim_recovery(token_hash) is None:raise APIError('not_found',404)
+            return {'id':'recovered-session','owner':owner}
+    manager=Manager()
+    monkeypatch.setattr(api,'ControllerAdapter',lambda **_kwargs:adapter)
+    monkeypatch.setattr(api,'AssessmentService',lambda *_args,**_kwargs:manager)
+    monkeypatch.setattr('iam_sra.inference.make_provider',lambda:provider)
+    monkeypatch.setenv('IAM_SRA_SYNTHETIC_ACCESS_TOKEN','ordinary-shared-access-token-that-is-not-the-recovery-code')
+    app=api.create_app({'TESTING':True,'SECRET_KEY':'test-only-recovery-cookie-secret-at-least-32','SESSION_COOKIE_SECURE':True})
+    client=app.test_client()
+    opened=client.get('/v1/capabilities',headers={'Authorization':'Bearer '+credential})
+    assert opened.status_code==200,opened.json
+    assert 'Secure' in opened.headers['Set-Cookie']
+    csrf=opened.json['csrf_token']
+    claimed=client.post('/v1/recovery/claim',json={'credential':credential},headers={'X-CSRF-Token':csrf})
+    assert claimed.status_code==201 and claimed.json['session']['id']=='recovered-session'
+    assert not repository.recovery_claim_valid(digest)
+    replay=client.post('/v1/recovery/claim',json={'credential':credential},headers={'X-CSRF-Token':csrf})
+    assert replay.status_code==404
+    other=app.test_client()
+    assert other.get('/v1/capabilities',headers={'Authorization':'Bearer '+credential}).status_code==403

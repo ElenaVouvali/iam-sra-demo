@@ -91,15 +91,18 @@ def create_app(config=None, *, service=None):
             expected = 'Bearer ' + os.environ['IAM_SRA_SYNTHETIC_ACCESS_TOKEN']
             supplied=request.headers.get('Authorization', '')
             if not secrets.compare_digest(expected,supplied):
-                # A pending single-use recovery code can bootstrap a private
-                # browser session without exposing the shared participant code.
-                if request.endpoint!='capabilities' or not supplied.startswith('Bearer '):
-                    raise APIError('csrf',403)
-                from hashlib import sha256
-                token=supplied[7:]
-                token_hash=sha256(token.encode()).hexdigest() if 32 <= len(token) <= 128 else ''
-                if request.endpoint=='capabilities' and manager.repository and manager.repository.recovery_claim_valid(token_hash):
-                    session['recovery_bootstrap_hash']=token_hash
+                # A pending single-use recovery code bootstraps a browser via
+                # capabilities, then the same cookie and CSRF token authorize
+                # its claim. The claim endpoint verifies the submitted code
+                # against this session-bound hash before consuming it.
+                if request.endpoint=='capabilities' and supplied.startswith('Bearer '):
+                    from hashlib import sha256
+                    token=supplied[7:]
+                    token_hash=sha256(token.encode()).hexdigest() if 32 <= len(token) <= 128 else ''
+                    if manager.repository and manager.repository.recovery_claim_valid(token_hash):
+                        session['recovery_bootstrap_hash']=token_hash
+                    else:
+                        raise APIError('csrf',403)
                 elif request.endpoint=='claim_recovery' and session.get('recovery_bootstrap_hash'):
                     pass
                 else:
