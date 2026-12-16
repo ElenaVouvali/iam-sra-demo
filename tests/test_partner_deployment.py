@@ -54,6 +54,20 @@ def test_only_exact_reusable_access_repository_transition_is_allowed():
             d.runtime_transition('another-base',target)
 
 
+def test_deployment_compatibility_uses_recorded_release_when_checkout_is_ahead():
+    manifest={'target':'deployed-release','previous':'older-release'}
+    with patch.object(d,'run') as run:
+        assert d.deployment_base(manifest,'reviewed-checkout','new-target')=='deployed-release'
+    assert [row.args[0] for row in run.call_args_list]==[
+        ['git','merge-base','--is-ancestor','deployed-release','reviewed-checkout'],
+        ['git','merge-base','--is-ancestor','reviewed-checkout','new-target'],
+    ]
+    with patch.object(d,'run') as run:
+        assert d.deployment_base(manifest,'reviewed-checkout','older-release',rollback=True)=='deployed-release'
+    assert [row.args[0] for row in run.call_args_list]==[
+        ['git','merge-base','--is-ancestor','deployed-release','reviewed-checkout']]
+
+
 def test_process_identity_mismatch_never_sends_signal():
     with patch.object(d, 'owned', return_value={'launcher_pid': 999}), patch.object(d.os, 'kill') as kill:
         with pytest.raises(RuntimeError, match='identity changed'):

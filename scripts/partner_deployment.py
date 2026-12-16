@@ -125,6 +125,15 @@ def tunnel_matches(args, origin=ORIGIN):
     return any(origin.split('://', 1)[1] in arg for arg in args)
 
 
+def deployment_base(last_deployment, checkout, target, *, rollback=False):
+    """Validate ancestry while anchoring migration checks to the live release."""
+    previous=last_deployment['target']
+    run(['git','merge-base','--is-ancestor',previous,checkout])
+    if not rollback:
+        run(['git','merge-base','--is-ancestor',checkout,target])
+    return previous
+
+
 def tunnel(backend_offline=False):
     # Inspect the existing process/config only. Authentication settings are never printed.
     candidates = []
@@ -370,11 +379,14 @@ def main():
         env = read_env(processes['children'][0])
         keys = check_env(env)
         previous_env, previous_keys = dict(env), dict(keys)
-        previous = git('rev-parse', 'HEAD')
-        target = json.loads((OPS / 'last-deployment.json').read_text())['previous'] if args.rollback else git('rev-parse', '--verify', (args.check or args.deploy) + '^{commit}')
+        checkout = git('rev-parse','HEAD')
+        last_deployment=json.loads((OPS / 'last-deployment.json').read_text())
+        target = last_deployment['previous'] if args.rollback else git('rev-parse', '--verify', (args.check or args.deploy) + '^{commit}')
+        # Compatibility is compared with the exact release loaded by the live
+        # process, even when the checkout contains an undeployed descendant.
+        previous=deployment_base(last_deployment,checkout,target,rollback=args.rollback)
         if not args.rollback:
             require(git('branch', '--show-current') in (BRANCH, ''), 'Unexpected deployment branch')
-            run(['git', 'merge-base', '--is-ancestor', previous, target])
         # Runtime/protocol changes require a separate migration review, including rollback compatibility.
         runtime_transition(previous,target)
         require(request('http://127.0.0.1:18525/v1/health', env)[0] == 200, 'Existing API is not healthy; operator recovery required')
@@ -384,8 +396,10 @@ def main():
         preflight_env = dict(env, PYTHONPATH=str(source / 'src'))
         run([str(PYTHON), 'scripts/check-privacy.py', '--output', str(source.parent / 'privacy.json')], cwd=source, env=preflight_env, capture=False)
         restored = compatibility(source, env)
-        # The previous code also must restore the current runtime for automatic rollback.
-        compatibility(ROOT, env)
+        # Rollback must restore the recorded live release, not an undeployed
+        # descendant that happens to be checked out during preflight.
+        rollback_source=stage(previous)
+        compatibility(rollback_source, env)
         count = len(active(rows(), env))
         print(json.dumps({'target':target, 'previous':previous, 'active_interviews':count, 'restoration':restored,
                           'privacy':'passed', 'frontend':'partner-review build verified', 'tunnel_status':before_tunnel['status']}), flush=True)
