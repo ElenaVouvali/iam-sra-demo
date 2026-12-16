@@ -120,6 +120,7 @@ def direct_intent(text):
     if re.fullmatch(r"(?:please )?(?:pause|take a break|can we take a break|i need a break|i would like a break)", value): return 'pause'
     if re.fullmatch(r"(?:please )?(?:stop|finish|end|withdraw|finish for now|stop the interview|end the conversation|i want to stop|i would like to stop|i'd like to stop)(?: now| please)?", value): return 'stop'
     if re.fullmatch(r"(?:please )?(?:finish|end|stop) (?:this|this interview|this conversation|the interview|the conversation)", value): return 'stop'
+    if re.fullmatch(r"(?:let(?:['’]?s)|we should|i want to|i would like to) finish here", value): return 'stop'
     if re.fullmatch(r"(?:please )?(?:skip|skip this|skip this question|next question|prefer not to answer)", value): return 'skip'
     if re.fullmatch(r"(?:please )?(?:nothing[, ]+next question|move on|let.s move on|i (?:just|already) answered(?: (?:that|this))?|you (?:already asked|keep asking)(?: (?:that|this))?|i (?:did not|didn.t) say (?:that|something like that))", value): return 'advance'
     if re.fullmatch(r"(?:please )?(?:simplify|say that more simply|use simpler words|explain the question|i don.t understand the question)", value): return 'simplify'
@@ -147,6 +148,27 @@ def _summary_no_change(text):
                  'i meant no changes','i mean no changes'}:
         return True
     return bool(re.fullmatch(r'(?:no[, ]+)?i (?:meant|mean) (?:that )?(?:there are )?no changes',value))
+
+
+def _requests_assessment_result(text):
+    """Recognise unambiguous administrative requests to proceed to scoring."""
+    value=' '.join(str(text).casefold().strip().split()).rstrip('.!?')
+    return bool(
+        re.fullmatch(r'(?:nothing[, ]+)?(?:just )?(?:please )?(?:give|show) me (?:my )?(?:readiness )?(?:score|result|readiness level)',value)
+        or re.fullmatch(r'i (?:just )?want (?:my )?(?:the )?(?:readiness )?(?:score|result|readiness level)',value)
+        or re.fullmatch(r'what is my (?:readiness )?(?:score|result|readiness level)',value)
+        or re.fullmatch(r'no corrections[, ]+(?:please[, ]+)?(?:continue|go ahead) to (?:the )?(?:assessment|result|score)',value)
+        or re.fullmatch(r'(?:no corrections[, ]+)?please continue to (?:the )?(?:assessment|result|score)',value)
+    )
+
+
+def _declines_assessment(text):
+    value=' '.join(str(text).casefold().strip().split()).rstrip('.!?')
+    return bool(re.fullmatch(
+        r"(?:please )?(?:finish|end|stop)(?: here| now)? without (?:the )?(?:assessment|score|result)|"
+        r"i (?:do not|don't) want (?:the )?(?:assessment|score|result)|"
+        r"no (?:automatic )?(?:assessment|score|result)(?: please)?|"
+        r"continue without (?:the )?(?:assessment|score|result)",value))
 
 
 def participant_review_intent(text):
@@ -419,6 +441,28 @@ class ChatSession:
                 # safeguard, but do not force a normal FN flow into a partial
                 # result at the former 600-second default.
                 'processing_seconds': int(os.getenv('IAM_CHAT_PROCESSING_SECONDS', '2400'))}
+
+    def _call_limit_allows(self, reserve=4):
+        """Whether the optional legacy cumulative call limit permits work.
+
+        Financial-budget mode disables cumulative call limits. Admission is
+        then enforced by the shared financial and rolling-rate controls.
+        """
+        limit=self.limits.get('calls')
+        return limit is None or self.calls + reserve <= limit
+
+    def _unresolved_summary_correction(self):
+        return any(m.get('role')=='respondent' and m.get('active',True)
+            and m.get('evidence_status')=='candidate_unreviewed' for m in self.messages)
+
+    def _discard_unresolved_summary_corrections(self):
+        """Keep the audit trail while honoring an explicit choice to leave originals."""
+        for message in self.messages:
+            if (message.get('role')=='respondent' and message.get('active',True)
+                    and message.get('evidence_status')=='candidate_unreviewed'):
+                message['active']=False
+                message['evidence_status']='interaction_only'
+                message['act']='correction_not_applied'
 
     def _assistant(self, text, objective=None, act='question'):
         text=text.replace('Which EU city or urban area would you like your answers to refer to?', 'Which EU city would you like your answers to refer to?')
@@ -724,7 +768,7 @@ class ChatSession:
                 'fallback_used': decision.get('fallback_used',False), 'error':error or decision.get('error')}})
 
     def _generate(self, client, request):
-        if self.calls + 4 > self.limits['calls']:
+        if not self._call_limit_allows():
             raise AssessmentError('Chat call limit.', code='budget', field='call_limit')
         started = time.monotonic()
         try:
@@ -2017,7 +2061,7 @@ class ChatSession:
         self.interview_termination_reason = reason
         self.participant_review_completed = False
         self.stage = 'summary'
-        self._assistant('We have completed our conversation. Is there anything you would like to correct or add before I suggest your readiness level? You can also say “no changes” to continue.', act='summary')
+        self._assistant('We have finished the conversation. Is there anything you would like to correct or add? Say “no changes” to continue to your provisional readiness assessment, or choose to finish without one.', act='summary')
 
     def retry_assessment(self, indicator_client=None, score_client=None):
         """Retry only unavailable assessment stages for a saved synthetic session."""
@@ -2079,7 +2123,7 @@ class ChatSession:
         # Include ALL active scoped originals, including contradictory/correcting ones.
         # If the full evidence cannot fit, abstain rather than hide omitted context.
         for indicator_id in candidates:
-            if self.calls + 4 > self.limits['calls']: break
+            if not self._call_limit_allows(): break
             row = {'indicator_id': indicator_id, 'profile': self.profile, 'scope': deepcopy(scope),
                    'evidence_revision': self.revision, 'participant_reviewed': False,
                    'policy_version': POLICY, 'evidence_contract':'respondent_provided',
@@ -2334,13 +2378,13 @@ class ChatSession:
                 gaps=['The relevant unit, remit or technical object needs clarification.'])
         elif not originals:
             self.suggestion['scoring_outcome']='not_run_no_respondent_evidence'
-        elif self.calls + 4 > self.limits['calls']:
+        elif not self._call_limit_allows():
             self.suggestion.update(status='unavailable',evidence_sufficiency='not_judged',scoring_outcome='assessment_unavailable_operational_limit',explanation='The assessment could not run within the authorised processing limits. This is not a finding about readiness.')
         if reuse_profile:
             self.suggestion.update(prior_suggestion)
             self.suggestion['result_version']=int(prior_suggestion.get('result_version',1))+1
             self.suggestion['scoring_outcome']='validated_score_reused'
-        if review_complete and score_client and scale and scope_ready and originals and self.calls + 4 <= self.limits['calls'] and not reuse_profile:
+        if review_complete and score_client and scale and scope_ready and originals and self._call_limit_allows() and not reuse_profile:
             from .model_spec import thinking_enabled
             if not getattr(score_client, 'provider', None) and not thinking_enabled() and sum(len(m['text']) for m in originals) > 5000:
                 self.suggestion['gaps'] = ['Complete original evidence exceeds this bounded judgment request. No evidence was silently omitted.']
@@ -2441,7 +2485,7 @@ class ChatSession:
         # when active respondent evidence exists. This bounded recovery never
         # replaces a validated result and never invents a default level.
         if (not self.architecture_v2 and not self._has_model_score() and not (self.suggestion or {}).get('model_estimate')
-                and score_client and scale and originals and self.calls < self.limits['calls']):
+                and score_client and scale and originals and self._call_limit_allows(1)):
             estimate_started=time.monotonic()
             estimate=self._best_fit_model_estimate(score_client,scale,originals,scope_ready)
             estimate_metrics=getattr(score_client,'last_metrics',{})
@@ -2944,6 +2988,11 @@ class ChatSession:
                 self.partial=True
                 self.finish('respondent_finish_partial', score_client)
             return
+        if self.stage=='summary' and _declines_assessment(text):
+            self._user(text,False,'assessment_declined')
+            self.stage='ended'
+            self._assistant('We have finished without preparing an automatic readiness assessment. Your recorded answers remain available in this session.',act='end')
+            return
         if self.pending_comparison:
             match = re.match(r'^\s*(?:(?:i prefer|option|wording)\s+)?(?:the\s+)?(1|2|first|second|neither|no preference|either)\b(?:\s+(?:one|wording|option))?[.!,:;\s]*(.*)$', text, re.I | re.S)
             if not match:
@@ -3028,7 +3077,23 @@ class ChatSession:
             else: self._assistant('We are at the beginning. ' + PERSPECTIVE, 'perspective')
             return
         if self.pending_correction == 'clarify':
+            if self.stage == 'summary' and _requests_assessment_result(text):
+                unresolved=self._unresolved_summary_correction()
+                explicit_no_correction=_summary_no_change(text) or bool(re.search(r'\bno corrections?\b',text,re.I))
+                if unresolved and explicit_no_correction:
+                    self._discard_unresolved_summary_corrections()
+                    unresolved=False
+                if unresolved:
+                    self._user(text,False,'assessment_request')
+                    self._assistant('An answer marked for correction is still unresolved. Would you like to clarify that answer, or leave the original wording and finish without an assessment?',act='correction')
+                    return
+                self.pending_correction=None
+                self._user(text,False,'assessment_request')
+                self._report(indicator_client,score_client)
+                return
             if self.stage == 'summary' and _summary_no_change(text):
+                if self._unresolved_summary_correction():
+                    self._discard_unresolved_summary_corrections()
                 self.pending_correction = None
                 self._user(text, False, 'summary_review')
                 self._report(indicator_client, score_client)
@@ -3050,10 +3115,10 @@ class ChatSession:
                     self._assistant('I could not link that correction to an earlier point, so the original answer remains. You can use “go back” to edit a specific answer or continue.', self.objective, 'correction')
             return
         if self.stage == 'summary' and not self.pending_correction:
-            confirmation=bool(re.fullmatch(r'(yes|looks right|no changes|continue|show the result|show summary|okay|ok|that is right)[.! ]*',text,re.I) or _summary_no_change(text))
+            confirmation=bool(re.fullmatch(r'(yes|looks right|no changes|continue|show the result|show summary|okay|ok|that is right)[.! ]*',text,re.I) or _summary_no_change(text) or _requests_assessment_result(text))
             substantive_correction=(not confirmation and bool(re.search(
                 r'\b(?:actually|i meant|i mean|to correct|correction|instead)\b',text,re.I)))
-            self._user(text,substantive_correction,'correction' if substantive_correction else 'summary_review',
+            self._user(text,substantive_correction,'correction' if substantive_correction else 'assessment_request' if _requests_assessment_result(text) else 'summary_review',
                        evidence_status='candidate_unreviewed' if substantive_correction else 'interaction_only')
             if confirmation:
                 self._report(indicator_client, score_client)

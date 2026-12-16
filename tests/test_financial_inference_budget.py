@@ -124,6 +124,88 @@ def test_twenty_concurrent_admissions_keep_individual_assessment_reserves(tmp_pa
     assert snapshot['available_for_new_interviews_usd']==0
 
 
+def test_twenty_overlapping_mocked_final_assessments_use_individual_protected_reserves(tmp_path,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
+    from iam_sra.chat_session import ChatSession
+    from indicator_fixtures import bank
+    monkeypatch.setenv('IAM_LLM_FINANCIAL_BUDGET_USD','40')
+    b=budget(tmp_path/'usage.sqlite',financial_budget_usd=40,assessment_reserve_usd=1,
+             active_interview_reserve_usd=.25,rpm=200,tpm=2_000_000,
+             financial_input_usd_per_million=1,financial_output_usd_per_million=1)
+    chats=[]
+    for index in range(20):
+        chat=ChatSession(bank(),synthetic=True,session_id=f'assessment-{index}')
+        chat.architecture_v2=True;chat.profile='citizen';chat.objective='open_priorities'
+        chat.calls=250
+        question=chat._assistant('What matters most to you?',act='natural_reply')
+        answer=chat._user(f'Fictional participant {index}: safety matters because reliable services protect people.',
+            True,'answer',evidence_status='respondent_provided')
+        answer['in_reply_to']=question['id']
+        chats.append((chat,answer))
+        b.admit_interview(sha256(chat.session_id.encode()).hexdigest())
+
+    class Scorer:
+        provider=None;last_metrics={};last_diagnostics=[];last_settings={'enable_thinking':False};last_score_diagnostics={}
+        def __init__(self,identity):self.identity=identity
+        def call(self,stage):
+            token=inference_stage.set(stage);owner=interview_identity.set(self.identity)
+            try:
+                rid=b.reserve(24_000,request_bytes=20_000,output_tokens=4_000)
+                b.record(Generation('synthetic completion',input_tokens=100,output_tokens=50),candidate_request_id=rid)
+            finally:
+                interview_identity.reset(owner);inference_stage.reset(token)
+            self.last_metrics={'generation_calls':1,'prompt_tokens':100,'generated_tokens':50}
+        def review_transcript(self,payload):
+            self.call('chat_evidence_review')
+            row=payload['respondent_ids'][0]
+            return {'messages':[{'evidence_id':row,'disposition':'testimony','modes':['reported'],
+                                 'origins':['spontaneous']}],'scope':[],'topic_prompts':[]}
+        def match_profile(self,payload):
+            self.call('chat_profile_match')
+            answer=payload['originals'][0]
+            anchor=next(item for item in payload['anchors'] if item['level']==5)
+            return {'selected_anchor_id':anchor['id'],'boundary_direction':'higher',
+                'citations':[{'evidence_id':answer['id'],'quote':answer['text']}],
+                'explanation':'The fictional answer supports a provisional readiness capability.',
+                'boundary':'The next level requires evidence not established in this synthetic case.',
+                'material_conflict':False,'evidence_incomplete':False,'gaps':[]}
+
+    class Indicator:
+        provider=None;last_metrics={}
+        def __init__(self,identity):self.identity=identity
+        def inference_lock(self):return nullcontext()
+        def _start(self):pass
+        def _request(self,http,stage,system,payload,schema,validator):
+            token=inference_stage.set(stage);owner=interview_identity.set(self.identity)
+            try:
+                rid=b.reserve(24_000,request_bytes=20_000,output_tokens=4_000)
+                b.record(Generation('synthetic completion',input_tokens=100,output_tokens=50),candidate_request_id=rid)
+            finally:
+                interview_identity.reset(owner);inference_stage.reset(token)
+            self.last_metrics={'generation_calls':1,'prompt_tokens':100,'generated_tokens':50}
+            return validator({'decisions':[{'indicator_id':item['indicator_id'],
+                'applicability':'undetermined','evidence':[],
+                'reason':'The fictional evidence does not establish applicability.','match':None}
+                for item in payload['indicators']]})
+
+    def assess(index):
+        chat,answer=chats[index]
+        identity=sha256(chat.session_id.encode()).hexdigest()
+        chat._report(Indicator(identity),Scorer(identity),append_completion=False)
+        return chat
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        results=list(pool.map(assess,range(20)))
+    assert all(chat.suggestion['status']=='suggested' and chat.suggestion['scoring_outcome']=='validated_score'
+               for chat in results),[(chat.suggestion,chat.failures) for chat in results if chat.suggestion['status']!='suggested']
+    assert all(len(chat.indicator_results)==15 for chat in results)
+    snapshot=b.financial_snapshot()
+    assert snapshot['active_interviews']==20
+    assert snapshot['assessment_capacity_held_usd']==pytest.approx(20,abs=.02)
+    assert snapshot['reserved_or_actual_usd']>0
+    assert snapshot['reserved_or_actual_usd']<40
+
+
 def test_financial_allocation_can_be_increased_live_without_resetting_history(tmp_path):
     path=tmp_path/'usage.sqlite';b=budget(path,financial_budget_usd=2,
         assessment_reserve_usd=.25,active_interview_reserve_usd=.1,

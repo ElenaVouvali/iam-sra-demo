@@ -453,6 +453,159 @@ def test_summary_correction_that_also_asks_a_question_is_preserved():
                row.get('act')=='correction' for row in chat.messages)
 
 
+@pytest.mark.parametrize('requested_text',[
+    'Give me my score.','Show me my result.','Nothing, just give me my score.',
+    'I want the score.','What is my readiness level?',
+    'No corrections, please continue to the assessment.',
+])
+@pytest.mark.parametrize('pending',[False,True])
+def test_natural_assessment_requests_proceed_without_becoming_evidence(requested_text,pending):
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.stage='summary';chat.profile='citizen'
+    if pending:chat.pending_correction='clarify'
+    reports=[]
+    chat._report=lambda *args,**kwargs: reports.append(True)
+    chat.send(requested_text,None)
+    assert reports==[True]
+    row=next(m for m in chat.messages if m.get('role')=='respondent')
+    assert row['act']=='assessment_request'
+    assert row['evidence_status']=='interaction_only'
+    assert not chat.active_evidence()
+
+
+def test_result_request_does_not_discard_unresolved_substantive_correction():
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.stage='summary';chat.profile='citizen'
+    chat.pending_correction='clarify'
+    correction=chat._user('Actually, I meant the demonstration already happened.',True,'correction',
+                          evidence_status='candidate_unreviewed')
+    calls=[];chat._report=lambda *args,**kwargs:calls.append(True)
+    chat.send('Give me my score.',None)
+    assert calls==[] and correction['active']
+    assert chat.messages[-1]['act']=='correction'
+
+
+def test_explicit_no_corrections_resolves_tentative_correction_before_assessment():
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.stage='summary';chat.profile='citizen'
+    chat.pending_correction='clarify'
+    correction=chat._user('Actually, I meant the demonstration already happened.',True,'correction',
+                          evidence_status='candidate_unreviewed')
+    calls=[];chat._report=lambda *args,**kwargs:calls.append(True)
+    chat.send('No corrections, please continue to the assessment.',None)
+    assert calls==[True] and not correction['active']
+    assert correction['text'] in [m['text'] for m in chat.messages]
+    assert correction['evidence_status']=='interaction_only'
+
+
+def test_explicit_assessment_refusal_finishes_without_reporting():
+    chat=ChatSession(bank(),synthetic=True)
+    chat.architecture_v2=True;chat.stage='summary';chat.profile='citizen'
+    calls=[];chat._report=lambda *args,**kwargs:calls.append(True)
+    chat.send('Please finish here without the assessment.',None)
+    assert calls==[] and chat.stage=='ended'
+    assert chat.messages[-2]['act']=='assessment_declined'
+    assert chat.messages[-2]['evidence_status']=='interaction_only'
+
+
+def test_natural_termination_phrase_finishes_interview_as_partial():
+    chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True
+    chat.profile='citizen';chat.stage='conversation'
+    chat.send("Let's finish here.",None)
+    assert chat.stage=='summary' and chat.partial
+    assert chat.interview_termination_reason=='respondent_finish_partial'
+    assert chat.export()['completion']['conversation_completion']=='participant_requested_early_termination'
+
+
+@pytest.mark.parametrize('profile',['citizen','organisational','technical'])
+def test_financial_mode_optional_call_limit_covers_generation_and_profile_assessment(monkeypatch,profile):
+    monkeypatch.setenv('IAM_LLM_FINANCIAL_BUDGET_USD','200')
+    chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True
+    chat.profile=profile;chat.stage='summary';chat.calls=1000
+    assert chat.limits['calls'] is None and chat._call_limit_allows()
+    class Turn:
+        last_metrics={}
+        def turn(self,request):
+            from iam_sra.chat_client import ChatClient
+            self.last_metrics={'generation_calls':1}
+            return {'message':'What matters most to you?','action':'continue','focus':None}
+    # The generation guard must accept the disabled cumulative limit.
+    generation_request=chat._request('Safety matters.')
+    generation_request.update(original_context=[],current_answer_id=None,
+                              priority_context=None,omitted_context_ids=[])
+    assert chat._generate(Turn(),generation_request)['message']=='What matters most to you?'
+
+    question=chat._assistant('What matters to you?',act='natural_reply')
+    chat.objective='open_priorities'
+    answer_text={
+        'citizen':'Safety matters because people need to trust the service.',
+        'organisational':'Our city health unit plans healthcare logistics.',
+        'technical':'Our safety subsystem has been tested in a laboratory.'}[profile]
+    answer=chat._user(answer_text,True,'answer',
+                      evidence_status='respondent_provided')
+    answer['in_reply_to']=question['id']
+    class Scorer:
+        provider=None;last_metrics={'generation_calls':1,'prompt_tokens':20,'generated_tokens':10}
+        last_diagnostics=[];last_settings={'enable_thinking':False};last_score_diagnostics={}
+        def review_transcript(self,payload):
+            scope=[]
+            if profile=='organisational':
+                chat.context.update(organisation_or_unit='City health unit',responsibilities='Plans healthcare logistics',scope_status='respondent_described')
+                scope=[{'field':'organisation_or_unit','evidence_ids':[answer['id']]},
+                       {'field':'responsibilities','evidence_ids':[answer['id']]}]
+            elif profile=='technical':
+                chat.context.update(technical_object='Safety subsystem',object_version='v1',intended_environment='Laboratory',scope_status='respondent_described')
+                scope=[{'field':'technical_object','evidence_ids':[answer['id']]},
+                       {'field':'object_version','evidence_ids':[answer['id']]},
+                       {'field':'intended_environment','evidence_ids':[answer['id']]}]
+            return {'messages':[{'evidence_id':answer['id'],'disposition':'testimony',
+                                 'modes':['reported'],'origins':['spontaneous']}],
+                    'scope':scope,'topic_prompts':[]}
+        def match_profile(self,payload):
+            anchor=next(a for a in payload['anchors'] if a['level']==5)
+            return {'selected_anchor_id':anchor['id'],'boundary_direction':'higher',
+                    'citations':[{'evidence_id':answer['id']}],
+                    'explanation':'The answer identifies a substantive concern in the participant’s own words.',
+                    'boundary':'The next level requires further capability evidence.',
+                    'material_conflict':False,'evidence_incomplete':False,'gaps':[]}
+    chat._report(score_client=Scorer(),append_completion=False)
+    assert chat.suggestion['status']=='suggested'
+    assert chat.suggestion['level']==5
+    assert chat.suggestion['scoring_outcome']=='validated_score'
+
+
+def test_indicator_assessment_runs_with_disabled_cumulative_call_limit(monkeypatch):
+    from contextlib import nullcontext
+    from iam_sra.fn_indicator_report import run_indicator_report
+    monkeypatch.setenv('IAM_LLM_FINANCIAL_BUDGET_USD','200')
+    chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True
+    chat.profile='citizen';chat.objective='open_priorities';chat.calls=1000
+    chat.context['scope_status']='respondent_described'
+    q=chat._assistant('What matters to you?',act='natural_reply')
+    answer=chat._user('Safety matters because people need to trust the service.',True,'answer',
+                      evidence_status='respondent_provided')
+    answer['in_reply_to']=q['id']
+    answer['interpretation_status']='assessment_reviewed'
+    chat.assessment_evidence_review={'messages':[{'evidence_id':answer['id'],'origins':['spontaneous']}],
+                                     'status':'completed'}
+    class Indicator:
+        provider=None;last_metrics={}
+        def inference_lock(self):return nullcontext()
+        def _start(self):pass
+        def _request(self,http,stage,system,payload,schema,validator):
+            assert stage=='fn_indicator_batch'
+            self.last_metrics={'generation_calls':1}
+            return validator({'decisions':[{'indicator_id':item['indicator_id'],
+                'applicability':'undetermined','evidence':[],
+                'reason':'The synthetic interview does not establish this capability.','match':None}
+                for item in payload['indicators']]})
+    client=Indicator()
+    run_indicator_report(chat,client)
+    assert chat.calls>1000
+    assert len(chat.indicator_results)==15
+    assert all(row['status']=='not_explored' for row in chat.indicator_results)
+
+
 def test_assessment_question_is_answered_without_selecting_a_level_or_changing_score():
     from copy import deepcopy
     chat=ChatSession(bank(),synthetic=True)
