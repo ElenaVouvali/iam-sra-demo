@@ -8,6 +8,8 @@ import json
 import os
 import secrets
 from flask import Flask, Response, jsonify, request, session
+from flask.sessions import SecureCookieSessionInterface
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 from pydantic import ValidationError
 from .adapter import ControllerAdapter
@@ -19,9 +21,31 @@ from ..assessment import AssessmentError
 from ..settings import config as engine_config
 
 
+class RotatingSessionInterface(SecureCookieSessionInterface):
+    """Verify prior cookies while always signing new cookies with the current key."""
+    def open_session(self, app, request):
+        value=super().open_session(app,request)
+        cookie=request.cookies.get(app.config['SESSION_COOKIE_NAME'])
+        if cookie and value and value.get('owner'):
+            current=URLSafeTimedSerializer(app.secret_key,salt=self.salt,serializer=self.serializer,
+                signer_kwargs={'key_derivation':self.key_derivation,'digest_method':self.digest_method})
+            try:current.loads(cookie)
+            except BadSignature:value.modified=True
+        return value
+
+    def get_signing_serializer(self, app):
+        if not app.secret_key:
+            return None
+        keys=list(app.config.get('SECRET_KEY_FALLBACKS') or ())
+        keys.append(app.secret_key)  # itsdangerous signs with the last key.
+        return URLSafeTimedSerializer(keys, salt=self.salt, serializer=self.serializer,
+            signer_kwargs={'key_derivation':self.key_derivation,'digest_method':self.digest_method})
+
+
 def create_app(config=None, *, service=None):
     app = Flask(__name__)
     origin_port = os.getenv('IAM_SRA_UI_PORT', '5001')
+    prior_cookie_key = os.getenv('IAM_SRA_API_SECRET_FALLBACK')
     app.config.update(
         SECRET_KEY=os.getenv('IAM_SRA_API_SECRET') or secrets.token_hex(32),
         SESSION_COOKIE_NAME='iam_sra_owner', SESSION_COOKIE_HTTPONLY=True,
@@ -30,6 +54,15 @@ def create_app(config=None, *, service=None):
         ALLOWED_ORIGINS=[value.strip() for value in os.getenv(
             'IAM_SRA_ALLOWED_ORIGINS', f'http://127.0.0.1:{origin_port},http://localhost:{origin_port}').split(',') if value.strip()],
     )
+    if prior_cookie_key:
+        if len(prior_cookie_key) < 32 or prior_cookie_key == app.config['SECRET_KEY']:
+            raise ValueError('The previous API cookie key is invalid.')
+        # Verify existing owner cookies during credential rotation. Flask
+        # signs every renewed cookie with the new SECRET_KEY, allowing sessions
+        # to keep their owner binding without restoring the exposed key as the
+        # active signing key.
+        app.config['SECRET_KEY_FALLBACKS'] = [prior_cookie_key]
+        app.session_interface = RotatingSessionInterface()
     if config:
         app.config.update(config)
     if len(app.config['SECRET_KEY']) < 32:
