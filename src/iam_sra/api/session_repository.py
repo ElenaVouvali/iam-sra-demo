@@ -94,7 +94,10 @@ def restore(chat, body):
                 ('fn-natural-turn-3.0.0','fn-natural-turn-3.3.0'),('fn-natural-turn-3.1.0','fn-natural-turn-3.3.0'),
                 ('fn-natural-turn-3.2.0','fn-natural-turn-3.3.0'),
                 ('fn-natural-turn-3.0.0','fn-natural-turn-3.4.0'),('fn-natural-turn-3.1.0','fn-natural-turn-3.4.0'),
-                ('fn-natural-turn-3.2.0','fn-natural-turn-3.4.0'),('fn-natural-turn-3.3.0','fn-natural-turn-3.4.0')}):
+                ('fn-natural-turn-3.2.0','fn-natural-turn-3.4.0'),('fn-natural-turn-3.3.0','fn-natural-turn-3.4.0'),
+                ('fn-natural-turn-3.0.0','fn-natural-turn-3.5.0'),('fn-natural-turn-3.1.0','fn-natural-turn-3.5.0'),
+                ('fn-natural-turn-3.2.0','fn-natural-turn-3.5.0'),('fn-natural-turn-3.3.0','fn-natural-turn-3.5.0'),
+                ('fn-natural-turn-3.4.0','fn-natural-turn-3.5.0')}):
         old = deepcopy(saved_inference)
         current = deepcopy(chat.inference_configuration)
         old['interviewer_prompt'] = current['interviewer_prompt']
