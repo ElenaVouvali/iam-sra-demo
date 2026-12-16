@@ -118,6 +118,11 @@ def request(url, env=None):
         return error.code, error.read(), error.headers
 
 
+def tunnel_matches(args, origin=ORIGIN):
+    """Match one configured endpoint without treating unrelated local agents as failures."""
+    return any(origin.split('://', 1)[1] in arg for arg in args)
+
+
 def tunnel(backend_offline=False):
     # Inspect the existing process/config only. Authentication settings are never printed.
     candidates = []
@@ -127,7 +132,8 @@ def tunnel(backend_offline=False):
                 proc = path.parent
                 if (proc / 'cwd').resolve() == ROOT.parent / '.tools/ngrok':
                     args = (proc / 'cmdline').read_text().split('\0')
-                    require(any(ORIGIN.split('://')[1] in arg for arg in args), 'Tunnel domain differs')
+                    if not tunnel_matches(args):
+                        continue
                     candidates.append(int(proc.name))
         except (FileNotFoundError, PermissionError):
             continue

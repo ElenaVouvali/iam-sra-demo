@@ -57,6 +57,14 @@ def test_private_files_reject_world_readable_and_symlinks(tmp_path):
         d.private(link)
 
 
+def test_tunnel_identity_ignores_other_agents_but_requires_exact_origin():
+    assert d.tunnel_matches(['ngrok', 'http', 'http://127.0.0.1:15525',
+                             '--url', 'https://fiona-postallantoic-botchily.ngrok-free.dev'])
+    assert not d.tunnel_matches(['ngrok', 'http', 'http://127.0.0.1:15624',
+                                 '--config', 'ngrok.yml'])
+    assert not d.tunnel_matches(['ngrok', 'http', '--url', 'https://another-authorised-domain.example'])
+
+
 def test_failed_health_attempts_previous_code_and_assets_without_replacing_databases():
     source, old = Path('/staged/new'), Path('/staged/old')
     with patch.multiple(d, stop=Mock(), owned=Mock(return_value={'new': True}), compatibility=Mock(),
