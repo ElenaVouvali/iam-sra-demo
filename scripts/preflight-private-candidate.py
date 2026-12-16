@@ -24,7 +24,10 @@ app=create_app();m=app.extensions['iam_sra'];m.adapter.readiness()
 assert VERSION==CANDIDATE_VERSION
 lookup=search_tool(m.adapter._collection,{'query':'What is PUMPS?','city':'Milan'},remote=True,shared=False)
 assert any(r['id']=='public-it-pums-terminology' for r in lookup['passages'])
-print(json.dumps({'status':'passed','restored_retained_sessions':len(m.records),'privacy_policy':VERSION,'terminology':'verified','candidate_budget':m.adapter.provider.budget.snapshot().get('candidate_budget'),'hosted_calls':0}))
+usage=m.adapter.provider.budget.snapshot()
+print(json.dumps({'status':'passed','restored_retained_sessions':len(m.records),'privacy_policy':VERSION,
+    'terminology':'verified','financial_allocation':usage.get('financial_allocation'),
+    'hosted_calls':0}))
 m.close()
 '''
     result=subprocess.run([sys.executable,'-c',program],cwd=ROOT,env=copied,text=True,capture_output=True)

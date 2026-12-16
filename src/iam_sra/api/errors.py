@@ -21,6 +21,7 @@ MESSAGES = {
     'origin': 'This request did not come from a configured application origin.',
     'storage_unavailable': 'Saved interviews are temporarily unavailable. Please try again later.',
     'service_busy': 'The interviewer is busy. Your earlier answers are safe. Please try again shortly.',
+    'budget_exhausted': 'Interview processing is temporarily paused. Your saved conversation is safe; please retry after capacity is restored.',
     'deployment': 'The API requires one process with threaded requests. Ask the operator to check its deployment configuration.',
 }
 
@@ -33,4 +34,4 @@ class APIError(Exception):
 
     def public(self):
         return {'code': self.code, 'message': MESSAGES.get(self.code, MESSAGES['model_failure']),
-                'retryable': self.code in {'queue_full', 'capacity', 'timeout', 'model_failure', 'session_busy', 'gpu_unavailable', 'service_busy', 'storage_unavailable'}}
+                'retryable': self.code in {'queue_full', 'capacity', 'timeout', 'model_failure', 'session_busy', 'gpu_unavailable', 'service_busy', 'storage_unavailable', 'budget_exhausted'}}

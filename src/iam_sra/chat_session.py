@@ -410,6 +410,8 @@ class ChatSession:
 
     @property
     def limits(self):
+        if os.getenv('IAM_LLM_FINANCIAL_BUDGET_USD'):
+            return {'turns':None,'calls':None,'processing_seconds':None}
         return {'turns': int(os.getenv('IAM_CHAT_MAX_TURNS', '96')),
                 'calls': int(os.getenv('IAM_CHAT_MAX_CALLS', '64')),
                 # Thinking-enabled interviews on the supported GPU can exceed
@@ -3101,7 +3103,10 @@ class ChatSession:
         if intent in {'skip','advance'}:
             self._fn_turn(text,client,indicator_client,score_client,skipped=True)
             return
-        if len(self.respondent_messages() if self.architecture_v2 else self.active_evidence()) >= self.limits['turns'] or sum(m['wall_seconds'] for m in self.metrics) >= self.limits['processing_seconds'] or self.calls+4>self.limits['calls']:
+        limits=self.limits
+        if ((limits['turns'] is not None and len(self.respondent_messages() if self.architecture_v2 else self.active_evidence())>=limits['turns'])
+                or (limits['processing_seconds'] is not None and sum(m['wall_seconds'] for m in self.metrics)>=limits['processing_seconds'])
+                or (limits['calls'] is not None and self.calls+4>limits['calls'])):
             self._user(text,True)
             self.failures.append({'stage':'chat_turn','code':'budget','category':'operational_limit','revision':self.revision})
             self.partial=True

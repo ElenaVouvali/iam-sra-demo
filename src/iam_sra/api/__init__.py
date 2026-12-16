@@ -15,6 +15,7 @@ from .errors import APIError
 from .schemas import API_VERSION, Empty, SessionStart
 from .service import AssessmentService
 from ..privacy import PrivacyError
+from ..assessment import AssessmentError
 from ..settings import config as engine_config
 
 
@@ -127,6 +128,11 @@ def create_app(config=None, *, service=None):
     @app.errorhandler(PrivacyError)
     def privacy_error(exc):
         return public_error(APIError(exc.code, 503 if exc.code == 'privacy_unavailable' else 422),original=exc)
+
+    @app.errorhandler(AssessmentError)
+    def assessment_error(exc):
+        code=exc.code if exc.code in {'service_busy','timeout','budget_exhausted'} else 'model_failure'
+        return public_error(APIError(code,503),original=exc)
 
     @app.errorhandler(HTTPException)
     def http_error(exc):

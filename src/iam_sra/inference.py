@@ -17,6 +17,7 @@ from .execution_trace import emit
 
 cancellation = ContextVar('inference_cancellation', default=None)
 interview_identity = ContextVar('interview_identity', default='unbound')
+inference_stage = ContextVar('inference_stage', default='chat_natural_turn')
 
 
 def check_cancellation(deadline):
@@ -82,19 +83,42 @@ def strict_schema(value):
 
 
 class UsageBudget:
-    """Process-wide rolling reservations and cumulative ceiling, including retries."""
+    """Durable rolling limits with optional allocation-wide financial admission."""
     def __init__(self, rpm, tpm, total, prices=None, *, max_requests=200, interview_requests=60,
                  max_output=2400, daily_tokens=None, journal=None, candidate_budget_id=None,
                  candidate_max_requests=None, candidate_max_units=None, candidate_max_usd=None,
-                 candidate_input_usd_per_million=None, candidate_output_usd_per_million=None):
-        if min(rpm, tpm, total) <= 0:
+                 candidate_input_usd_per_million=None, candidate_output_usd_per_million=None,
+                 financial_budget_usd=None, financial_baseline_usd=0, financial_allocation='partner',
+                 assessment_reserve_usd=0, active_interview_reserve_usd=0,
+                 warning_threshold_usd=0, financial_input_usd_per_million=None,
+                 financial_output_usd_per_million=None):
+        if min(rpm, tpm) <= 0 or (total is not None and total <= 0):
             raise ValueError('Hosted inference needs positive request and token limits.')
         if prices and any(not math.isfinite(price) or price < 0 for price in prices):
             raise ValueError('Hosted cost estimates need finite nonnegative prices.')
-        if min(max_requests, interview_requests, max_output, (total if daily_tokens is None else daily_tokens)) <= 0:
+        self.financial_mode = financial_budget_usd is not None
+        legacy_limits=(max_requests,interview_requests,total if daily_tokens is None else daily_tokens)
+        if (max_output <= 0 or (not self.financial_mode and
+                (any(value is None for value in legacy_limits) or min(legacy_limits)<=0))):
             raise ValueError('All hosted limits must be positive.')
         self.max_requests, self.interview_requests, self.max_output = max_requests, interview_requests, max_output
         self.daily_tokens, self.journal = (total if daily_tokens is None else daily_tokens), journal
+        self.financial_allocation = financial_allocation
+        self.financial_initial = (financial_budget_usd, financial_baseline_usd,
+                                  assessment_reserve_usd, active_interview_reserve_usd,
+                                  warning_threshold_usd)
+        self.input_price_per_million = financial_input_usd_per_million
+        self.output_price_per_million = financial_output_usd_per_million
+        if self.financial_mode:
+            values=(financial_budget_usd,financial_baseline_usd,assessment_reserve_usd,
+                    active_interview_reserve_usd,warning_threshold_usd,
+                    self.input_price_per_million,self.output_price_per_million)
+            if (not journal or not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}',financial_allocation)
+                    or any(v is None or not math.isfinite(float(v)) or float(v)<0 for v in values)
+                    or float(financial_budget_usd)<=0 or float(self.input_price_per_million)<=0
+                    or float(self.output_price_per_million)<=0
+                    or float(assessment_reserve_usd)>float(financial_budget_usd)):
+                raise ValueError('Financial admission needs a durable allocation, explicit prices and valid reserves.')
         candidate_values = (candidate_max_requests, candidate_max_units, candidate_max_usd,
                             candidate_input_usd_per_million, candidate_output_usd_per_million)
         if candidate_budget_id is not None:
@@ -133,11 +157,28 @@ class UsageBudget:
                 db.execute('''CREATE TABLE IF NOT EXISTS rolling_reservations
                     (reserved_at REAL NOT NULL, interview TEXT NOT NULL, units INTEGER NOT NULL)''')
                 db.execute('CREATE INDEX IF NOT EXISTS rolling_reservations_time ON rolling_reservations(reserved_at)')
+                db.execute('''CREATE TABLE IF NOT EXISTS financial_allocations
+                    (allocation TEXT PRIMARY KEY, budget_usd REAL NOT NULL, baseline_usd REAL NOT NULL,
+                     assessment_reserve_usd REAL NOT NULL, active_interview_reserve_usd REAL NOT NULL,
+                     warning_threshold_usd REAL NOT NULL, updated_at REAL NOT NULL)''')
+                db.execute('''CREATE TABLE IF NOT EXISTS financial_reservations
+                    (id INTEGER PRIMARY KEY, allocation TEXT NOT NULL, interview TEXT NOT NULL, stage TEXT NOT NULL,
+                     reserved_usd REAL NOT NULL, actual_usd REAL, input_tokens INTEGER, output_tokens INTEGER,
+                     reserved_at REAL NOT NULL, status TEXT NOT NULL)''')
+                db.execute('''CREATE TABLE IF NOT EXISTS active_interview_holds
+                    (allocation TEXT NOT NULL, interview TEXT NOT NULL, held_usd REAL NOT NULL,
+                     status TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                     PRIMARY KEY(allocation,interview))''')
                 if candidate_budget_id is not None:
                     db.execute('''CREATE TABLE IF NOT EXISTS candidate_budget_reservations
                         (allocation TEXT NOT NULL, request_id TEXT PRIMARY KEY, reserved_at REAL NOT NULL,
                          units INTEGER NOT NULL, reserved_usd REAL NOT NULL)''')
                     db.execute('CREATE INDEX IF NOT EXISTS candidate_budget_scope ON candidate_budget_reservations(allocation)')
+                if self.financial_mode:
+                    db.execute('''INSERT OR IGNORE INTO financial_allocations
+                        VALUES (?,?,?,?,?,?,?)''',(financial_allocation,float(financial_budget_usd),
+                        float(financial_baseline_usd),float(assessment_reserve_usd),
+                        float(active_interview_reserve_usd),float(warning_threshold_usd),time.time()))
         self.prices = prices
         self.rpm, self.tpm, self.total = rpm, tpm, total
         self.window = deque()
@@ -152,12 +193,12 @@ class UsageBudget:
             day = time.strftime('%Y-%m-%d', time.gmtime())
             if day != self.day:
                 self.day, self.day_tokens = day, 0
-            if (self.calls >= self.max_requests or self.interview_calls.get(identity, 0) >= self.interview_requests
+            if not self.financial_mode and (self.calls >= self.max_requests or self.interview_calls.get(identity, 0) >= self.interview_requests
                     or self.day_tokens + amount > self.daily_tokens):
                 raise AssessmentError('Hosted usage ceiling reached.', code='budget')
             while self.window and now - self.window[0][0] >= 60:
                 self.window.popleft()
-            if self.reserved + amount > self.total:
+            if not self.financial_mode and self.reserved + amount > self.total:
                 raise AssessmentError('Hosted test token budget reached.', code='budget')
             candidate_request_id = None
             if self.journal:
@@ -178,10 +219,47 @@ class UsageBudget:
                     total, requests = db.execute('SELECT COALESCE(SUM(tokens),0), COUNT(*) FROM reservations').fetchone()
                     used = db.execute('SELECT COALESCE(SUM(tokens),0) FROM reservations WHERE day=?', (day,)).fetchone()[0]
                     count = db.execute('SELECT COUNT(*) FROM reservations WHERE interview=?', (identity,)).fetchone()[0]
-                    if (total + amount > self.total or requests >= self.max_requests or count >= self.interview_requests
+                    if not self.financial_mode and (total + amount > self.total or requests >= self.max_requests or count >= self.interview_requests
                             or used + amount > self.daily_tokens):
                         raise AssessmentError('Durable hosted usage ceiling reached.', code='budget')
-                    if self.candidate_budget_id is not None:
+                    financial_reservation_id=None
+                    if self.financial_mode:
+                        settings=db.execute('SELECT budget_usd,baseline_usd,assessment_reserve_usd,active_interview_reserve_usd,warning_threshold_usd '
+                                            'FROM financial_allocations WHERE allocation=?',(self.financial_allocation,)).fetchone()
+                        if not settings:raise AssessmentError('Financial allocation is unavailable; this interview is safely paused.',code='budget_exhausted')
+                        cap,baseline,assessment_reserve,_,warning_threshold=map(float,settings)
+                        input_units=max(0,int(request_bytes or 0)+1024)
+                        if input_units>272_000:
+                            cost=(input_units*2*self.input_price_per_million+int(output_tokens)*1.5*self.output_price_per_million)/1_000_000
+                        else:
+                            cost=(input_units*self.input_price_per_million+int(output_tokens)*self.output_price_per_million)/1_000_000
+                        cost*=1.25
+                        spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(self.financial_allocation,)).fetchone()[0]
+                        other_holds=db.execute("SELECT COALESCE(SUM(held_usd),0) FROM active_interview_holds WHERE allocation=? AND status='active' AND interview<>?",(self.financial_allocation,identity)).fetchone()[0]
+                        active_count=db.execute("SELECT COUNT(*) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
+                        stage=inference_stage.get()
+                        # The allocation protects one shared assessment cushion
+                        # for the candidate, rather than multiplying it by the
+                        # number of retained sessions. A session entering an
+                        # assessment stage may use that cushion; other active
+                        # sessions' continuation holds remain protected.
+                        assessment_holds=(assessment_reserve if active_count and stage not in
+                            {'chat_evidence_review','chat_profile_match','fn_indicator_batch'} else 0.0)
+                        protected=float(other_holds)+assessment_holds
+                        if baseline+spent+cost+protected>cap+1e-12:
+                            raise AssessmentError('Funding is temporarily unavailable. Your saved interview can resume when the operator restores capacity.',code='budget_exhausted')
+                        own_hold=db.execute("SELECT held_usd FROM active_interview_holds WHERE allocation=? AND interview=? AND status='active'",(self.financial_allocation,identity)).fetchone()
+                        if own_hold:
+                            db.execute('UPDATE active_interview_holds SET held_usd=?,updated_at=? WHERE allocation=? AND interview=?',
+                                (max(0.0,float(own_hold[0])-cost),time.time(),self.financial_allocation,identity))
+                        cursor=db.execute('''INSERT INTO financial_reservations
+                            (allocation,interview,stage,reserved_usd,reserved_at,status) VALUES (?,?,?,?,?,?)''',
+                            (self.financial_allocation,identity,stage,cost,wall_now,'reserved'))
+                        financial_reservation_id=cursor.lastrowid
+                        if warning_threshold and cap-baseline-spent>warning_threshold>=cap-baseline-spent-cost:
+                            import logging
+                            logging.getLogger(__name__).warning('financial_allocation_low allocation=%s remaining_usd=%.4f',self.financial_allocation,max(0,cap-baseline-spent-cost))
+                    if self.candidate_budget_id is not None and not self.financial_mode:
                         # UTF-8 bytes conservatively bound input tokens. Add API framing,
                         # use GPT-5.6 Sol's long-context 30-minute cache-write ceiling,
                         # reserve the complete output allowance, then add a 25% margin.
@@ -212,7 +290,59 @@ class UsageBudget:
             self.reserved += amount
             self.window.append((now, amount))
             self.calls += 1
-            return candidate_request_id
+            return f'financial:{financial_reservation_id}' if self.financial_mode else candidate_request_id
+
+    def admit_interview(self, identity):
+        """Reserve a continuation cushion, not a per-interview spending ceiling."""
+        if not self.financial_mode or not self.journal:return
+        import sqlite3
+        with sqlite3.connect(self.journal,timeout=5) as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT budget_usd,baseline_usd,assessment_reserve_usd,active_interview_reserve_usd FROM financial_allocations WHERE allocation=?',(self.financial_allocation,)).fetchone()
+            if not row:raise AssessmentError('Funding is temporarily unavailable. Try again later.',code='budget_exhausted')
+            cap,baseline,assessment,hold=map(float,row)
+            existing=db.execute("SELECT held_usd FROM active_interview_holds WHERE allocation=? AND interview=? AND status='active'",(self.financial_allocation,identity)).fetchone()
+            if existing:return
+            spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(self.financial_allocation,)).fetchone()[0]
+            active=db.execute("SELECT COALESCE(SUM(held_usd),0) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
+            active_count=db.execute("SELECT COUNT(*) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
+            if baseline+spent+active+assessment+hold>cap+1e-12:
+                import logging
+                logging.getLogger(__name__).warning('financial_interview_admission_denied allocation=%s remaining_usd=%.4f active_sessions=%s',
+                    self.financial_allocation,max(0,cap-baseline-spent),active_count)
+                raise AssessmentError('There is not enough available capacity to start another interview right now.',code='budget_exhausted')
+            now=time.time()
+            db.execute('''INSERT INTO active_interview_holds VALUES (?,?,?,?,?,?)
+                ON CONFLICT(allocation,interview) DO UPDATE SET held_usd=excluded.held_usd,status='active',updated_at=excluded.updated_at''',
+                (self.financial_allocation,identity,hold,'active',now,now))
+
+    def release_interview(self, identity):
+        if not self.financial_mode or not self.journal:return
+        import sqlite3
+        with sqlite3.connect(self.journal,timeout=5) as db:
+            db.execute("UPDATE active_interview_holds SET held_usd=0,status='closed',updated_at=? WHERE allocation=? AND interview=?",
+                       (time.time(),self.financial_allocation,identity))
+
+    def restore_interview(self,identity):
+        """Keep a retained session ahead of new admissions after a process restart."""
+        if not self.financial_mode or not self.journal:return
+        try:
+            self.admit_interview(identity)
+        except AssessmentError:
+            import sqlite3
+            now=time.time()
+            with sqlite3.connect(self.journal,timeout=5) as db:
+                # Retained sessions must remain restorable even when current
+                # capacity cannot admit another fully reserved interview.
+                # Use separate idempotent statements here; SQLite's UPSERT
+                # form is less portable across the journal's supported schema
+                # history and can fail closed during recovery.
+                db.execute('''INSERT OR IGNORE INTO active_interview_holds
+                    (allocation,interview,held_us,status,created_at,updated_at)
+                    VALUES (?,?,0,'active',?,?)''',
+                    (self.financial_allocation,identity,now,now))
+                db.execute('''UPDATE active_interview_holds SET held_us=0,status='active',updated_at=?
+                    WHERE allocation=? AND interview=?''',(now,self.financial_allocation,identity))
 
     def snapshot(self):
         with self.lock:
@@ -228,11 +358,12 @@ class UsageBudget:
                     shared_recent = {'attempts': row[0], 'reserved_units': row[1]}
             return {'attempted_calls': self.calls, 'reserved_test_tokens': self.reserved,
                     'provider_input_tokens': self.input_tokens, 'provider_output_tokens': self.output_tokens,
-                    'test_token_limit': self.total,
+                    'test_token_limit': None if self.financial_mode else self.total,
                     'attempts_last_minute': shared_recent['attempts'] if shared_recent else len(recent),
                     'reserved_tokens_last_minute': shared_recent['reserved_units'] if shared_recent else sum(recent),
                     'rolling_window_scope': 'shared_journal' if shared_recent else 'process',
                     'candidate_budget': self._candidate_snapshot(),
+                    'financial_allocation': self.financial_snapshot(),
                     'requests_per_minute_limit': self.rpm, 'tokens_per_minute_limit': self.tpm,
                     'estimated_usage_usd': (sum(t*p for t,p in zip(
                         (self.input_tokens, self.output_tokens), self.prices))/1_000_000 if self.prices else None)}
@@ -250,11 +381,37 @@ class UsageBudget:
                 'max_units': self.candidate_max_units, 'reserved_usd': round(row[2], 6),
                 'max_usd': self.candidate_max_usd}
 
+    def financial_snapshot(self):
+        if not self.financial_mode or not self.journal:return None
+        import sqlite3
+        with sqlite3.connect(self.journal,timeout=5) as db:
+            settings=db.execute('SELECT budget_usd,baseline_usd,assessment_reserve_usd,active_interview_reserve_usd,warning_threshold_usd '
+                                'FROM financial_allocations WHERE allocation=?',(self.financial_allocation,)).fetchone()
+            if not settings:return None
+            spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(self.financial_allocation,)).fetchone()[0]
+            held=db.execute("SELECT COALESCE(SUM(held_usd),0) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
+            active_count=db.execute("SELECT COUNT(*) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
+        cap,baseline,assessment,active,warning=map(float,settings)
+        return {'allocation':self.financial_allocation,'budget_usd':cap,'historical_baseline_usd':baseline,
+                'reserved_or_actual_usd':spent,'remaining_usd':max(0.0,cap-baseline-spent),
+                'assessment_reserve_usd':assessment,'active_interview_reserve_usd':active,
+                'active_interviews':active_count,'assessment_capacity_held_usd':assessment,
+                'active_interview_holds_usd':held,
+                'available_for_new_interviews_usd':max(0.0,cap-baseline-spent-held-assessment-active),
+                'warning_threshold_usd':warning}
+
     def record(self, generation, *, candidate_request_id=None):
         with self.lock:
             self.input_tokens += generation.input_tokens
             self.output_tokens += generation.output_tokens
-            if candidate_request_id is not None and generation.input_tokens > 0:
+            if candidate_request_id and str(candidate_request_id).startswith('financial:') and generation.input_tokens > 0:
+                actual=(generation.input_tokens*self.input_price_per_million+
+                        generation.output_tokens*self.output_price_per_million)/1_000_000
+                import sqlite3
+                with sqlite3.connect(self.journal,timeout=5) as db:
+                    db.execute('UPDATE financial_reservations SET actual_usd=?,input_tokens=?,output_tokens=?,status=? WHERE id=?',
+                               (actual,generation.input_tokens,generation.output_tokens,'settled',int(str(candidate_request_id).split(':',1)[1])))
+            elif candidate_request_id is not None and generation.input_tokens > 0:
                 actual_ceiling = ((generation.input_tokens * self.candidate_input_usd_per_million
                                    + generation.output_tokens * self.candidate_output_usd_per_million)
                                   / 1_000_000 * 1.25)
@@ -496,19 +653,31 @@ def make_provider():
     if bool(price_input) != bool(price_output):
         raise ValueError('Set both hosted usage-estimate prices or neither.')
     prices = (float(price_input), float(price_output)) if price_input and price_output else None
+    financial=os.getenv('IAM_LLM_FINANCIAL_BUDGET_USD')
+    def optional_count(key,default):
+        value=os.getenv(key,str(default))
+        return None if value.casefold() in {'0','disabled','unlimited'} else int(value)
     budget = UsageBudget(int(os.getenv('IAM_LLM_RPM', '10')), int(os.getenv('IAM_LLM_TPM', '120000')),
-                         int(os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0')), prices=prices,
-                         max_requests=int(os.getenv('IAM_LLM_MAX_REQUESTS', '200')),
-                         interview_requests=int(os.getenv('IAM_LLM_MAX_INTERVIEW_REQUESTS', '60')),
+                         None if financial else int(os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0')), prices=prices,
+                         max_requests=optional_count('IAM_LLM_MAX_REQUESTS',200),
+                         interview_requests=optional_count('IAM_LLM_MAX_INTERVIEW_REQUESTS',60),
                          max_output=int(os.getenv('IAM_LLM_MAX_OUTPUT_TOKENS', '2400')),
-                         daily_tokens=int(os.getenv('IAM_LLM_DAILY_TOKEN_LIMIT', os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0'))),
+                         daily_tokens=None if financial else int(os.getenv('IAM_LLM_DAILY_TOKEN_LIMIT', os.getenv('IAM_LLM_TEST_TOKEN_BUDGET', '0'))),
                          journal=os.getenv('IAM_LLM_USAGE_JOURNAL'),
-                         candidate_budget_id=os.getenv('IAM_LLM_CANDIDATE_BUDGET_ID'),
-                         candidate_max_requests=int(os.environ['IAM_LLM_CANDIDATE_MAX_REQUESTS']) if os.getenv('IAM_LLM_CANDIDATE_MAX_REQUESTS') else None,
-                         candidate_max_units=int(os.environ['IAM_LLM_CANDIDATE_MAX_RESERVED_UNITS']) if os.getenv('IAM_LLM_CANDIDATE_MAX_RESERVED_UNITS') else None,
-                         candidate_max_usd=float(os.environ['IAM_LLM_CANDIDATE_MAX_USD']) if os.getenv('IAM_LLM_CANDIDATE_MAX_USD') else None,
-                         candidate_input_usd_per_million=float(os.environ['IAM_LLM_CANDIDATE_MAX_INPUT_USD_PER_MILLION']) if os.getenv('IAM_LLM_CANDIDATE_MAX_INPUT_USD_PER_MILLION') else None,
-                         candidate_output_usd_per_million=float(os.environ['IAM_LLM_CANDIDATE_MAX_OUTPUT_USD_PER_MILLION']) if os.getenv('IAM_LLM_CANDIDATE_MAX_OUTPUT_USD_PER_MILLION') else None)
+                         candidate_budget_id=os.getenv('IAM_LLM_CANDIDATE_BUDGET_ID') if not financial else None,
+                         candidate_max_requests=int(os.environ['IAM_LLM_CANDIDATE_MAX_REQUESTS']) if not financial and os.getenv('IAM_LLM_CANDIDATE_MAX_REQUESTS') else None,
+                         candidate_max_units=int(os.environ['IAM_LLM_CANDIDATE_MAX_RESERVED_UNITS']) if not financial and os.getenv('IAM_LLM_CANDIDATE_MAX_RESERVED_UNITS') else None,
+                         candidate_max_usd=float(os.environ['IAM_LLM_CANDIDATE_MAX_USD']) if not financial and os.getenv('IAM_LLM_CANDIDATE_MAX_USD') else None,
+                         candidate_input_usd_per_million=float(os.environ['IAM_LLM_CANDIDATE_MAX_INPUT_USD_PER_MILLION']) if not financial and os.getenv('IAM_LLM_CANDIDATE_MAX_INPUT_USD_PER_MILLION') else None,
+                         candidate_output_usd_per_million=float(os.environ['IAM_LLM_CANDIDATE_MAX_OUTPUT_USD_PER_MILLION']) if not financial and os.getenv('IAM_LLM_CANDIDATE_MAX_OUTPUT_USD_PER_MILLION') else None,
+                         financial_budget_usd=float(financial) if financial else None,
+                         financial_baseline_usd=float(os.getenv('IAM_LLM_FINANCIAL_BASELINE_USD','0')),
+                         financial_allocation=os.getenv('IAM_LLM_FINANCIAL_ALLOCATION','partner'),
+                         assessment_reserve_usd=float(os.getenv('IAM_LLM_ASSESSMENT_RESERVE_USD','0')),
+                         active_interview_reserve_usd=float(os.getenv('IAM_LLM_ACTIVE_INTERVIEW_RESERVE_USD','0')),
+                         warning_threshold_usd=float(os.getenv('IAM_LLM_FINANCIAL_WARNING_USD','0')),
+                         financial_input_usd_per_million=float(price_input) if price_input else None,
+                         financial_output_usd_per_million=float(price_output) if price_output else None)
     if name == 'openai':
         from openai import OpenAI
         sdk = OpenAI(max_retries=0)

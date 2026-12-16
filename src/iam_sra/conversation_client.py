@@ -24,14 +24,20 @@ class ConversationClient(LLMTransport):
         return _LOCK if self.provider is None else nullcontext()
 
     def provider_generate(self, *args, **kwargs):
-        from .inference import interview_identity
+        from .inference import interview_identity, inference_stage
         from hashlib import sha256
         identity = str(getattr(self, '_cache_scope', ('unbound',))[0])
         token = interview_identity.set(sha256(identity.encode()).hexdigest())
+        stage_token=inference_stage.set(kwargs.pop('stage','chat_natural_turn'))
         started=time.monotonic()
         system,prompt=args[:2]
         from .inference import screen_generation_request
-        screen_generation_request(system,prompt,kwargs.get('schema'),kwargs.get('tools',()),kwargs.get('history',()))
+        try:
+            screen_generation_request(system,prompt,kwargs.get('schema'),kwargs.get('tools',()),kwargs.get('history',()))
+        except Exception:
+            interview_identity.reset(token)
+            inference_stage.reset(stage_token)
+            raise
         from importlib.metadata import version,PackageNotFoundError
         try:sdk_version=version(self.provider.name)
         except PackageNotFoundError:sdk_version=None
@@ -52,6 +58,7 @@ class ConversationClient(LLMTransport):
             raise
         finally:
             interview_identity.reset(token)
+            inference_stage.reset(stage_token)
 
     def _provider_request(self, stage, system, user, schema, validator):
         import json
@@ -67,7 +74,8 @@ class ConversationClient(LLMTransport):
             if attempt:emit('recovery.attempt',data={'stage':stage},retry_attempts=1)
             self.last_metrics['generation_calls'] += 1
             result = self.provider_generate(system, prompt, schema=schema,
-                max_tokens=self.hosted_output_limit(stage), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
+                max_tokens=self.hosted_output_limit(stage), deadline=min(self._deadline, time.monotonic() + self.request_timeout),
+                stage=stage)
             self.last_metrics['generated_tokens'] = self.last_metrics.get('generated_tokens', 0) + result.output_tokens
             self.last_metrics['prompt_tokens'] = self.last_metrics.get('prompt_tokens', 0) + result.input_tokens
             self.last_metrics['generation_http_seconds'] = self.last_metrics.get('generation_http_seconds', 0) + result.latency_seconds

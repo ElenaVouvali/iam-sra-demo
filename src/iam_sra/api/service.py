@@ -129,8 +129,27 @@ class AssessmentService:
             if record.preview:
                 record.preview['binding'] = tuple(record.preview['binding'])
             self.records[sid] = record
+            budget=self._financial_budget()
+            if budget and getattr(engine,'stage',None)!='ended' and not getattr(engine,'withdrawn',False):
+                try:budget.admit_interview(self._financial_identity(sid))
+                except AssessmentError:
+                    _log.warning('financial_resume_unreserved allocation=%s',budget.financial_allocation)
+                    budget.restore_interview(self._financial_identity(sid))
             if pending:
                 self._persist(record)
+
+    def _financial_budget(self):
+        provider=getattr(self.adapter,'provider',None)
+        budget=getattr(provider,'budget',None)
+        return budget if getattr(budget,'financial_mode',False) else None
+
+    @staticmethod
+    def _financial_identity(sid):
+        return sha256(str(sid).encode()).hexdigest()
+
+    def _release_financial_hold(self,sid):
+        budget=self._financial_budget()
+        if budget:budget.release_interview(self._financial_identity(sid))
 
     def _persist(self, record):
         if not self.repository:
@@ -238,6 +257,7 @@ class AssessmentService:
                 self.expired[sid] = (record.owner, now)
                 if self.repository:
                     self._storage_call(self.repository.delete, sid)
+                self._release_financial_hold(sid)
                 del self.records[sid]
         while len(self.expired) > self.capacity * 2:
             self.expired.popitem(last=False)
@@ -302,7 +322,12 @@ class AssessmentService:
                 raise APIError('capacity', 503)
             now = self.clock()
             record = Record(sid, self._owner_key(owner), engine, now, now, view)
-            self._persist(record)
+            budget=self._financial_budget()
+            if budget:budget.admit_interview(self._financial_identity(sid))
+            try:self._persist(record)
+            except Exception:
+                if budget:budget.release_interview(self._financial_identity(sid))
+                raise
             self.records[sid] = record
             return self._view(record)
 
@@ -700,7 +725,7 @@ class AssessmentService:
                     diagnostic['privacy_field_paths']=[p for p in paths
                         if re.fullmatch(r'[A-Za-z0-9_.\[\]-]{1,160}',p)]
                 except AssessmentError as exc:
-                    failure = APIError(exc.code if exc.code in {'timeout','gpu_unavailable','service_busy'} else 'model_failure', 503)
+                    failure = APIError(exc.code if exc.code in {'timeout','gpu_unavailable','service_busy','budget_exhausted'} else 'model_failure', 503)
                     diagnostic=_job_diagnostic(phase,'assessment_error',exc.code)
                     self._debug_job_failure(candidate,exc,diagnostic,phase)
                 except Exception as exc:
@@ -763,6 +788,9 @@ class AssessmentService:
                         job.finished,job.version=self.clock(),record.version
                         job.data,job.candidate={},None
                         raise
+                    active_chat=chat_session(record.engine)
+                    if active_chat is not None and (active_chat.stage=='ended' or active_chat.withdrawn):
+                        self._release_financial_hold(record.id)
                     job.version = record.version
                     job.finished = self.clock()
                     job.data, job.candidate = {}, None
@@ -898,5 +926,6 @@ class AssessmentService:
             self._invalidate(record)
             if self.repository:
                 self._storage_call(self.repository.delete, sid)
+            self._release_financial_hold(sid)
             self.expired[sid] = (self._owner_key(owner), self.clock())
             del self.records[sid]

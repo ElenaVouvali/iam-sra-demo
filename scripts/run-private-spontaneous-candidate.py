@@ -34,15 +34,24 @@ def main():
     keys=json.loads(operator.read_text())
     if not all(env.get(k)==v for k,v in keys.items()):raise SystemExit('Candidate credentials differ; no credentials generated.')
     required=['IAM_LLM_MAX_OUTPUT_TOKENS','IAM_HOSTED_TURN_MAX_OUTPUT','IAM_LLM_MAX_REQUESTS','IAM_LLM_MAX_INTERVIEW_REQUESTS','IAM_LLM_TEST_TOKEN_BUDGET',
-              'IAM_LLM_DAILY_TOKEN_LIMIT','IAM_LLM_RPM','IAM_LLM_TPM','IAM_LLM_CANDIDATE_BUDGET_ID',
-              'IAM_LLM_CANDIDATE_MAX_REQUESTS','IAM_LLM_CANDIDATE_MAX_RESERVED_UNITS',
-              'IAM_LLM_CANDIDATE_MAX_USD','IAM_LLM_CANDIDATE_MAX_INPUT_USD_PER_MILLION',
-              'IAM_LLM_CANDIDATE_MAX_OUTPUT_USD_PER_MILLION']
-    if any(not env.get(k) for k in required):raise SystemExit('Authorised candidate/shared ceilings are incomplete; no defaults substituted.')
+              'IAM_LLM_DAILY_TOKEN_LIMIT','IAM_LLM_RPM','IAM_LLM_TPM','IAM_LLM_FINANCIAL_BUDGET_USD',
+              'IAM_LLM_FINANCIAL_BASELINE_USD','IAM_LLM_FINANCIAL_ALLOCATION','IAM_LLM_ASSESSMENT_RESERVE_USD',
+              'IAM_LLM_ACTIVE_INTERVIEW_RESERVE_USD','IAM_LLM_FINANCIAL_WARNING_USD',
+              'IAM_LLM_INPUT_USD_PER_MILLION_TOKENS','IAM_LLM_OUTPUT_USD_PER_MILLION_TOKENS','TLDEXTRACT_CACHE']
+    if any(k not in env or env[k] is None or str(env[k])=='' for k in required):
+        raise SystemExit('Authorised financial allocation, privacy cache and rate settings are incomplete; no defaults substituted.')
+    if any(str(env[k]).casefold() not in {'0','disabled','unlimited'} for k in
+           ('IAM_LLM_MAX_REQUESTS','IAM_LLM_MAX_INTERVIEW_REQUESTS','IAM_LLM_TEST_TOKEN_BUDGET','IAM_LLM_DAILY_TOKEN_LIMIT')):
+        raise SystemExit('Cumulative request and token ceilings must be disabled under financial admission.')
+    if float(env['IAM_LLM_FINANCIAL_BUDGET_USD'])<=float(env['IAM_LLM_FINANCIAL_BASELINE_USD']):
+        raise SystemExit('The authorised remaining financial allocation must be positive.')
+    if float(env['IAM_LLM_ASSESSMENT_RESERVE_USD'])<=0 or float(env['IAM_LLM_FINANCIAL_WARNING_USD'])<=0:
+        raise SystemExit('Assessment reserve and early financial warning must be configured.')
     if env.get('IAM_OPENAI_MODEL')!='gpt-5.6-sol' or env.get('IAM_LLM_PROVIDER')!='openai':raise SystemExit('The authorised candidate model differs.')
     if env.get('IAM_LLM_USAGE_JOURNAL')!=ARGS[-3]:raise SystemExit('The isolated private usage journal differs.')
     if env.get('IAM_HOSTED_USAGE_MODE')!='synthetic_private':raise SystemExit('Provider sharing must remain disabled.')
     os.environ.update(env)
+    os.environ['PYTHONPATH']=str(ROOT/'src')
     sys.path.insert(0,str(ROOT/'src'))
     from iam_sra.privacy import VERSION,CANDIDATE_VERSION
     if VERSION!=CANDIDATE_VERSION:raise SystemExit('Explicit private synthetic privacy policy required; no broad-screen fallback for this candidate.')
