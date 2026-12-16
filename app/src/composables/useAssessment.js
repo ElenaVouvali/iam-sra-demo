@@ -63,7 +63,7 @@ export function useAssessment(options = {}) {
     } catch { /* Read-only status polling never submits/retries an answer or wakes the GPU. */ }
     finally { if (inferenceRequest === controller) inferenceRequest = null }
   }
-  const boot = useAsync(async (signal) => {
+  const boot = useAsync(async (signal, { loadSession = true } = {}) => {
     const mine = ++epoch
     const data = await api(TOOL, '/v1/capabilities', { signal })
     if (!active || signal.aborted || mine !== epoch) return
@@ -73,7 +73,7 @@ export function useAssessment(options = {}) {
     if (data.inference?.mode === 'on_demand' && !inferenceTimer) {
       inferenceTimer = setInterval(refreshInferenceStatus, 3000)
     }
-    const last = data.sessions.filter((s) => (s.mode || 'legacy') === (options.mode || 'legacy')).at(-1)
+    const last = loadSession ? data.sessions.filter((s) => (s.mode || 'legacy') === (options.mode || 'legacy')).at(-1) : null
     if (last) {
       const result = await api(TOOL, `/v1/sessions/${last.id}`, { signal })
       accept(result.session, signal, mine)
@@ -153,8 +153,8 @@ export function useAssessment(options = {}) {
   }, { isEmpty: () => false })
   const working = computed(() => operation.state.value === 'loading' || Boolean(session.value?.busy_job))
   const allowed = (action) => Boolean(session.value?.allowed_actions.includes(action))
-  async function initialize() {
-    await boot.run()
+  async function initialize(options = {}) {
+    await boot.run(options)
     if (session.value?.busy_job) await operation.run('refresh')
   }
   async function act(action, data) {

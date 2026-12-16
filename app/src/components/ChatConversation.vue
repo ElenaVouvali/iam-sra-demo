@@ -183,7 +183,7 @@ async function confirmCleaned() {
  }
 }
 async function start(recoveryCredential=null) {
- await flow.initialize()
+ await flow.initialize({loadSession:!recoveryCredential})
  if(recoveryCredential){
   const claimed=await flow.claimRecovery(recoveryCredential)
   if(!claimed)recoveryError.value=operation.error.value?.userMessage || 'The recovery code could not open this interview. Check that it has not expired or already been used.'
@@ -233,15 +233,14 @@ async function restart() {
   for(const timer of feedbackTimers.values())clearTimeout(timer);feedbackTimers.clear()
  }
 }
-// Recovery URLs are bootstrapped by AccessGate first. Calling the normal
-// session bootstrap here would send an unauthenticated request in a fresh
-// private window and race the single-use-code cookie/CSRF handshake.
+// Recovery URLs wait for the access credential. Their bootstrap establishes
+// CSRF without loading an unrelated session before the bound recovery claim.
 onMounted(()=>{if(!recoveryMode)start()})
 </script>
 
 <template>
- <AccessGate v-if="(recoveryMode && !session) || boot.error.value?.status === 403" :external-error="recoveryError" @ready="start" />
- <article v-if="!recoveryMode || session" class="chat-workspace" data-testid="chat-conversation">
+ <AccessGate v-if="!session" :external-error="recoveryError || (expired ? 'This interview has expired. Enter a valid access credential to continue.' : '')" @ready="start" />
+ <article v-if="session" class="chat-workspace" data-testid="chat-conversation">
   <header class="chat-topbar">
    <div><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></div>
    <nav class="session-controls" aria-label="Session controls">

@@ -24,10 +24,11 @@ function node(type, text = '') {
   getRootNode() { return globalThis.document }, style: {}, focus() { this.focused = true }, addEventListener(name, fn) { this.listeners[name] = fn }, removeEventListener(name) { delete this.listeners[name] },
   showModal() { this.open = true }, close() { this.open = false } }
 }
-async function mount(initial = snapshot(), env = {}, search = '') {
- const calls = []; let initializeCalls = 0; const session = Vue.shallowRef(initial)
- const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(null) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
-  working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), saveState: Vue.ref('saved'), initialize: async () => { initializeCalls++ },
+async function mount(initial = snapshot(), env = {}, search = '', bootError = null) {
+ const calls = []; let initializeCalls = 0, initializeOptions; const session = Vue.shallowRef(initial)
+ const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(bootError) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
+  working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), saveState: Vue.ref('saved'), initialize: async (options) => { initializeCalls++; initializeOptions=options },
+  claimRecovery: async (credential) => { calls.push({ action:'claimRecovery',credential }); session.value=snapshot(); return true },
   reset: async () => { calls.push({ action: 'reset' }); session.value = snapshot(); return true },
   act: async (action, data) => {
    calls.push({ action, data })
@@ -45,7 +46,9 @@ async function mount(initial = snapshot(), env = {}, search = '') {
   for (const [key, value] of Object.entries(Vue)) this.setExport(key, value)
  }, { context })
  const assessment = new vm.SyntheticModule(['useAssessment'], function () { this.setExport('useAssessment', () => flow) }, { context })
- const access = new vm.SyntheticModule(['default'],function(){this.setExport('default',{render:()=>Vue.h('section',{'data-testid':'recovery-access-gate'},[Vue.h('label',{},'Recovery code')])})},{context})
+ const access = new vm.SyntheticModule(['default'],function(){this.setExport('default',{setup(_props,{emit}){return()=>Vue.h('section',{'data-testid':'recovery-access-gate'},[
+  Vue.h('label',{},'Recovery code'),Vue.h('button',{onClick:()=>emit('ready','test-recovery-code')},'Open interview')
+ ])}})},{context})
  await component.link((name) => name === 'vue' ? vueModule : name.includes('AccessGate') ? access : assessment); await component.evaluate()
  const renderer = Vue.createRenderer({
   createElement: (tag) => node(tag), createText: (text) => node('#text', text), createComment: (text) => node('#comment', text),
@@ -66,10 +69,10 @@ async function mount(initial = snapshot(), env = {}, search = '') {
  const button = (label) => all().find((n) => n.type === 'button' && text(n).includes(label))
  const byId = (id) => all().find((n) => n.props.id === id)
  const click = async (n) => { assert.ok(n); await n.props.onClick(); await Vue.nextTick() }
- return { flow, calls, all, text, button, byId, click, get initializeCalls(){return initializeCalls}, unmount: () => app.unmount() }
+ return { flow, calls, all, text, button, byId, click, get initializeCalls(){return initializeCalls}, get initializeOptions(){return initializeOptions}, unmount: () => app.unmount() }
 }
 
-test('unclaimed recovery URL keeps the code gate visible after cookie bootstrap', async () => {
+test('unclaimed recovery URL shows the credential gate without bootstrapping a session', async () => {
  const ui = await mount(null, {}, '?recover=1')
  try {
   assert.ok(ui.text().includes('Recovery code'))
@@ -77,6 +80,28 @@ test('unclaimed recovery URL keeps the code gate visible after cookie bootstrap'
   assert.equal(ui.all().some(n=>n.props['data-testid']==='chat-conversation'),false,'unclaimed recovery pages must not render an authenticated chat shell')
   assert.equal(ui.initializeCalls,0,'recovery mode must not race the recovery code bootstrap with an unauthenticated session request')
   assert.equal(ui.calls.length, 0)
+ } finally { ui.unmount() }
+})
+
+test('recovery credential initializes CSRF without loading another owned interview first', async () => {
+ const ui = await mount(null, {}, '?recover=1')
+ try {
+  await ui.click(ui.button('Open interview'))
+  await new Promise(resolve=>setImmediate(resolve)); await Vue.nextTick()
+  assert.equal(ui.initializeOptions.loadSession,false)
+  assert.equal(ui.calls.find(row=>row.action==='claimRecovery')?.credential,'test-recovery-code')
+  assert.ok(ui.all().some(n=>n.props['data-testid']==='chat-conversation'))
+ } finally { ui.unmount() }
+})
+
+test('unauthenticated ordinary chat shows only the access gate, not retry or security errors', async () => {
+ const ui = await mount(null, {}, '', { status: 403, userMessage: 'The browser security check failed. Refresh this page and try again.' })
+ try {
+  assert.ok(ui.all().some(n => n.props['data-testid'] === 'recovery-access-gate'))
+  assert.equal(ui.all().some(n => n.props['data-testid'] === 'chat-conversation'), false)
+  assert.ok(!ui.text().includes('Retry opening'))
+  assert.ok(!ui.text().includes('browser security check failed'))
+  assert.ok(!ui.text().includes('Question feedback'))
  } finally { ui.unmount() }
 })
 
@@ -305,13 +330,12 @@ test('welcome-screen session-clear errors remain visible', async () => {
  } finally { ui.unmount() }
 })
 
-test('an expired session offers a new temporary interview without implying recovery', async () => {
+test('an expired session remains behind the access gate until it is authenticated again', async () => {
  const ui = await mount(snapshot([], true))
  try {
   ui.flow.session.value = null; ui.flow.expired.value = true; await Vue.nextTick()
-  assert.ok(ui.text().includes('temporary interview session has expired'))
-  await ui.click(ui.button('Start a new interview'))
-  assert.equal(ui.calls[0].action, 'new')
+  assert.ok(ui.all().some(n => n.props['data-testid'] === 'recovery-access-gate'))
+  assert.equal(ui.all().some(n => n.props['data-testid'] === 'chat-conversation'), false)
  } finally { ui.unmount() }
 })
 
