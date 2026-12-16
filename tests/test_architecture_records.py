@@ -64,7 +64,7 @@ def application(service):
 
 def new_service(tmp_path, adapter=None, **options):
     return AssessmentService(adapter or SyntheticAdapter(), repository=SessionRepository(tmp_path/'interviews.sqlite'),
-                             capacity=64, workers=4, queue_size=64, **options)
+                             capacity=64, workers=8, queue_size=64, **options)
 
 
 def wait_jobs(manager, jobs):
@@ -111,14 +111,14 @@ def test_load_isolated_ordered_durable_browsers(tmp_path, count):
             response = browser.submit('chat_message', {'text': message}, request_id=key)
             assert response.status_code == 202, response.json
             return browser.view['id'], (message, key, browser.view['version']), response.json['job_id']
-        with ThreadPoolExecutor(max_workers=10) as pool:
+        with ThreadPoolExecutor(max_workers=min(20,count)) as pool:
             submitted = list(pool.map(submit, enumerate(browsers)))
         expected = {sid: value for sid, value, _ in submitted}
         jobs = [job for _, _, job in submitted]
         wait_jobs(service, jobs)
         cookie_values = [b.client.get_cookie('iam_sra_owner').value for b in browsers]
         assert all(service.jobs[j].status == 'completed' for j in jobs)
-        assert 1 <= peak <= 4
+        assert 1 <= peak <= 8
         if count > 4:
             assert peak > 1
         for b in browsers:

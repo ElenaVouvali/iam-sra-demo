@@ -238,13 +238,14 @@ class UsageBudget:
                         other_holds=db.execute("SELECT COALESCE(SUM(held_usd),0) FROM active_interview_holds WHERE allocation=? AND status='active' AND interview<>?",(self.financial_allocation,identity)).fetchone()[0]
                         active_count=db.execute("SELECT COUNT(*) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
                         stage=inference_stage.get()
-                        # The allocation protects one shared assessment cushion
-                        # for the candidate, rather than multiplying it by the
-                        # number of retained sessions. A session entering an
-                        # assessment stage may use that cushion; other active
-                        # sessions' continuation holds remain protected.
-                        assessment_holds=(assessment_reserve if active_count and stage not in
-                            {'chat_evidence_review','chat_profile_match','fn_indicator_batch'} else 0.0)
+                        # Every admitted interview has its own assessment
+                        # guarantee. An assessment may consume only the
+                        # current interview's reserve; all other active
+                        # interviews retain theirs. These are aggregate
+                        # reservations, never per-interview spending limits.
+                        assessment_stages={'chat_evidence_review','chat_profile_match','fn_indicator_batch'}
+                        assessment_holds=self._assessment_holds(db,assessment_reserve,
+                            exclude=identity if stage in assessment_stages else None)
                         protected=float(other_holds)+assessment_holds
                         if baseline+spent+cost+protected>cap+1e-12:
                             raise AssessmentError('Funding is temporarily unavailable. Your saved interview can resume when the operator restores capacity.',code='budget_exhausted')
@@ -306,7 +307,8 @@ class UsageBudget:
             spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(self.financial_allocation,)).fetchone()[0]
             active=db.execute("SELECT COALESCE(SUM(held_usd),0) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
             active_count=db.execute("SELECT COUNT(*) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
-            if baseline+spent+active+assessment+hold>cap+1e-12:
+            assessment_held=self._assessment_holds(db,assessment)
+            if baseline+spent+active+assessment_held+assessment+hold>cap+1e-12:
                 import logging
                 logging.getLogger(__name__).warning('financial_interview_admission_denied allocation=%s remaining_usd=%.4f active_sessions=%s',
                     self.financial_allocation,max(0,cap-baseline-spent),active_count)
@@ -337,10 +339,10 @@ class UsageBudget:
                 # Insert or reactivate a zero-dollar hold so those sessions
                 # continue to count as active without spending extra capacity.
                 db.execute('''INSERT OR IGNORE INTO active_interview_holds
-                    (allocation,interview,held_us,status,created_at,updated_at)
+                    (allocation,interview,held_usd,status,created_at,updated_at)
                     VALUES (?,?,0,'active',?,?)''',
                     (self.financial_allocation,identity,now,now))
-                db.execute('''UPDATE active_interview_holds SET held_us=0,status='active',updated_at=?
+                db.execute('''UPDATE active_interview_holds SET held_usd=0,status='active',updated_at=?
                     WHERE allocation=? AND interview=?''',(now,self.financial_allocation,identity))
 
     def snapshot(self):
@@ -390,14 +392,30 @@ class UsageBudget:
             spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(self.financial_allocation,)).fetchone()[0]
             held=db.execute("SELECT COALESCE(SUM(held_usd),0) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
             active_count=db.execute("SELECT COUNT(*) FROM active_interview_holds WHERE allocation=? AND status='active'",(self.financial_allocation,)).fetchone()[0]
+            assessment_held=self._assessment_holds(db,float(settings[2]))
         cap,baseline,assessment,active,warning=map(float,settings)
         return {'allocation':self.financial_allocation,'budget_usd':cap,'historical_baseline_usd':baseline,
                 'reserved_or_actual_usd':spent,'remaining_usd':max(0.0,cap-baseline-spent),
                 'assessment_reserve_usd':assessment,'active_interview_reserve_usd':active,
-                'active_interviews':active_count,'assessment_capacity_held_usd':assessment,
+                'active_interviews':active_count,'assessment_capacity_held_usd':assessment_held,
                 'active_interview_holds_usd':held,
-                'available_for_new_interviews_usd':max(0.0,cap-baseline-spent-held-assessment-active),
+                'available_for_new_interviews_usd':max(0.0,cap-baseline-spent-held-assessment_held-assessment-active),
                 'warning_threshold_usd':warning}
+
+    def _assessment_holds(self, db, reserve, *, exclude=None):
+        """Return unused assessment dollars reserved for every active session."""
+        stages=('chat_evidence_review','chat_profile_match','fn_indicator_batch')
+        sessions=db.execute("SELECT interview FROM active_interview_holds WHERE allocation=? AND status='active'",
+                            (self.financial_allocation,)).fetchall()
+        held=0.0
+        for (identity,) in sessions:
+            if identity==exclude:
+                continue
+            used=db.execute('''SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0)
+                FROM financial_reservations WHERE allocation=? AND interview=? AND stage IN (?,?,?)''',
+                (self.financial_allocation,identity,*stages)).fetchone()[0]
+            held+=max(0.0,float(reserve)-float(used))
+        return held
 
     def record(self, generation, *, candidate_request_id=None):
         with self.lock:

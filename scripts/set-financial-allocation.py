@@ -16,6 +16,17 @@ def owned_journal(value):
     return path
 
 
+def assessment_holds(db, allocation, per_session):
+    stages=('chat_evidence_review','chat_profile_match','fn_indicator_batch')
+    total=0.0
+    for (identity,) in db.execute("SELECT interview FROM active_interview_holds WHERE allocation=? AND status='active'",(allocation,)):
+        used=db.execute('''SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0)
+            FROM financial_reservations WHERE allocation=? AND interview=? AND stage IN (?,?,?)''',
+            (allocation,identity,*stages)).fetchone()[0]
+        total+=max(0.0,float(per_session)-float(used))
+    return total
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--journal',required=True)
@@ -40,20 +51,21 @@ def main():
         spent=db.execute('SELECT COALESCE(SUM(COALESCE(actual_usd,reserved_usd)),0) FROM financial_reservations WHERE allocation=?',(args.allocation,)).fetchone()[0]
         holds=db.execute("SELECT COALESCE(SUM(held_usd),0) FROM active_interview_holds WHERE allocation=? AND status='active'",(args.allocation,)).fetchone()[0]
         active_count=db.execute("SELECT COUNT(*) FROM active_interview_holds WHERE allocation=? AND status='active'",(args.allocation,)).fetchone()[0]
+        protected_assessments=assessment_holds(db,args.allocation,assessment)
         if args.status:
             db.execute('ROLLBACK')
             print(json.dumps({'allocation':args.allocation,'budget_usd':budget,'historical_baseline_usd':baseline,
                 'reserved_or_actual_usd':spent,'remaining_usd':max(0,budget-baseline-spent),
                 'assessment_reserve_usd':assessment,'active_interview_reserve_usd':active_reserve,
-                'active_interviews':active_count,'assessment_capacity_held_usd':assessment,
+                'active_interviews':active_count,'assessment_capacity_held_usd':protected_assessments,
                 'active_interview_holds_usd':holds,
-                'available_for_new_interviews_usd':max(0,budget-baseline-spent-holds-assessment-active_reserve),
+                'available_for_new_interviews_usd':max(0,budget-baseline-spent-holds-protected_assessments-active_reserve-assessment),
                 'warning_threshold_usd':warning,'updated_at':updated},sort_keys=True))
             return
         new_budget=args.increase_budget_usd
         if new_budget<=budget:
             db.execute('ROLLBACK');raise SystemExit('Only increases are supported; usage history and current allocation are preserved.')
-        if new_budget+1e-12<baseline+spent+holds+assessment:
+        if new_budget+1e-12<baseline+spent+holds+protected_assessments:
             db.execute('ROLLBACK');raise SystemExit('Increase would not cover existing reservations and protected assessment/active-session reserves.')
         db.execute('UPDATE financial_allocations SET budget_usd=?,updated_at=? WHERE allocation=?',(new_budget,time.time(),args.allocation))
         db.execute('COMMIT')

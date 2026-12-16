@@ -57,15 +57,18 @@ def test_assessment_reserve_and_active_session_holds_gate_new_admission_not_sess
 
 
 def test_retained_sessions_share_one_assessment_reserve_and_restore_without_loss(tmp_path):
-    b=budget(tmp_path/'usage.sqlite',financial_budget_usd=6.912196875,
+    b=budget(tmp_path/'usage.sqlite',financial_budget_usd=8,
              financial_baseline_usd=4.412196875,
              assessment_reserve_usd=1,active_interview_reserve_usd=.25)
     for identity in ('retained-1','retained-2','retained-3'):
         b.restore_interview(identity)
     snapshot=b.financial_snapshot()
     assert snapshot['active_interviews']==3
-    assert snapshot['assessment_capacity_held_usd']==1
-    assert snapshot['active_interview_holds_usd']==pytest.approx(.75)
+    assert snapshot['assessment_capacity_held_usd']==3
+    # Retained sessions remain restorable; the third receives a zero-dollar
+    # continuation hold because this deliberately small fixture cannot cover
+    # every continuation cushion, while its assessment reserve remains visible.
+    assert snapshot['active_interview_holds_usd']==pytest.approx(.5)
 
 
 def test_assessment_can_use_protected_reserve_but_other_interview_reserve_stays_held(tmp_path):
@@ -79,6 +82,46 @@ def test_assessment_can_use_protected_reserve_but_other_interview_reserve_stays_
         b.record(Generation('review',input_tokens=10,output_tokens=5),candidate_request_id=rid)
     finally:
         inference_stage.reset(stage);interview_identity.reset(token)
+
+
+def test_one_assessment_cannot_spend_another_active_interviews_reserve(tmp_path):
+    b=budget(tmp_path/'usage.sqlite',financial_budget_usd=3.5,assessment_reserve_usd=1,
+             active_interview_reserve_usd=.5,financial_input_usd_per_million=1000,
+             financial_output_usd_per_million=1000)
+    b.admit_interview('a');b.admit_interview('b')
+    token=interview_identity.set('a');stage=inference_stage.set('chat_evidence_review')
+    try:
+        # This reservation would consume the other participant's protected
+        # assessment capacity and must be rejected atomically.
+        with pytest.raises(AssessmentError) as err:
+            b.reserve(1000,request_bytes=1_600_000,output_tokens=100)
+        assert err.value.code=='budget_exhausted'
+        # A smaller assessment request fits from this interview's reserve.
+        rid=b.reserve(1000,request_bytes=100,output_tokens=50)
+        b.record(Generation('review',input_tokens=10,output_tokens=5),candidate_request_id=rid)
+        assert b.financial_snapshot()['assessment_capacity_held_usd']>1.9
+    finally:
+        inference_stage.reset(stage);interview_identity.reset(token)
+
+
+def test_twenty_concurrent_admissions_keep_individual_assessment_reserves(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    b=budget(tmp_path/'usage.sqlite',financial_budget_usd=26,assessment_reserve_usd=1,
+             active_interview_reserve_usd=.25)
+    def admit(index):
+        try:
+            b.admit_interview(f'participant-{index}')
+            return True
+        except AssessmentError:
+            return False
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        results=list(pool.map(admit,range(21)))
+    snapshot=b.financial_snapshot()
+    assert sum(results)==20
+    assert snapshot['active_interviews']==20
+    assert snapshot['assessment_capacity_held_usd']==20
+    assert snapshot['active_interview_holds_usd']==pytest.approx(5)
+    assert snapshot['available_for_new_interviews_usd']==0
 
 
 def test_financial_allocation_can_be_increased_live_without_resetting_history(tmp_path):
