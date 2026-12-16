@@ -3,8 +3,12 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { toolById } from '@/tools'
 import { pageFor } from '@/toolPages'
 
-const routes = [
+const developerRoutes = import.meta.env?.VITE_PUBLIC_PARTNER_BUILD === '1' ? [] : [
   { path: '/dev/chat', alias:'/dev', component: () => import('@/components/DeveloperInspector.vue'), meta: { title:'Developer inspector', chat:true } },
+]
+
+const routes = [
+  ...developerRoutes,
   { path: '/chat', alias: '/iam-sra-fn-review', name: 'chat', component: () => import('@/components/ChatConversation.vue'), meta: { title: "Let's talk about drones", chat: true } },
   { path: '/tools/sra-assessment/app', redirect: '/chat' },
   // Old bookmarks now enter the supported conversational tool. The legacy
