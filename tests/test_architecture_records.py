@@ -559,7 +559,11 @@ def test_hosted_recovery_claim_bootstrap_and_csrf_flow(tmp_path,monkeypatch):
     opened=client.get('/v1/capabilities',headers={'Authorization':'Bearer '+credential})
     assert opened.status_code==200,opened.json
     assert 'Secure' in opened.headers['Set-Cookie']
-    csrf=opened.json['csrf_token']
+    # ChatConversation initializes its API state after AccessGate's first
+    # successful capability check, reusing the secure cookie without the code.
+    initialized=client.get('/v1/capabilities')
+    assert initialized.status_code==200
+    csrf=initialized.json['csrf_token']
     claimed=client.post('/v1/recovery/claim',json={'credential':credential},headers={'X-CSRF-Token':csrf})
     assert claimed.status_code==201 and claimed.json['session']['id']=='recovered-session'
     assert not repository.recovery_claim_valid(digest)

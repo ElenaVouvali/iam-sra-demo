@@ -103,6 +103,12 @@ def create_app(config=None, *, service=None):
                         session['recovery_bootstrap_hash']=token_hash
                     else:
                         raise APIError('csrf',403)
+                elif (request.endpoint=='capabilities' and session.get('recovery_bootstrap_hash')
+                      and manager.repository
+                      and manager.repository.recovery_claim_valid(session['recovery_bootstrap_hash'])):
+                    # The Vue flow checks capabilities again after AccessGate
+                    # establishes the cookie, before posting the claim.
+                    pass
                 elif request.endpoint=='claim_recovery' and session.get('recovery_bootstrap_hash'):
                     pass
                 else:
