@@ -2,6 +2,7 @@
 """Extend only Eva and Chariton's recovered sessions through a chosen Athens date."""
 import argparse
 from datetime import datetime, time, timezone
+from pathlib import Path
 import sys
 from zoneinfo import ZoneInfo
 
