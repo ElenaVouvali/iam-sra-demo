@@ -457,6 +457,10 @@ def test_summary_correction_that_also_asks_a_question_is_preserved():
     'Give me my score.','Show me my result.','Nothing, just give me my score.',
     'I want the score.','What is my readiness level?',
     'No corrections, please continue to the assessment.',
+    'I want the score now.','Can I see my result?',
+    'Could you give me my score?','Please give me my score now.',
+    'I would like to know my CRL.','Can you tell me my readiness level?',
+    'I’d like to see my score.',
 ])
 @pytest.mark.parametrize('pending',[False,True])
 def test_natural_assessment_requests_proceed_without_becoming_evidence(requested_text,pending):
@@ -471,6 +475,18 @@ def test_natural_assessment_requests_proceed_without_becoming_evidence(requested
     assert row['act']=='assessment_request'
     assert row['evidence_status']=='interaction_only'
     assert not chat.active_evidence()
+
+
+@pytest.mark.parametrize('text',[
+    "I don't want the score now.", 'Why not Level 6?',
+    'What does Level 3 mean?', 'Which of my answers contributed to my result?',
+    'I said “please give me my score” earlier.',
+    'Actually, I meant the score should reflect my correction. Please give it now.',
+    'I want to discuss the score, not receive it yet.',
+])
+def test_assessment_request_matcher_rejects_negation_quotes_corrections_and_clarification(text):
+    from iam_sra.chat_session import _requests_assessment_result
+    assert not _requests_assessment_result(text)
 
 
 def test_result_request_does_not_discard_unresolved_substantive_correction():

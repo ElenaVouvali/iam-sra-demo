@@ -151,15 +151,42 @@ def _summary_no_change(text):
 
 
 def _requests_assessment_result(text):
-    """Recognise unambiguous administrative requests to proceed to scoring."""
-    value=' '.join(str(text).casefold().strip().split()).rstrip('.!?')
-    return bool(
-        re.fullmatch(r'(?:nothing[, ]+)?(?:just )?(?:please )?(?:give|show) me (?:my )?(?:readiness )?(?:score|result|readiness level)',value)
-        or re.fullmatch(r'i (?:just )?want (?:my )?(?:the )?(?:readiness )?(?:score|result|readiness level)',value)
-        or re.fullmatch(r'what is my (?:readiness )?(?:score|result|readiness level)',value)
-        or re.fullmatch(r'no corrections[, ]+(?:please[, ]+)?(?:continue|go ahead) to (?:the )?(?:assessment|result|score)',value)
-        or re.fullmatch(r'(?:no corrections[, ]+)?please continue to (?:the )?(?:assessment|result|score)',value)
+    """Recognise clear requests to start assessment, not review questions or evidence.
+
+    This is deliberately limited to administrative language at the summary boundary;
+    a mention of a score or level by itself is not enough to start scoring.
+    """
+    raw=str(text).strip()
+    # Quoted phrases are commonly examples or references to earlier wording.
+    if re.search(r'"|“[^”]*”|‘[^’]*’|(?<!\w)\'[^\']+\'(?!\w)',raw):
+        return False
+    value=' '.join(raw.casefold().split()).rstrip('.!?')
+    if not value:
+        return False
+
+    # Requests to understand or challenge an existing judgment belong to review.
+    if re.search(r'\b(?:why|how|explain|mean|meaning|which answers?|what did i say|what contributed|what supports?|why not|how did you)\b',value):
+        return False
+
+    # Do not let a request phrase override a refusal or a substantive correction.
+    if re.search(r"\b(?:i do not want|i don't want|do not give|don't give|do not show|don't show|without)\b",value):
+        return False
+    explicit_no_corrections=bool(re.search(r'\bno corrections?\b',value))
+    if not explicit_no_corrections and re.search(r'\b(?:actually|i meant|i mean|to correct|correction|instead|should say|that is wrong|that\x27s wrong)\b',value):
+        return False
+
+    target=r'(?:(?:my|the)\s+)?(?:(?:readiness\s+)?score|result|readiness\s+level|(?:my\s+)?(?:crl|orl|trl))'
+    request_patterns=(
+        rf'(?:nothing[, ]+)?(?:just\s+)?(?:please\s+)?(?:give|show|tell me|share)\s+(?:me\s+)?{target}(?:\s+(?:now|please))?',
+        rf'(?:can|could)\s+you\s+(?:please\s+)?(?:give|show|tell me|share)\s+(?:me\s+)?{target}(?:\s+(?:now|please))?',
+        rf'(?:can|could)\s+i\s+(?:please\s+)?(?:see|get|have)\s+{target}(?:\s+(?:now|please))?',
+        rf'i\s+(?:just\s+)?(?:want|need)\s+{target}(?:\s+(?:now|please))?',
+        rf'i(?:\s+(?:would|should)|[\'’]d)\s+like\s+to\s+(?:get|see|have|receive|know)\s+{target}(?:\s+(?:now|please))?',
+        rf'(?:what is|what\x27s)\s+{target}',
+        rf'no corrections[, ]+(?:please[, ]+)?(?:continue|go ahead)\s+to\s+(?:the\s+)?(?:assessment|result|score)',
+        rf'(?:no corrections[, ]+)?please continue to (?:the\s+)?(?:assessment|result|score)',
     )
+    return any(re.fullmatch(pattern,value) for pattern in request_patterns)
 
 
 def _declines_assessment(text):
