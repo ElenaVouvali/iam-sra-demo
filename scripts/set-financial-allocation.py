@@ -45,15 +45,15 @@ def main():
             print(json.dumps({'allocation':args.allocation,'budget_usd':budget,'historical_baseline_usd':baseline,
                 'reserved_or_actual_usd':spent,'remaining_usd':max(0,budget-baseline-spent),
                 'assessment_reserve_usd':assessment,'active_interview_reserve_usd':active_reserve,
-                'active_interviews':active_count,'assessment_capacity_held_usd':active_count*assessment,
+                'active_interviews':active_count,'assessment_capacity_held_usd':assessment,
                 'active_interview_holds_usd':holds,
-                'available_for_new_interviews_usd':max(0,budget-baseline-spent-holds-active_count*assessment),
+                'available_for_new_interviews_usd':max(0,budget-baseline-spent-holds-assessment-active_reserve),
                 'warning_threshold_usd':warning,'updated_at':updated},sort_keys=True))
             return
         new_budget=args.increase_budget_usd
         if new_budget<=budget:
             db.execute('ROLLBACK');raise SystemExit('Only increases are supported; usage history and current allocation are preserved.')
-        if new_budget+1e-12<baseline+spent+holds+assessment*active_count:
+        if new_budget+1e-12<baseline+spent+holds+assessment:
             db.execute('ROLLBACK');raise SystemExit('Increase would not cover existing reservations and protected assessment/active-session reserves.')
         db.execute('UPDATE financial_allocations SET budget_usd=?,updated_at=? WHERE allocation=?',(new_budget,time.time(),args.allocation))
         db.execute('COMMIT')

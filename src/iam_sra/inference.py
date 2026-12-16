@@ -334,9 +334,8 @@ class UsageBudget:
             with sqlite3.connect(self.journal,timeout=5) as db:
                 # Retained sessions must remain restorable even when current
                 # capacity cannot admit another fully reserved interview.
-                # Use separate idempotent statements here; SQLite's UPSERT
-                # form is less portable across the journal's supported schema
-                # history and can fail closed during recovery.
+                # Insert or reactivate a zero-dollar hold so those sessions
+                # continue to count as active without spending extra capacity.
                 db.execute('''INSERT OR IGNORE INTO active_interview_holds
                     (allocation,interview,held_us,status,created_at,updated_at)
                     VALUES (?,?,0,'active',?,?)''',
