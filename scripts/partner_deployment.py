@@ -34,6 +34,7 @@ POLICY_TRANSITION_BASE = 'a21e2d220aa20a21823c7aa6b8e142789d823ec5'
 # migration. The registered scales, DB schema and launcher remain guarded.
 POLICY_TRANSITION_PATCHES = {
     'fn-natural-turn-3.5.0':'6a46b0d6204f6d6c7445dec927fdb7594f7fde51cb00e768ecf32d2283065be2',
+    'fn-natural-turn-3.6.0':'cb64a4dea51a478cea42e9f9dceee022bb2aef87fe70a2cc1561146fac08092b',
 }
 LAUNCH = ['scripts/start-observable-assistant.py', '--mode', 'openai', '--authorise-hosted',
           '--profile', 'full', '--full-debug', '--api-port', '18525', '--ui-port', '15525',
@@ -258,7 +259,7 @@ def runtime_compatibility(previous, target):
             'Only an explicitly reviewed FN natural-turn policy version is permitted')
     require(git('diff', '--name-only', source, destination, '--', *identity).splitlines()
             == sorted(identity), 'Unexpected files changed in the interviewer-policy migration')
-    patch = run(['git', 'diff', '--binary', source, destination, '--', *identity])
+    patch = git('diff', '--binary', source, destination, '--', *identity)
     require(hashlib.sha256(patch.encode()).hexdigest() == POLICY_TRANSITION_PATCHES[policy_version],
             'Interviewer-policy runtime patch differs from the reviewed transition')
     # Forward restore is exercised below on a private SQLite copy. Registered

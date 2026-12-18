@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 from unittest.mock import Mock, patch, call
 import pytest
 
@@ -116,11 +117,15 @@ def test_recorded_exited_launcher_is_missing_not_identity_mismatch(tmp_path):
 
 
 def test_only_the_reviewed_forward_interviewer_policy_transition_is_allowed():
-    base=d.POLICY_TRANSITION_BASE
-    target=d.git('rev-parse','refs/heads/feat/iam-sraa-spontaneous-evidence')
-    forward=d.runtime_compatibility(base,target)
-    assert forward['transition']=='fn-natural-turn-3.0.0-to-3.5.0' and forward['direction']=='forward'
-    rollback=d.runtime_compatibility(target,base)
+    checkout=Path(__file__).parents[1]
+    def candidate_git(*args):
+        return subprocess.check_output(['git',*args],cwd=checkout,text=True).strip()
+    with patch.object(d,'git',side_effect=candidate_git):
+        base=d.POLICY_TRANSITION_BASE
+        target=candidate_git('rev-parse','HEAD')
+        forward=d.runtime_compatibility(base,target)
+        assert forward['transition']=='fn-natural-turn-3.0.0-to-3.6.0' and forward['direction']=='forward'
+        rollback=d.runtime_compatibility(target,base)
     assert rollback['direction']=='rollback' and rollback['database_restore_required_before_switch']
 
 
