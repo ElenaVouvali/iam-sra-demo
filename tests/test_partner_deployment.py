@@ -129,6 +129,10 @@ def test_only_the_reviewed_forward_interviewer_policy_transition_is_allowed():
     assert rollback['direction']=='rollback' and rollback['database_restore_required_before_switch']
 
 
+def test_deployment_keeps_the_current_fn_https_origin():
+    assert d.ORIGIN=='https://iam-cc-fn.ngrok.app'
+
+
 def test_clarification_permission_requires_explicit_nonsharing_approval():
     source={'IAM_LLM_PROVIDER':'openai','IAM_HOSTED_USAGE_MODE':'approved_research',
             'IAM_RESEARCH_PROCESSING_APPROVED':'1','IAM_PROVIDER_DATA_SHARING_DISABLED_CONFIRMED':'1',

@@ -26,7 +26,7 @@ RUNTIME = ROOT / '.runtime/partner-testing'
 OPS = RUNTIME / 'deployment'
 PYTHON = ROOT.parent / 'iam-sra-observable-assistant/.runtime/hosted-python/bin/python'
 NODE = ROOT.parent / '.tools/node-v22.23.5/bin'
-ORIGIN = 'https://fiona-postallantoic-botchily.ngrok-free.dev'
+ORIGIN = 'https://iam-cc-fn.ngrok.app'
 BRANCH = 'feat/iam-sraa-minimal-interviewer'
 POLICY_TRANSITION_BASE = 'a21e2d220aa20a21823c7aa6b8e142789d823ec5'
 # Exact patch fingerprints for reviewed natural-turn transitions, including the

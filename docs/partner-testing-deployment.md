@@ -21,7 +21,7 @@ The script captures the verified running environment into owner-only JSON under 
 Frontend assets and previous commit/environment are staged before shutdown. Only the exact launcher and its confirmed children are stopped using SIGINT and the launcher's graceful shutdown. The target integrates by fast-forward, verified assets install, and the existing tmux application restarts. Authenticated API readiness, exact served index/all assets (not just listening ports), access-code acceptance, secure cookies, protected diagnostic endpoints and retained-session restoration are verified. The external page is compared to the staged build when tunnel policy allows an unauthenticated page response. Otherwise the existing access-policy response must remain intact.
 
 The fixed HTTPS partner link stays:
-`https://fiona-postallantoic-botchily.ngrok-free.dev/chat`
+`https://iam-cc-fn.ngrok.app/chat`
 
 The healthy existing ngrok process, domain, configuration and access policy are never changed. If that verified tunnel is absent/unhealthy, checks fail closed: restore its existing authenticated tmux tunnel using the original private configuration, then rerun. This script deliberately does not guess tunnel authentication or generate a new domain.
 
