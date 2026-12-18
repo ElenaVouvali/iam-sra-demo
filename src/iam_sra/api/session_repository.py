@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from ..fn_interview import FNInterview
 from ..settings import ROOT
 
-SNAPSHOT = 4
+SNAPSHOT = 5
 DATABASE_SCHEMA = 2
 SESSION_FIELDS = frozenset('''
     edit_epoch model_provenance inference_configuration depth depth_selection depth_history
@@ -23,9 +23,10 @@ SESSION_FIELDS = frozenset('''
     failed_turn_id suggestion initial_results participant_review reviewer_feedback question_feedback
     indicator_results concern_projection stop_reason execution_turns developer_notes pending_question advancement_messages advancement_mode
     conversation_focus assessment_evidence_review _screening_receipts
-    interview_termination_reason participant_review_completed
+    interview_termination_reason participant_review_completed started_at assessment_started_at assessment_completed_at
 '''.split())
-V3_SESSION_FIELDS = SESSION_FIELDS - {'interview_termination_reason','participant_review_completed'}
+V4_SESSION_FIELDS = SESSION_FIELDS - {'started_at','assessment_started_at','assessment_completed_at'}
+V3_SESSION_FIELDS = V4_SESSION_FIELDS - {'interview_termination_reason','participant_review_completed'}
 V2_SESSION_FIELDS = V3_SESSION_FIELDS - {'_screening_receipts'}
 LEGACY_SESSION_FIELDS = V2_SESSION_FIELDS - {'conversation_focus', 'assessment_evidence_review'}
 
@@ -58,18 +59,24 @@ def restore(chat, body):
     old_v1=snapshot==1 and set(body.get('state',{}))==LEGACY_SESSION_FIELDS
     old_v2=snapshot==2 and set(body.get('state',{}))==V2_SESSION_FIELDS
     old_v3=snapshot==3 and set(body.get('state',{}))==V3_SESSION_FIELDS
+    old_v4=snapshot==4 and set(body.get('state',{}))==V4_SESSION_FIELDS
     legacy_snapshot=old_v1
     if old_v1:
         body['state']['conversation_focus'] = None
         body['state']['assessment_evidence_review'] = None
     if old_v1 or old_v2:
         body['state']['_screening_receipts']=[]
-    if old_v1 or old_v2 or old_v3:
+    if old_v1 or old_v2 or old_v3 or old_v4:
         body['state']['interview_termination_reason']=None
         body['state']['participant_review_completed']=False
+    if old_v1 or old_v2 or old_v3 or old_v4:
+        body['state']['started_at']=None
+        body['state']['assessment_started_at']=None
+        body['state']['assessment_completed_at']=None
     body['schema_version']=SNAPSHOT
     for key in ('execution_turns','developer_notes','pending_question','advancement_messages','advancement_mode',
-                'conversation_focus','assessment_evidence_review','interview_termination_reason','participant_review_completed'):
+                'conversation_focus','assessment_evidence_review','interview_termination_reason','participant_review_completed',
+                'started_at','assessment_started_at','assessment_completed_at'):
         body['state'].setdefault(key, [] if key in {'execution_turns','advancement_messages'} else
                                  {} if key=='developer_notes' else False if key=='advancement_mode' else None)
     if body['schema_version'] != SNAPSHOT or set(body['state']) != SESSION_FIELDS:
@@ -97,7 +104,10 @@ def restore(chat, body):
                 ('fn-natural-turn-3.2.0','fn-natural-turn-3.4.0'),('fn-natural-turn-3.3.0','fn-natural-turn-3.4.0'),
                 ('fn-natural-turn-3.0.0','fn-natural-turn-3.5.0'),('fn-natural-turn-3.1.0','fn-natural-turn-3.5.0'),
                 ('fn-natural-turn-3.2.0','fn-natural-turn-3.5.0'),('fn-natural-turn-3.3.0','fn-natural-turn-3.5.0'),
-                ('fn-natural-turn-3.4.0','fn-natural-turn-3.5.0')}):
+                ('fn-natural-turn-3.4.0','fn-natural-turn-3.5.0'),
+                ('fn-natural-turn-3.0.0','fn-natural-turn-3.6.0'),('fn-natural-turn-3.1.0','fn-natural-turn-3.6.0'),
+                ('fn-natural-turn-3.2.0','fn-natural-turn-3.6.0'),('fn-natural-turn-3.3.0','fn-natural-turn-3.6.0'),
+                ('fn-natural-turn-3.4.0','fn-natural-turn-3.6.0'),('fn-natural-turn-3.5.0','fn-natural-turn-3.6.0')}):
         old = deepcopy(saved_inference)
         current = deepcopy(chat.inference_configuration)
         old['interviewer_prompt'] = current['interviewer_prompt']

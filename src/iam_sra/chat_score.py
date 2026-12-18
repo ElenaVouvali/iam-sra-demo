@@ -358,6 +358,7 @@ class ChatScoreClient(ConversationClient):
             'Review original contradictions and superseding corrections. Reports are not independently verified. '
             'Do not use illustrative PDF sample respondent answers or their example scores as evidence.'
         )
+        system += f" Write the participant-facing explanation and boundary in {payload.get('participant_language','English')}; preserve registered anchor wording and meaning."
         self.last_score_diagnostics = {}
         def checked_match(raw):
             candidate = parse_profile_match(raw)
@@ -416,6 +417,7 @@ class ChatScoreClient(ConversationClient):
             'change or defend the score, perform a new assessment, ask the participant to select a level, or expose '
             'internal identifiers or source files. Keep the answer concise and natural; leave the result-review choice open.'
         )
+        system += f" Reply in {payload.get('participant_language','English')} while preserving the registered anchor wording and meaning."
         schema=Clarification.model_json_schema()
         def validate(raw):
             try: value=Clarification.model_validate_json(raw) if isinstance(raw,str) else Clarification.model_validate(raw)

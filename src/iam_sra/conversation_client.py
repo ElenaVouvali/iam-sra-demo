@@ -242,6 +242,7 @@ class ConversationClient(LLMTransport):
         payload = {
             'profile': profile,
             'depth': request.get('depth'),
+            'language': request.get('language','en'),
             'city_or_area': request.get('scope', {}).get('city'),
             'established_scope': {key: value for key, value in request.get('scope', {}).items()
                                   if key != 'city' and value and not key.endswith('_status')},

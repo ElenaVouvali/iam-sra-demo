@@ -554,6 +554,21 @@ class AssessmentService:
                     chat.question_feedback=old_feedback
                     record.version,record.view,record.receipts=old_version,old_view,old_receipts
                     raise
+            # A plain-language retry in the participant's own session can
+            # resume only an unavailable/pending assessment. It cannot retry
+            # another participant's job or replay a completed score.
+            if action=='chat_message':
+                from ..chat_session import direct_intent
+                chat=chat_session(record.engine)
+                if chat and direct_intent(cleaned.get('text',''))=='retry' and chat.assessment_retry_available():
+                    action='chat_assessment_retry'
+                    cleaned={'request_text':cleaned.get('text','')}
+                    if action not in self.adapter.allowed(record.engine):
+                        raise APIError('invalid_action',409)
+            if action=='chat_assessment_retry':
+                chat=chat_session(record.engine)
+                if not chat or not chat.assessment_retry_available():
+                    raise APIError('invalid_action',409)
             if action == 'reset':
                 # Factory/resource checks run without holding the shared store.
                 pass
@@ -696,6 +711,26 @@ class AssessmentService:
                 returned = None
                 phase = 'controller_action'
                 try:
+                    # Preserve the participant's operational retry request
+                    # before starting potentially lengthy assessment inference.
+                    if job.action=='chat_assessment_retry' and data.get('request_text'):
+                        from .session_kind import chat_session
+                        retry_chat=chat_session(candidate)
+                        if retry_chat is None:
+                            raise APIError('invalid_action',409)
+                        retry_chat.record_assessment_retry_request(data['request_text'])
+                        checkpoint_view=self.adapter.present(candidate,job.session_id,job.version+1)
+                        with self.lock:
+                            current=self.records.get(job.session_id)
+                            if (not current or current.generation!=job.generation
+                                    or current.busy!=job.id or job.status!='running'):
+                                continue
+                            current.version+=1
+                            job.version=current.version
+                            current.engine,current.view=candidate,checkpoint_view
+                            current.retry={'action':'chat_assessment_retry','data':{}}
+                            job.data,data={},{}
+                            self._persist(current)
                     from ..inference import cancellation
                     candidate._execution_job_id=job.id
                     token = cancellation.set(job.cancelled)
@@ -703,6 +738,26 @@ class AssessmentService:
                         returned = self.adapter.apply(candidate, job.action, data, job.deadline)
                     finally:
                         cancellation.reset(token)
+                    # A finish request is a durable handoff. Commit the final
+                    # accepted transcript and an assessment-only retry action
+                    # before invoking the potentially long review/scoring path.
+                    from .session_kind import chat_session
+                    handoff=chat_session(candidate)
+                    if handoff is not None and handoff.stage=='assessment_pending':
+                        checkpoint_view=self.adapter.present(candidate,job.session_id,job.version+1)
+                        with self.lock:
+                            current=self.records.get(job.session_id)
+                            if (not current or current.generation!=job.generation
+                                    or current.busy!=job.id or job.status!='running'):
+                                continue
+                            current.version+=1
+                            job.version=current.version
+                            current.engine,current.view=candidate,checkpoint_view
+                            job.action,job.data='chat_assessment_retry',{}
+                            data={}
+                            current.retry={'action':'chat_assessment_retry','data':{}}
+                            self._persist(current)
+                        returned=self.adapter.apply(candidate,'chat_assessment_retry',{},job.deadline)
                     phase = 'response_view_export'
                     view = self.adapter.present(candidate, job.session_id, job.version + 1)
                 except APIError as exc:
@@ -764,7 +819,7 @@ class AssessmentService:
                                 pass  # Keep the previous screened view if screening is unavailable.
                         if safe_failed_attempt:
                             record.engine.failed_attempt = safe_failed_attempt
-                        if job.action in {'answer', 'correct_interpretation', 'ask_information', 'indicator_answer', 'indicator_correct', 'indicator_add_information', 'chat_message'}:
+                        if job.action in {'answer', 'correct_interpretation', 'ask_information', 'indicator_answer', 'indicator_correct', 'indicator_add_information', 'chat_message','chat_assessment_retry'}:
                             record.retry = {'action': job.action, 'data': data}
                     else:
                         active_chat = chat_session(candidate)

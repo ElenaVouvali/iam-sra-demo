@@ -528,7 +528,8 @@ def test_natural_termination_phrase_finishes_interview_as_partial():
     chat=ChatSession(bank(),synthetic=True);chat.architecture_v2=True
     chat.profile='citizen';chat.stage='conversation'
     chat.send("Let's finish here.",None)
-    assert chat.stage=='summary' and chat.partial
+    assert chat.stage=='assessment_pending' and chat.partial
+    assert chat.messages[-1]['act']=='assessment_handoff'
     assert chat.interview_termination_reason=='respondent_finish_partial'
     assert chat.export()['completion']['conversation_completion']=='participant_requested_early_termination'
 

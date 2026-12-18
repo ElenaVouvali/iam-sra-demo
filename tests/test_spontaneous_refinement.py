@@ -83,7 +83,9 @@ def test_scale_and_independent_self_assessment_without_a_model_result(status):
     chat.suggestion={'status':status,'level':None,'scoring_outcome':'assessment_unavailable_rate_limited' if status=='unavailable' else 'scientific_abstention', 'explanation':'No automatic result.'}
     original=deepcopy(chat.suggestion)
     chat._review_prompt()
-    assert chat.messages[-1]['act']=='self_assessment_scale'
+    assert chat.messages[-1]['act']=='result_review'
+    assert chat.stage=='review' and chat.suggestion==original
+    assert chat.view()['scale'] is not None
     for request in ['Show me the scale.','Please give me the scale.','Ok please give me the scale.','What is level 3?','Can I choose my own level?','Why was no score produced?']:
         chat._fn_review(request,object()) # object has no GPT methods; requests must be local.
         assert chat.messages[-2]['evidence_status']=='interaction_only'
@@ -91,7 +93,7 @@ def test_scale_and_independent_self_assessment_without_a_model_result(status):
     chat._fn_review('I would choose level 3 because I recognise some concerns.')
     assert chat.participant_review['preferred_level']==3
     assert not chat.participant_review['independent_validation']
-    assert chat.participant_review['choice']=='independent_level'
+    assert chat.participant_review['choice']=='participant_self_assessment'
     assert chat.stage=='ended'
     assert chat.participant_review['reason_text']=='I recognise some concerns.'
     assert chat.participant_review['reason_is_readiness_evidence'] is False

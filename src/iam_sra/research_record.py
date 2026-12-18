@@ -79,6 +79,7 @@ class ResearchRecord(Strict):
     reviewer_feedback: dict | None
     question_feedback: dict
     metrics: list[dict]
+    operational_metrics: dict = Field(default_factory=dict)
 
     @model_validator(mode='after')
     def valid_references(self):
@@ -139,7 +140,7 @@ def research_record(chat):
         aggregation_eligibility={'eligible': False, 'reason': 'requires_independent_review_and_approved_policy'},
         assessment_history=result['initial_results'], conversation=result['messages'],
         reviewer_feedback=result['reviewer_feedback'], question_feedback=result['question_feedback'],
-        metrics=result['observable_metrics'])
+        metrics=result['observable_metrics'],operational_metrics=result['operational_metrics'])
     return screened_export(record.model_dump(), chat)
 
 
@@ -177,7 +178,9 @@ def participant_view(chat):
         value.pop(key, None)
     if value['participant_review']:
         value['participant_review'] = {key: value['participant_review'][key]
-                                        for key in ('text', 'status', 'preferred_level', 'reason_text')
+                                        for key in ('text', 'status', 'choice', 'validation', 'preferred_level',
+                                            'reason_text', 'reason_is_readiness_evidence', 'independent_validation',
+                                            'model_result_revision')
                                         if key in value['participant_review']}
     value['conversation_ui'] = 'free_text'
     return value

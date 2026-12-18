@@ -5,12 +5,12 @@ import { useAssessment } from '@/composables/useAssessment'
 const emit=defineEmits(['session-change'])
 const props = defineProps({ developer: Boolean })
 const partnerReview = import.meta.env?.VITE_PARTNER_REVIEW === '1'
-const reviewPanelOpen=ref(partnerReview && window.matchMedia('(min-width: 821px)').matches), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
+const reviewPanelOpen=ref(false), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
 const flow = useAssessment({ mode: 'chat', depth: 'short', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
 const { session, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
 defineExpose({refreshSession:()=>flow.act('refresh')})
 const chat = computed(() => session.value?.chat)
-const draft = ref(''), questionFeedbackDrafts = ref({}), questionFeedbackState=ref({}), notice = ref(''), endDialog = ref(null), ending = ref(false)
+const draft = ref(''), questionFeedbackDrafts = ref({}), questionFeedbackState=ref({}), notice = ref('')
 const feedbackSaving = computed(()=>working.value && flow.operationKind?.value==='chat_question_feedback')
 const ended = computed(() => chat.value?.stage === 'ended')
 const introducedSession = ref(null), conversationStart = ref(null)
@@ -30,7 +30,7 @@ function reviewable(message) {
  if(!promptActs.includes(message.act)) return false
  if(['self_assessment_scale','perspective','city_validation'].includes(message.act)) return true
  const text=String(message.text||'')
- return text.includes('?') || /(?:^|[.!?]\s+)(?:please\s+)?(?:describe|explain|share|tell|say|choose|select|pick|identify|give|provide|add|write|name|list|rank|compare|elaborate|expand|consider)\b|\b(?:could|can|would)\s+you\b|\btell\s+me\b|\bgive\s+me\b|\blet\s+me\s+know\b|\b(?:what|which|who|where|when|how|why)\b/i.test(text)
+ return /[?;;]/.test(text) || /(?:^|[.!?]\s+)(?:please\s+)?(?:describe|explain|share|tell|say|choose|select|pick|identify|give|provide|add|write|name|list|rank|compare|elaborate|expand|consider)\b|\b(?:could|can|would)\s+you\b|\btell\s+me\b|\bgive\s+me\b|\blet\s+me\s+know\b|\b(?:what|which|who|where|when|how|why)\b/i.test(text)
 }
 const eligibleQuestions = computed(() => (chat.value?.messages || []).filter(reviewable).map((message,index)=>({
  ...message, question_number:index+1
@@ -190,10 +190,8 @@ async function start() {
  if (boot.state.value === 'ready' && !session.value) await flow.act('new')
 }
 async function endSession() {
- endDialog.value.close()
- ending.value = true
+ if(!window.confirm('Withdraw and delete this interview from the server? This cannot be undone.'))return
  const ok = await flow.act('end')
- ending.value = false
  if (ok) {
   draft.value = ''
   questionFeedbackDrafts.value={};questionFeedbackState.value={};selectedQuestionId.value=null
@@ -208,14 +206,9 @@ async function save() {
  }
  if(operation.error.value){notice.value='The latest copy was not downloaded because the session could not be reconciled.';return}
  const ok = await flow.act('export', { format: 'jsonl' })
- notice.value = ok ? 'JSONL copy downloaded. The interview remains open.' : 'The copy could not be downloaded. Please try again.'
-}
-async function conclude() {
- if(partnerReview && !await flushAllQuestionFeedback()){
-  notice.value='The interview was not concluded because question feedback is still unsaved.';return
- }
- endDialog.value.close()
- await flow.act('chat_message', { text: 'stop' })
+ const stage=chat.value?.stage
+ const state=stage==='ended'?'The interview and review are complete.':stage==='assessment_pending'?'Assessment is pending.':stage==='review'?'The result is available for participant review.':stage==='paused'?'The interview is paused.':'The interview is ongoing.'
+ notice.value = ok ? `JSONL copy downloaded. ${state}` : 'The copy could not be downloaded. Please try again.'
 }
 async function restart() {
  if(partnerReview && !await flushAllQuestionFeedback()){
@@ -239,9 +232,6 @@ onMounted(start)
    <div><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></div>
    <nav class="session-controls" aria-label="Session controls">
     <span class="save-status" role="status" aria-live="polite">{{ saveStatusText }}</span>
-    <button v-if="partnerReview" class="btn secondary sm" :aria-expanded="reviewPanelOpen" @click="reviewPanelOpen=!reviewPanelOpen">{{ reviewPanelOpen ? 'Hide question feedback' : 'Question feedback' }}</button>
-    <button class="btn secondary sm" :disabled="!session" @click="restartDialog.showModal()">Restart</button>
-    <button class="btn secondary sm" :disabled="!session" @click="endDialog.showModal()">End</button>
     <button class="btn secondary sm" :disabled="!session || working" @click="save">Save copy</button>
    </nav>
   </header>
@@ -249,8 +239,7 @@ onMounted(start)
    <section class="chat-main">
     <section v-if="showIntroduction" class="introduction" aria-labelledby="chat-welcome-title" data-testid="chat-introduction">
      <h2 id="chat-welcome-title">Before we begin</h2>
-     <details><summary>Full introduction and processing notice</summary><p>{{ introduction.text }}</p></details>
-     <p>This AI-assisted research conversation explores healthcare drone deliveries and what matters to you. You can ask questions, decline to answer, pause or leave at any time. Please avoid names, private addresses and sensitive details. Interpretations and results are provisional.</p>
+     <p>This conversation explores societal readiness for healthcare drone services. The tool will normally suggest a provisional readiness level from your answers and invite you to review it. You may disagree, clarify, skip, pause or finish at any time. The number of questions depends on your answers; the short citizen path has an approximately 20-minute pilot estimate including review, not a fixed duration.</p>
      <p v-if="operation.error.value" role="alert">{{ operation.error.value.userMessage }}</p>
      <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
      <div class="row"><button class="btn accent" :disabled="working" @click="beginConversation">Continue to the conversation</button></div>
@@ -267,7 +256,9 @@ onMounted(start)
        <p>Please avoid names, contact details and sensitive information. This AI-assisted research prototype screens messages before processing. Your words are self-reports; generated interpretations and results are provisional.</p>
        <p v-if="chat?.retention === 'authorised_browser_until_expiry'">Your progress is automatically saved after each accepted message and retained until this session expires. Refresh can resume it while the session remains valid. Save copy downloads a JSONL record; conclude keeps the record, while withdraw deletes the server session. Nothing here enables training.</p>
        <p v-else>Progress is temporary unless server persistence is configured. The latest committed progress is automatically saved; browser restart resume is not guaranteed. Save copy downloads a JSONL record. Concluding keeps the record; withdrawing deletes the server session.</p>
-       <p>You can type “I don't know”, “skip this question”, “stop”, “simplify”, “go back”, “keep it short”, “more detail”, or ask to change topic. You do not need to remember commands; ordinary language is welcome. To see two alternative wordings, ask “show two ways of asking that”. English is the tested language.</p>
+       <p>You can write naturally, ask for clarification, skip, pause, finish, or withdraw. You do not need to remember commands. For privacy, do not include names, contact details or sensitive information.</p>
+       <button class="btn secondary sm" type="button" @click="restartDialog.showModal()">Start a new interview</button>
+       <button class="btn secondary sm" type="button" @click="endSession">Withdraw and delete this interview</button>
        <p v-if="chat?.assisted">Facilitator mode: type the respondent's own words. Do not supply answers for them. This assistance is recorded in the report.</p>
        <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
       </details>
@@ -282,19 +273,22 @@ onMounted(start)
         <span class="sr-only">{{ message.role === 'assistant' ? 'AI assistant' : 'You' }}</span>
         <section v-if="chat?.suggestion && message.id === assessmentResultMessage?.id" class="assessment-result" aria-label="Assessment result">
          <h2>{{ chat.suggestion.level ? 'Provisional result' : 'Assessment result' }}</h2>
-         <p v-if="chat.suggestion.level"><b>Provisional Readiness level {{ chat.suggestion.level }} · {{ chat.suggestion.anchor?.label }}</b></p>
-         <template v-else-if="chat.suggestion.model_estimate"><p><b>Unvalidated model estimate: {{ chat.suggestion.model_estimate.profile_code }} {{ chat.suggestion.model_estimate.level }} · {{ chat.suggestion.model_estimate.anchor_label }}</b></p><p>This estimate is not a validated readiness result and is not treated as an accepted assessment.</p></template>
+         <p v-if="chat.suggestion.level"><b>Your provisional readiness level is {{ chat.suggestion.level }} — {{ chat.suggestion.anchor?.label }}</b></p>
+         <template v-else-if="chat.suggestion.model_estimate"><p><b>Unvalidated model estimate: {{ chat.suggestion.model_estimate.profile_code }} {{ chat.suggestion.model_estimate.level }} · {{ chat.suggestion.model_estimate.anchor_label }}</b></p><p>This estimate is not a validated readiness result and is not treated as an accepted assessment.</p><p>You may share your own perceived level separately, remain unsure, or finish here.</p></template>
          <p v-else-if="chat.suggestion.status === 'unavailable'">The assessment could not be completed because of a processing or permission problem. This is not a finding about readiness.</p>
          <p v-else>No provisional number is shown because the interview did not establish enough reliable, relevant evidence for a defensible readiness level.</p>
          <template v-if="chat.suggestion.level"><p>{{ chat.suggestion.explanation }}</p><p v-if="chat.suggestion.boundary">{{ chat.suggestion.boundary }}</p><p v-if="chat.suggestion.gaps?.length"><b>Important uncertainty:</b> {{ chat.suggestion.gaps.join(' ') }}</p>
           <details v-if="supportingPassages.length"><summary>Why this result?</summary><article v-for="passage in supportingPassages" :key="passage.id"><p v-if="passage.question" class="muted">{{ passage.question }}</p><blockquote>{{ passage.text }}</blockquote></article></details>
-          <p v-if="chat.self_assessment_available" class="assessment-instruction">Please read the full scale below, then choose the level that best describes your current situation. You may choose this level or another one and explain your view.</p>
+          <p v-if="chat.self_assessment_available" class="assessment-instruction">Do you agree with this readiness level? If you disagree, tell me which level better reflects your situation and why. You can also ask a question or say you are unsure.</p>
+          <details v-if="chat.scale" class="full-scale"><summary>View the full readiness scale</summary><ol><li v-for="anchor in chat.scale.anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></details>
          </template>
+         <p v-if="!chat.suggestion.level && chat.suggestion.status==='abstained'" class="assessment-instruction">Would you be comfortable continuing with a little more discussion of the point described above? You may also share your own perceived level separately, remain unsure, or finish here.</p>
+         <details v-if="!chat.suggestion.level && chat.scale" class="full-scale"><summary>View the full readiness scale</summary><ol><li v-for="anchor in chat.scale.anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></details>
         </section>
-        <p v-if="!(message.act==='result_review' && chat?.suggestion?.level)">{{ message.text }}</p>
+        <p v-if="!(['result_review','assessment_gap'].includes(message.act) && chat?.suggestion)">{{ message.text }}</p>
         <p v-if="message.resource?.id === 'easa_basics'"><a :href="message.resource.url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{{ message.resource.label }}</a></p>
         <button v-if="partnerReview && reviewable(message)" class="review-message-button" type="button" @click="selectQuestion(message.id)">{{ selectedQuestionId===message.id ? 'Selected for feedback' : `Review question ${message.question_feedback_number || eligibleQuestions.findIndex(row=>row.id===message.id)+1}` }}</button>
-        <section v-if="(message.scale || chat?.scale) && ['scale_disclosure', 'methodology', 'self_assessment_scale'].includes(message.act)" aria-label="Scale disclosure"><h2>Readiness scale</h2><p>This registered scale describes levels of readiness. The tool's suggestion is provisional and based on the interview.</p><ol><li v-for="anchor in (message.scale || chat.scale).anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></section>
+        <details v-if="(message.scale || chat?.scale) && ['scale_disclosure', 'methodology', 'self_assessment_scale'].includes(message.act)" class="full-scale" aria-label="Scale disclosure"><summary>View the full readiness scale</summary><ol><li v-for="anchor in (message.scale || chat.scale).anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></details>
        </li>
        <li v-if="pendingSend" class="respondent" role="status">{{ feedbackSaving ? 'Your message is queued while feedback finishes…' : saveState==='accepted' ? 'Answer accepted · preparing a reply…' : 'Sending your message…' }}</li>
       </ol>
@@ -322,7 +316,7 @@ onMounted(start)
     <template v-if="selectedQuestion">
      <p class="feedback-question-number">Question {{ selectedQuestion.question_number }}</p>
      <blockquote class="feedback-question-text">{{ selectedQuestion.text }}</blockquote>
-     <label :for="`question-feedback-${selectedQuestion.id}`">Your comment</label>
+     <label :for="`question-feedback-${selectedQuestion.id}`">Optional feedback about this question (not your interview answer)</label>
      <textarea :id="`question-feedback-${selectedQuestion.id}`" class="input feedback-editor" rows="8" maxlength="1200" :value="selectedFeedback" @input="setQuestionFeedback" @blur="flushQuestionFeedback(selectedQuestion.id)" placeholder="Was it clear, relevant, or repetitive?" />
      <p class="feedback-status" role="status" aria-live="polite">{{ selectedFeedbackState==='saving' ? 'Saving…' : ['pending','dirty','failed'].includes(selectedFeedbackState) ? 'Not saved yet' : chat?.question_feedback?.[selectedQuestion.id] ? 'Saved · separate from readiness evidence' : 'No feedback saved' }}</p>
      <button v-if="['pending','failed'].includes(selectedFeedbackState) && !working" class="btn secondary sm" type="button" @click="flushQuestionFeedback(selectedQuestion.id)">Retry feedback save</button>
@@ -334,7 +328,6 @@ onMounted(start)
    </aside>
   </div>
   <dialog ref="restartDialog" aria-labelledby="restart-title"><h2 id="restart-title">Restart the conversation?</h2><p>This clears your conversation and assessment progress. Save a copy first if you want to keep it.</p><div class="row"><button class="btn secondary" :disabled="working" @click="save">Save a copy</button><button class="btn secondary" @click="restartDialog.close()">Cancel</button><button class="btn secondary" @click="restart">Restart</button></div></dialog>
-  <dialog ref="endDialog" aria-labelledby="chat-end-title"><h2 id="chat-end-title">End the conversation?</h2><p>Conclude to retain your partial or complete record. Withdraw to delete this server session. Downloaded copies remain with you.</p><p v-if="working">A reply is pending. You can withdraw now, or close this page and return to the committed interview while retention permits.</p><div class="row"><button class="btn secondary" @click="endDialog.close()">Keep talking</button><button class="btn secondary" :disabled="working || ended" @click="conclude">Conclude interview</button><button class="btn secondary" @click="endSession">Withdraw and delete</button></div></dialog>
  </article>
 </template>
 <style scoped>

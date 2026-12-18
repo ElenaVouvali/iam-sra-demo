@@ -119,7 +119,7 @@ def test_only_the_reviewed_forward_interviewer_policy_transition_is_allowed():
     base=d.POLICY_TRANSITION_BASE
     target=d.git('rev-parse','refs/heads/feat/iam-sraa-spontaneous-evidence')
     forward=d.runtime_compatibility(base,target)
-    assert forward['transition']=='fn-natural-turn-3.0.0-to-3.1.0' and forward['direction']=='forward'
+    assert forward['transition']=='fn-natural-turn-3.0.0-to-3.5.0' and forward['direction']=='forward'
     rollback=d.runtime_compatibility(target,base)
     assert rollback['direction']=='rollback' and rollback['database_restore_required_before_switch']
 

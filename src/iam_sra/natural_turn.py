@@ -7,7 +7,7 @@ from .privacy import require_safe_data
 from .schemas import Strict
 from .execution_trace import emit
 
-VERSION = 'fn-natural-turn-3.5.0'
+VERSION = 'fn-natural-turn-3.6.0'
 
 
 class NaturalTurn(Strict):

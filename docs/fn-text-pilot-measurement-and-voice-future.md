@@ -1,0 +1,7 @@
+# FN text pilot duration and future voice feasibility
+
+The short citizen route displays an approximately 20-minute pilot estimate, including assessment and participant review. It is an indicative planning value based on the registered short citizen example's 17–20 minute target, not a measured average, a completion target, or a condition for receiving an assessment. Other profiles are not assigned a duration until sufficient authorised timing data are available.
+
+The operational record separates interview elapsed time, the count of substantive respondent exchanges, time to assessment, assessment duration, and participant-review status from readiness evidence. Active participation time is left unavailable because the text interface does not reliably distinguish reading/thinking time from inactivity. Operators should calibrate estimates from aggregate authorised pilot records and suppress small groups that could identify participants.
+
+Voice interaction is deferred until the text version is accepted. A separate feasibility review should assess multilingual speech recognition accuracy for IAM terminology, the risk of uncorrected transcription errors, participant ability to review and correct transcripts, accessibility and inclusion, additional data-processing permissions, and development, latency, and cost requirements. No microphone, audio storage, realtime audio, or voice processing is enabled here.

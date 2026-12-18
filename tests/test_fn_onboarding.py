@@ -23,7 +23,7 @@ def citizen(style='short'):
 def test_full_introduction_roles_acknowledgement_then_city(answer,profile):
     s=ChatSession(bank(),synthetic=True);c=SyntheticInterpreter()
     assert s.messages[0]['text']==INTRODUCTION and s.messages[1]['text']==PERSPECTIVE
-    assert all(word in INTRODUCTION.lower() for word in ['thank you','emerging technologies','no right or wrong','experiences','skip','withdraw','screening can miss','temporarily'])
+    assert all(word in INTRODUCTION.lower() for word in ['thank you','healthcare drone services','no right or wrong','experience','skip','pause','conclude','screening can miss','temporarily','20-minute pilot estimate'])
     assert all(word in PERSPECTIVE.lower() for word in ['patient','regulator','manufacturer','more than one'])
     assert s.view()['scale'] is None
     s.send(answer,c)
@@ -44,8 +44,7 @@ def test_citizen_interview_style_is_defaulted_without_a_duration_question(depth)
     assert selected['evidence_id'] is None and selected['source'] is None
     assert s.fn.coverage['citizen_duration']['status']=='not_applicable'
     assert not any(m.get('objective_id')=='citizen_duration' for m in s.messages)
-    assert not any(re.search(r'\b(?:20|35)\s*minutes?\b',m['text'],re.I)
-                   for m in s.messages if m['role']=='assistant')
+    assert any('20-minute pilot estimate' in m['text'] for m in s.messages if m['role']=='assistant')
     assert s.view()['response_options']==[]
 
 

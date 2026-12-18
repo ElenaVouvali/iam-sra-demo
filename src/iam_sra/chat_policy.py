@@ -8,11 +8,10 @@ from .settings import ROOT
 POLICY = 'fn-adaptive-interview-1.1.0'
 SCHEMA = 'iam-sra-chat-2.0.0'
 INTRODUCTION = (
-    "Thank you for taking part. I'm an AI assistant for this IAM-CC research interview.\n\n"
-    "We would like to hear your views and experiences to help us understand how ready society is to use "
-    "and engage with new and emerging technologies. In this interview, we will talk about drones and services that use drones.\n\n"
-    "There are no right or wrong answers. Your opinions and your own experiences matter. "
-    "You can skip any question, pause, correct an answer, stop or withdraw at any time.\n\n"
+    "Thank you for taking part. I'm an AI assistant for this IAM-CC research interview about societal readiness for healthcare drone services. "
+    "I will normally suggest a provisional readiness level based on your answers and invite you to review it. You may disagree, clarify, skip, pause or conclude at any time. "
+    "The number of questions depends on your answers. The short citizen conversation has an approximately 20-minute pilot estimate including assessment and review; this is not a fixed duration or a measured average.\n\n"
+    "There are no right or wrong answers. Your opinions and your own experiences matter.\n\n"
     "Please avoid personal names, addresses, contact details and sensitive information. Messages are screened "
     "before processing, but screening can miss personal details. Progress is held temporarily in memory; "
     "download a copy if you want to keep it. Contact follow-up and cross-day resume are unavailable."
@@ -37,7 +36,7 @@ ACKNOWLEDGEMENTS = {
     'technical': 'Thank you. I will ask the following questions from a technical perspective.',
 }
 CITIZEN_DURATION = (
-    "Which interview style would you prefer?"
+    "Which interview style would you prefer? The short citizen conversation has an approximately 20-minute pilot estimate including assessment and review. It is not a fixed duration, and the number of questions depends on what you share."
 )
 EASA_BASICS = {
     'id':'easa_basics', 'label':'Read the EASA guide to drones and air mobility',

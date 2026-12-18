@@ -11,7 +11,7 @@ globalThis.document = Object.assign(new Document(), { activeElement: null })
 const { descriptor } = parse(readFileSync(new URL('../src/components/ChatConversation.vue', import.meta.url), 'utf8'))
 const compiled = compileScript(descriptor, { id: 'chat-ui-test', inlineTemplate: true,
  templateOptions: { compilerOptions: { hoistStatic: false } } }).content
-const intro = 'Thank you for taking part.\n\nYour experiences matter. You can skip, stop or withdraw.\n\nMessages are screened; progress is temporary.'
+const intro = 'This conversation explores societal readiness for healthcare drone services. The tool will normally suggest a provisional readiness level from your answers and invite you to review it.'
 const roles = ['Citizen', 'Organisation or institution', 'Technology expert or researcher'].map((label, i) => ({ value: 'ABC'[i], label }))
 function snapshot(options = roles, resumed = false) {
  return { id: 'synthetic-session', preview: null, chat: { stage: 'conversation', response_options: options,
@@ -39,7 +39,7 @@ async function mount(initial = snapshot(), env = {}) {
      { id: 'm5', role: 'assistant', act: 'question', text: 'Which EU city or urban area?' }] } }
    return true
   } }
- const context = vm.createContext({ location: { search: '' }, window:{matchMedia:()=>({matches:true})}, URLSearchParams, setTimeout, clearTimeout })
+ const context = vm.createContext({ location: { search: '' }, window:{matchMedia:()=>({matches:true}),confirm:()=>true}, URLSearchParams, setTimeout, clearTimeout })
  const component = new vm.SourceTextModule(compiled, { context, initializeImportMeta(meta) { meta.env = env } })
  const vueModule = new vm.SyntheticModule(Object.keys(Vue), function () {
   for (const [key, value] of Object.entries(Vue)) this.setExport(key, value)
@@ -72,7 +72,7 @@ async function mount(initial = snapshot(), env = {}) {
 test('participant information precedes free-text conversation without a model request', async () => {
  const ui = await mount()
  try {
-  assert.ok(ui.text().includes(intro)); assert.ok(!ui.byId('chat-message'))
+  assert.ok(ui.text().includes(intro)); assert.ok(ui.text().includes('approximately 20-minute pilot estimate')); assert.ok(!ui.byId('chat-message'))
   await ui.click(ui.button('Continue to the conversation'))
   assert.ok(ui.byId('chat-message')); assert.equal(ui.calls.length, 0)
   assert.equal(ui.all().filter(n => n.props.type === 'radio').length, 0)
@@ -85,7 +85,9 @@ test('partner-review build exposes optional question feedback tools', async () =
  const ui = await mount(snapshot(), { VITE_PARTNER_REVIEW: '1' })
  try {
   await ui.click(ui.button('Continue to the conversation'))
-  assert.ok(ui.text().includes('Hide question feedback'))
+  assert.ok(ui.text().includes('Selected for feedback'))
+  assert.ok(!ui.text().includes('Question feedback'))
+  await ui.click(ui.button('Selected for feedback'))
   assert.ok(ui.text().includes('Question feedback'))
   assert.ok(ui.byId('question-feedback-m3'))
  }
@@ -94,6 +96,7 @@ test('partner-review build exposes optional question feedback tools', async () =
 test('question feedback saves against the immutable question ID and stays outside the answer', async () => {
  const ui=await mount(snapshot([],true),{VITE_PARTNER_REVIEW:'1'})
  try{
+  await ui.click(ui.button('Selected for feedback'))
   const field=ui.byId('question-feedback-m3')
   assert.ok(field)
   field.props.onInput({target:{value:'Clear and relevant.'}});await Vue.nextTick()
@@ -108,6 +111,7 @@ test('switching review targets saves and restores each question draft independen
  initial.chat.messages.push({id:'m4',role:'assistant',act:'question',text:'What would help you decide?',question_feedback_eligible:true,question_feedback_number:2})
  const ui=await mount(initial,{VITE_PARTNER_REVIEW:'1'})
  try{
+  await ui.click(ui.button('Selected for feedback'))
   const first=ui.byId('question-feedback-m4')
   first.props.onInput({target:{value:'Latest question comment.'}})
   const select=ui.all().find(n=>n.type==='select')
@@ -121,6 +125,7 @@ test('switching review targets saves and restores each question draft independen
 test('feedback edited during generation stays bound to its original question and saves afterward',async()=>{
  const ui=await mount(snapshot([],true),{VITE_PARTNER_REVIEW:'1'})
  try{
+  await ui.click(ui.button('Selected for feedback'))
   const field=ui.byId('question-feedback-m3')
   ui.flow.working.value=true
   field.props.onInput({target:{value:'This earlier question was unclear.'}})
@@ -157,6 +162,7 @@ test('legacy natural questions and response prompts with stale false flags enter
  const ui=await mount(initial,{VITE_PARTNER_REVIEW:'1'})
  try{
   await ui.click(ui.button('Continue to the conversation'))
+  await ui.click(ui.button('Selected for feedback'))
   const selected=ui.all().find(n=>n.type==='select')
   assert.equal(selected.props.value,'m35','follow the newest eligible question on first entry')
   const optionIds=ui.all().filter(n=>n.type==='option').map(n=>n.props.value)
@@ -170,24 +176,23 @@ test('legacy natural questions and response prompts with stale false flags enter
 test('Save exports one JSONL copy without submitting an answer', async () => {
  const ui = await mount(snapshot([], true))
  try {
-  await ui.click(ui.button('Save'))
+  await ui.click(ui.button('Save copy'))
   assert.equal(ui.calls.length, 1); assert.equal(ui.calls[0].action, 'export')
   assert.equal(ui.calls[0].data.format, 'jsonl'); assert.ok(ui.byId('chat-message'))
  } finally { ui.unmount() }
 })
-test('End distinguishes non-destructive conclusion from withdrawal', async () => {
+test('toolbar is chat-first while withdrawal remains in privacy controls', async () => {
  const ui = await mount(snapshot([], true))
  try {
-  await ui.click(ui.button('Conclude interview'))
-  assert.equal(ui.calls[0].action, 'chat_message'); assert.equal(ui.calls[0].data.text, 'stop')
   await ui.click(ui.button('Withdraw and delete'))
-  assert.equal(ui.calls[1].action, 'end')
+  assert.equal(ui.calls[0].action, 'end')
+  assert.ok(!ui.text().includes('Conclude interview'))
  } finally { ui.unmount() }
 })
 test('Restart resets the real state and restores participant information', async () => {
  const ui = await mount(snapshot([], true))
  try {
-  await ui.click(ui.button('Restart'))
+  await ui.click(ui.button('Start a new interview'))
   const buttons = ui.all().filter(n => n.type === 'button' && n.props.onClick)
   const restart = buttons.filter(n => (n.text + n.children.map(c=>c.text).join('')).trim() === 'Restart').at(-1)
   await ui.click(restart)
@@ -226,7 +231,7 @@ test('a fallback estimate is visibly separate from a validated readiness result'
  const ui = await mount(initial)
  try {
   assert.ok(ui.text().includes('Unvalidated model estimate: CRL 5 · Co-design'))
-  assert.ok(ui.text().includes('Do you agree or disagree with this estimate?'))
+  assert.ok(ui.text().includes('This estimate is not a validated readiness result'))
   assert.ok(ui.text().includes('Unvalidated model estimate'))
   assert.ok(ui.text().includes('not a validated readiness result'))
   assert.ok(!ui.text().includes('I would require quiet hours.'))
@@ -245,7 +250,7 @@ test('validated result passages stay collapsed and resolve from original message
   {id:'m9',role:'assistant',act:'result_review',text:'Do you agree or disagree with this result?'})
  const ui=await mount(initial)
  try{
-  assert.ok(ui.text().includes('Provisional Readiness level 6 · Informed evaluation'))
+  assert.ok(ui.text().includes('Your provisional readiness level is 6 — Informed evaluation'))
   assert.ok(ui.text().includes('No previous opportunity was reported.'))
   assert.ok(ui.text().includes('Why this result?'))
   assert.ok(ui.text().includes('What evidence would help you compare the options?'))
@@ -265,8 +270,8 @@ test('the structured score card uses the registered label for citizen, organisat
   initial.chat.messages.push({id:'m9',role:'assistant',act:'result_review',text:'Please review the scale and choose your view.'})
   const ui=await mount(initial)
   try{
-   assert.ok(ui.text().includes(`Provisional Readiness level ${level} · ${label}`))
-   assert.ok(ui.text().includes('Please read the full scale below'))
+   assert.ok(ui.text().includes(`Your provisional readiness level is ${level} — ${label}`))
+   assert.ok(ui.text().includes('Do you agree with this readiness level?'))
    assert.ok(!ui.text().includes('Please review the scale and choose your view.'))
   }finally{ui.unmount()}
  }
@@ -340,6 +345,7 @@ test('double Send while an answer is pending creates one logical message',async(
 test('unsaved optional question feedback does not block the ordinary answer',async()=>{
  const ui=await mount(snapshot([],true),{VITE_PARTNER_REVIEW:'1'})
  try{
+  await ui.click(ui.button('Selected for feedback'))
   const feedback=ui.byId('question-feedback-m3')
   feedback.props.onInput({target:{value:'A comment remains unsaved.'}})
   const field=ui.byId('chat-message');field.value='My answer is independent of the comment.';field.listeners.input({target:field});await Vue.nextTick()

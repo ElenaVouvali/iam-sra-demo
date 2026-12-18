@@ -192,6 +192,111 @@ def test_interrupted_job_recovers_screened_draft_and_rejects_late_commit(tmp_pat
         resumed.close()
 
 
+def test_participant_retries_unavailable_assessment_after_service_restart(tmp_path):
+    from iam_sra.api.errors import APIError
+
+    class RetryFailAdapter(SyntheticAdapter):
+        def __init__(self):
+            super().__init__()
+            self.retry_calls=0
+        def apply(self, engine, action, data, deadline):
+            if action=='chat_assessment_retry':
+                self.retry_calls+=1
+                raise APIError('model_failure',503)
+            return super().apply(engine,action,data,deadline)
+
+    adapter=RetryFailAdapter();service=new_service(tmp_path,adapter)
+    try:
+        initial=service.create('eva-owner-test','chat');sid=initial['id']
+        record=service.records[sid];chat=record.engine
+        chat.profile='citizen';chat.stage='review';chat.review_step='self_assessment'
+        chat.suggestion={'status':'unavailable','scoring_outcome':'assessment_unavailable_model_failure','revision':chat.revision}
+        chat.assessment_evidence_review={'status':'unavailable'}
+        record.version+=1
+        record.view=service.adapter.present(chat,sid,record.version)
+        service._persist(record)
+
+        def request_retry(manager,text):
+            current=manager.read(sid,'eva-owner-test')
+            return manager.submit(sid,'eva-owner-test',{'action':'chat_message','data':{'text':text},
+                'expected_version':current['version'],'request_id':str(uuid4())})[1]['job_id']
+
+        first=request_retry(service,'Please retry the assessment.')
+        wait_jobs(service,[first])
+        after=service.read(sid,'eva-owner-test')
+        assert service.jobs[first].status=='failed'
+        assert after['retry_draft']['action']=='chat_assessment_retry'
+        operational=[m for m in service.records[sid].engine.messages if m.get('act')=='assessment_retry_request']
+        assert len(operational)==1 and operational[0]['evidence_status']=='interaction_only'
+    finally:
+        service.close()
+
+    resumed=new_service(tmp_path,adapter)
+    try:
+        after=resumed.read(sid,'eva-owner-test')
+        assert after['chat']['suggestion']['status']=='unavailable'
+        second=request_retry(resumed,'retry')
+        wait_jobs(resumed,[second])
+        assert adapter.retry_calls==2
+        chat=resumed.records[sid].engine
+        operational=[m for m in chat.messages if m.get('act')=='assessment_retry_request']
+        assert len(operational)==2
+        assert all(m['evidence_status']=='interaction_only' for m in operational)
+        assert not any(m['text'] in {'Please retry the assessment.','retry'} and m.get('evidence_status')=='respondent_provided'
+                       for m in chat.messages if m['role']=='respondent')
+    finally:
+        resumed.close()
+
+
+def test_final_answer_is_durable_before_assessment_failure_and_restores_pending(tmp_path):
+    from iam_sra.api.errors import APIError
+
+    def finish_wire(_system,payload,_schema):
+        request=json.loads(payload)
+        if 'conversation' in request:
+            return {'reply':'Thank you for sharing that. I will prepare the assessment now.',
+                    'action':'finish','focus':None}
+        return {'reply':'Thank you.','action':'continue','focus':None}
+
+    class AssessmentFailureAdapter(SyntheticAdapter):
+        def __init__(self):
+            super().__init__(respond=finish_wire)
+        def apply(self,engine,action,data,deadline):
+            if action=='chat_assessment_retry':raise APIError('model_failure',503)
+            return super().apply(engine,action,data,deadline)
+
+    adapter=AssessmentFailureAdapter();service=new_service(tmp_path,adapter)
+    owner='participant-owner-test'
+    try:
+        sid=service.create(owner,'chat')['id']
+        def submit(text):
+            current=service.read(sid,owner)
+            return service.submit(sid,owner,{'action':'chat_message','data':{'text':text},
+                'expected_version':current['version'],'request_id':str(uuid4())})[1]['job_id']
+        wait_jobs(service,[submit('A')]);wait_jobs(service,[submit('Coimbra')])
+        final='I would want clear evidence about the effect on residents.'
+        job=submit(final);wait_jobs(service,[job])
+        assert service.jobs[job].status=='failed'
+        saved=service.read(sid,owner)
+        chat=service.records[sid].engine
+        assert chat.stage=='assessment_pending'
+        assert sum(row['text']==final for row in chat.respondent_messages())==1
+        assert saved['chat']['completion']['assessment_status']=='pending'
+        assert saved['retry_draft']['action']=='chat_assessment_retry'
+    finally:
+        service.close()
+
+    restored=new_service(tmp_path,adapter)
+    try:
+        restored_chat=restored.records[sid].engine
+        assert restored_chat.stage=='assessment_pending'
+        assert sum(row['text']==final for row in restored_chat.respondent_messages())==1
+        assert restored.read(sid,owner)['chat']['completion']['assessment_status']=='pending'
+        with pytest.raises(APIError):restored.read(sid,'another-owner')
+    finally:
+        restored.close()
+
+
 def test_chat_refresh_jsonl_export_and_ttl_expiry_are_owner_scoped(tmp_path):
     now=[100.0]
     service=new_service(tmp_path,session_ttl=10,session_max_age=30,clock=lambda:now[0])

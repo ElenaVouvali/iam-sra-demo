@@ -24,6 +24,10 @@ class ChatMessage(Strict):
     text: str = Field(min_length=1, max_length=1800)
 
 
+class ChatAssessmentRetry(Strict):
+    request_text: str = Field(default='', max_length=1800)
+
+
 class ChatFeedback(Strict):
     text: str = Field(default='', max_length=1200)
 
@@ -169,6 +173,7 @@ ACTION_DATA = {
     'chat_message': ChatMessage,
     'chat_feedback': ChatFeedback,
     'chat_question_feedback': ChatQuestionFeedback,
+    'chat_assessment_retry': ChatAssessmentRetry,
     'start_assessment': AssessmentStart, 'indicator_scope': IndicatorScope,
     'indicator_add_information': Correction, 'indicator_information': IndicatorInformation, 'complete_assessment': Empty,
     'indicator_link': IndicatorLink, 'indicator_case': IndicatorCase,

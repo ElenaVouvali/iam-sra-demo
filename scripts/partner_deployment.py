@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import secrets
@@ -28,9 +29,12 @@ NODE = ROOT.parent / '.tools/node-v22.23.5/bin'
 ORIGIN = 'https://fiona-postallantoic-botchily.ngrok-free.dev'
 BRANCH = 'feat/iam-sraa-minimal-interviewer'
 POLICY_TRANSITION_BASE = 'a21e2d220aa20a21823c7aa6b8e142789d823ec5'
-# Exact patch for the four runtime identity files in the reviewed 3.0 -> 3.1
-# spontaneous-first transition. Any additional runtime change fails closed.
-POLICY_TRANSITION_PATCH = '0df73a60a81057f1da07d26abbfd92e477effc88dedcaf97ac9a0558852915d3'
+# Exact patch fingerprints for reviewed natural-turn transitions, including the
+# source-mapped interview wording, policy version, and compatible snapshot
+# migration. The registered scales, DB schema and launcher remain guarded.
+POLICY_TRANSITION_PATCHES = {
+    'fn-natural-turn-3.5.0':'6a46b0d6204f6d6c7445dec927fdb7594f7fde51cb00e768ecf32d2283065be2',
+}
 LAUNCH = ['scripts/start-observable-assistant.py', '--mode', 'openai', '--authorise-hosted',
           '--profile', 'full', '--full-debug', '--api-port', '18525', '--ui-port', '15525',
           '--runtime', '.runtime/partner-testing', '--approve-profile-scoring', 'all']
@@ -232,7 +236,7 @@ def runtime_compatibility(previous, target):
     for path in fixed:
         require(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path),
                 'Runtime/launcher compatibility changed; review migration separately')
-    identity = ['src/iam_sra/api/session_repository.py', 'src/iam_sra/fn_interview.py',
+    identity = ['configs/fn_interview.json', 'src/iam_sra/api/session_repository.py', 'src/iam_sra/fn_interview.py',
                 'src/iam_sra/api/adapter.py', 'src/iam_sra/natural_turn.py',
                 'scripts/start-observable-assistant.py']
     if all(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path)
@@ -247,18 +251,23 @@ def runtime_compatibility(previous, target):
         source, destination, direction = target, previous, 'rollback'
     else:
         raise RuntimeError('Only the reviewed 3.0/3.1 interviewer-policy transition is permitted')
+    natural_source=git('show', destination + ':src/iam_sra/natural_turn.py')
+    match=re.search(r"^VERSION = '([^']+)'$",natural_source,re.M)
+    policy_version=match.group(1) if match else None
+    require(policy_version in POLICY_TRANSITION_PATCHES,
+            'Only an explicitly reviewed FN natural-turn policy version is permitted')
     require(git('diff', '--name-only', source, destination, '--', *identity).splitlines()
             == sorted(identity), 'Unexpected files changed in the interviewer-policy migration')
     patch = run(['git', 'diff', '--binary', source, destination, '--', *identity])
-    require(hashlib.sha256(patch.encode()).hexdigest() == POLICY_TRANSITION_PATCH,
+    require(hashlib.sha256(patch.encode()).hexdigest() == POLICY_TRANSITION_PATCHES[policy_version],
             'Interviewer-policy runtime patch differs from the reviewed transition')
     # Forward restore is exercised below on a private SQLite copy. Registered
     # FN configuration and DB schema/migrations must remain byte-identical.
-    for path in ['configs/fn_interview.json', 'src/iam_sra/api/migrations/001_fn_sessions.sql',
+    for path in ['src/iam_sra/api/migrations/001_fn_sessions.sql',
                  'src/iam_sra/api/migrations/002_minimal_interviewer.sql']:
         require(git('rev-parse', previous + ':' + path) == git('rev-parse', target + ':' + path),
                 'Registered FN methodology or database schema changed')
-    return {'transition': 'fn-natural-turn-3.0.0-to-3.1.0', 'direction':direction,
+    return {'transition': f'fn-natural-turn-3.0.0-to-{policy_version.removeprefix("fn-natural-turn-")}', 'direction':direction,
             'database_restore_required_before_switch':direction=='rollback'}
 
 

@@ -182,6 +182,7 @@ class ControllerAdapter:
         chat = chat_session(engine)
         if chat is not None:
             result=['reset'] + (['chat_message'] if chat.stage != 'ended' else [])
+            if chat.assessment_retry_available():result.append('chat_assessment_retry')
             if chat.messages:
                 result.append('chat_question_feedback')
             if (chat.stage == 'ended' and chat.participant_review
@@ -245,7 +246,7 @@ class ControllerAdapter:
         pre_screened=set()
         for key in {'start_assessment': ('use_case','area','organisation_or_unit','responsibilities','technical_object','object_version','intended_environment','materials_or_service','use_case_purpose','origin_destination_types_or_unknown','significant_unknowns'),
                     'indicator_scope': ('organisation_or_unit','responsibilities','technical_object','object_version','intended_environment'),
-                    'chat_message': ('text',), 'chat_feedback': ('text',), 'chat_question_feedback': ('text',), 'indicator_add_information': ('text',), 'set_context': ('place', 'function'), 'answer': ('text',),
+                    'chat_message': ('text',), 'chat_feedback': ('text',), 'chat_question_feedback': ('text',), 'chat_assessment_retry': ('request_text',), 'indicator_add_information': ('text',), 'set_context': ('place', 'function'), 'answer': ('text',),
                     'correct_interpretation': ('text',), 'ask_information': ('question',),
                     'select_indicators': ('use_case','area','organisation_or_unit','responsibilities','technical_object','object_version','intended_environment'), 'indicator_answer': ('text',),
                     'indicator_correct': ('text',), 'indicator_review': ('explanation',)}.get(action, ()):

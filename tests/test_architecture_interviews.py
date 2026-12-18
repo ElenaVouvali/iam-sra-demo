@@ -77,9 +77,10 @@ def test_profile_onboarding_natural_turn_evidence_review_and_score(profile,selec
 
     chat.finish('synthetic_test',score_client)
     assert chat.assessment_evidence_review is None
-    assert chat.stage=='summary'
+    assert chat.stage=='assessment_pending'
     assert chat.view()['summary']==[]
-    chat.send('no changes',chat_client,indicator_client,score_client)
+    # The API persists this handoff before running the long review/scoring work.
+    chat.retry_assessment(indicator_client,score_client)
     assert chat.assessment_evidence_review['status']=='completed'
     assert chat.stage=='review'
     assert chat.suggestion['status']=='suggested'
