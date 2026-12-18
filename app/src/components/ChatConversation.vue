@@ -7,9 +7,11 @@ const props = defineProps({ developer: Boolean })
 const partnerReview = import.meta.env?.VITE_PARTNER_REVIEW === '1'
 const reviewPanelOpen=ref(false), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
 const flow = useAssessment({ mode: 'chat', depth: 'short', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
-const { session, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
+const { session, capabilities, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
 defineExpose({refreshSession:()=>flow.act('refresh')})
 const chat = computed(() => session.value?.chat)
+const authenticated = computed(() => Boolean(capabilities.value) && boot.state.value === 'ready')
+const isGreek = computed(() => chat.value?.language === 'el')
 const draft = ref(''), questionFeedbackDrafts = ref({}), questionFeedbackState=ref({}), notice = ref('')
 const feedbackSaving = computed(()=>working.value && flow.operationKind?.value==='chat_question_feedback')
 const ended = computed(() => chat.value?.stage === 'ended')
@@ -226,8 +228,8 @@ onMounted(start)
 </script>
 
 <template>
- <AccessGate v-if="boot.error.value?.status === 403" @ready="start" />
- <article class="chat-workspace" data-testid="chat-conversation">
+ <AccessGate v-if="!authenticated" :external-error="expired ? 'This interview has expired. Enter a valid access credential to continue.' : ''" @ready="start" />
+ <article v-else class="chat-workspace" data-testid="chat-conversation">
   <header class="chat-topbar">
    <div><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></div>
    <nav class="session-controls" aria-label="Session controls">
@@ -272,18 +274,18 @@ onMounted(start)
        <li v-for="message in conversationMessages" :key="message.id" :class="message.role" :data-message-id="message.id">
         <span class="sr-only">{{ message.role === 'assistant' ? 'AI assistant' : 'You' }}</span>
         <section v-if="chat?.suggestion && message.id === assessmentResultMessage?.id" class="assessment-result" aria-label="Assessment result">
-         <h2>{{ chat.suggestion.level ? 'Provisional result' : 'Assessment result' }}</h2>
-         <p v-if="chat.suggestion.level"><b>Your provisional readiness level is {{ chat.suggestion.level }} — {{ chat.suggestion.anchor?.label }}</b></p>
+         <h2>{{ chat.suggestion.level ? (isGreek ? 'Προσωρινό αποτέλεσμα' : 'Provisional result') : (isGreek ? 'Αποτέλεσμα αξιολόγησης' : 'Assessment result') }}</h2>
+         <p v-if="chat.suggestion.level"><b>{{ isGreek ? `Το προσωρινό σας επίπεδο ετοιμότητας είναι ${chat.suggestion.level} — ${chat.suggestion.anchor?.label}` : `Your provisional readiness level is ${chat.suggestion.level} — ${chat.suggestion.anchor?.label}` }}</b></p>
          <template v-else-if="chat.suggestion.model_estimate"><p><b>Unvalidated model estimate: {{ chat.suggestion.model_estimate.profile_code }} {{ chat.suggestion.model_estimate.level }} · {{ chat.suggestion.model_estimate.anchor_label }}</b></p><p>This estimate is not a validated readiness result and is not treated as an accepted assessment.</p><p>You may share your own perceived level separately, remain unsure, or finish here.</p></template>
          <p v-else-if="chat.suggestion.status === 'unavailable'">The assessment could not be completed because of a processing or permission problem. This is not a finding about readiness.</p>
-         <p v-else>No provisional number is shown because the interview did not establish enough reliable, relevant evidence for a defensible readiness level.</p>
+         <p v-else>{{ isGreek ? 'Δεν εμφανίζεται προσωρινός αριθμός, επειδή η συζήτηση δεν τεκμηρίωσε αρκετά αξιόπιστα και σχετικά στοιχεία για ένα υπερασπίσιμο επίπεδο ετοιμότητας.' : 'No provisional number is shown because the interview did not establish enough reliable, relevant evidence for a defensible readiness level.' }}</p>
          <template v-if="chat.suggestion.level"><p>{{ chat.suggestion.explanation }}</p><p v-if="chat.suggestion.boundary">{{ chat.suggestion.boundary }}</p><p v-if="chat.suggestion.gaps?.length"><b>Important uncertainty:</b> {{ chat.suggestion.gaps.join(' ') }}</p>
-          <details v-if="supportingPassages.length"><summary>Why this result?</summary><article v-for="passage in supportingPassages" :key="passage.id"><p v-if="passage.question" class="muted">{{ passage.question }}</p><blockquote>{{ passage.text }}</blockquote></article></details>
-          <p v-if="chat.self_assessment_available" class="assessment-instruction">Do you agree with this readiness level? If you disagree, tell me which level better reflects your situation and why. You can also ask a question or say you are unsure.</p>
-          <details v-if="chat.scale" class="full-scale"><summary>View the full readiness scale</summary><ol><li v-for="anchor in chat.scale.anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></details>
+          <details v-if="supportingPassages.length"><summary>{{ isGreek ? 'Γιατί αυτό το αποτέλεσμα;' : 'Why this result?' }}</summary><article v-for="passage in supportingPassages" :key="passage.id"><p v-if="passage.question" class="muted">{{ passage.question }}</p><blockquote>{{ passage.text }}</blockquote></article></details>
+          <p v-if="chat.self_assessment_available" class="assessment-instruction">{{ isGreek ? 'Συμφωνείτε με αυτό το επίπεδο ετοιμότητας; Αν διαφωνείτε, πείτε μου ποιο επίπεδο περιγράφει καλύτερα την κατάστασή σας και γιατί. Μπορείτε επίσης να κάνετε μια ερώτηση ή να πείτε ότι δεν είστε σίγουροι.' : 'Do you agree with this readiness level? If you disagree, tell me which level better reflects your situation and why. You can also ask a question or say you are unsure.' }}</p>
+          <details v-if="chat.scale" class="full-scale"><summary>{{ isGreek ? 'Δείτε ολόκληρη την κλίμακα ετοιμότητας' : 'View the full readiness scale' }}</summary><ol><li v-for="anchor in chat.scale.anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></details>
          </template>
-         <p v-if="!chat.suggestion.level && chat.suggestion.status==='abstained'" class="assessment-instruction">Would you be comfortable continuing with a little more discussion of the point described above? You may also share your own perceived level separately, remain unsure, or finish here.</p>
-         <details v-if="!chat.suggestion.level && chat.scale" class="full-scale"><summary>View the full readiness scale</summary><ol><li v-for="anchor in chat.scale.anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></details>
+         <p v-if="!chat.suggestion.level && chat.suggestion.status==='abstained'" class="assessment-instruction">{{ isGreek ? 'Θα θέλατε να συνεχίσουμε λίγο ακόμη συζητώντας το σημείο που περιγράφεται παραπάνω; Μπορείτε επίσης να μοιραστείτε χωριστά τη δική σας εκτίμηση, να δηλώσετε αβεβαιότητα ή να ολοκληρώσετε εδώ.' : 'Would you be comfortable continuing with a little more discussion of the point described above? You may also share your own perceived level separately, remain unsure, or finish here.' }}</p>
+         <details v-if="!chat.suggestion.level && chat.scale" class="full-scale"><summary>{{ isGreek ? 'Δείτε ολόκληρη την κλίμακα ετοιμότητας' : 'View the full readiness scale' }}</summary><ol><li v-for="anchor in chat.scale.anchors" :key="anchor.level"><b>{{ anchor.level }} · {{ anchor.label }}</b><p>{{ anchor.description }}</p></li></ol></details>
         </section>
         <p v-if="!(['result_review','assessment_gap'].includes(message.act) && chat?.suggestion)">{{ message.text }}</p>
         <p v-if="message.resource?.id === 'easa_basics'"><a :href="message.resource.url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{{ message.resource.label }}</a></p>

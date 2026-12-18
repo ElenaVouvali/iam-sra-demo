@@ -181,6 +181,14 @@ def _requests_assessment_result(text):
     value=' '.join(raw.casefold().split()).rstrip('.!?')
     if not value:
         return False
+    # Refusals take precedence over embedded positive wording (Greek commonly
+    # expresses this as "δεν θέλω να δω το αποτέλεσμα").
+    if re.search(r"\b(?:i do not want|i don't want|do not give|don't give|do not show|don't show|without)\b|"
+                 r"\bδεν\s+θέλω\b.{0,48}\b(?:αξιολόγηση|βαθμολογία|αποτέλεσμα|επίπεδο)\b",value):
+        return False
+    # A hypothetical request is not authorisation to start assessment.
+    if re.match(r'^(?:if|unless|αν|εάν)\b',value) or re.search(r'\b(?:if i wanted|if i asked|if i were to|αν ήθελα|εάν ήθελα)\b',value):
+        return False
     if re.search(r'(?:να\s+)?(?:δω|πάρω|έχω)\s+(?:το\s+)?(?:αποτέλεσμα|επίπεδό\s+μου|βαθμολογία μου)',value):
         return True
     if re.search(r'\b(?:can i have|get|see) (?:my )?(?:score|result|readiness level)\b|\bi would like to see my readiness level\b',value):
@@ -191,8 +199,6 @@ def _requests_assessment_result(text):
         return False
 
     # Do not let a request phrase override a refusal or a substantive correction.
-    if re.search(r"\b(?:i do not want|i don't want|do not give|don't give|do not show|don't show|without)\b",value):
-        return False
     explicit_no_corrections=bool(re.search(r'\bno corrections?\b',value))
     if not explicit_no_corrections and re.search(r'\b(?:actually|i meant|i mean|to correct|correction|instead|should say|that is wrong|that\x27s wrong)\b',value):
         return False
@@ -222,18 +228,34 @@ def _declines_assessment(text):
         r"i (?:do not|don't) want (?:the )?(?:assessment|score|result)|"
         r"no (?:automatic )?(?:assessment|score|result)(?: please)?|"
         r"continue without (?:the )?(?:assessment|score|result)",value))
-    return english or bool(re.fullmatch(r"(?:δεν θέλω|χωρίς) (?:την )?(?:αξιολόγηση|βαθμολογία|το αποτέλεσμα)",value))
+    greek=bool(re.fullmatch(r"(?:δεν θέλω(?: να (?:δω|πάρω|έχω))?|χωρίς)\s+(?:(?:το|την)\s+)?(?:αξιολόγηση|βαθμολογία|αποτέλεσμα|επίπεδό μου)",value))
+    return english or greek
 
 
 def participant_review_intent(text):
     """Only final-review administration; never ordinary interview routing."""
     value=text.strip().casefold()
-    if re.search(r'\b(?:i agree|that sounds right|this reflects my situation|i accept that assessment|i would choose the same level|looks right|that fits me)\b',value) and not re.search(r'\b(?:but|however|although|not sure|maybe|i disagree|too high|too low)\b',value):
+    quoted=bool(re.search(r'"[^"\n]*"|“[^”]*”|‘[^’]*’|(?<!\w)\'[^\'\n]+\'(?!\w)',text))
+    conditional=bool(re.search(r'\b(?:if|unless|assuming|provided that)\b|\b(?:αν|εάν|υπό την προϋπόθεση)\b',value))
+    negated_agreement=bool(re.search(r"\b(?:i do not|i don't|never|cannot|can't|should not|shouldn't|would not|wouldn't)\b.{0,60}\b(?:agree|accept|same level|right|reflect)\b|"
+        r'\b(?:δεν\s+συμφωνώ|μην\s+υποθέτετε\s+ότι\s+συμφωνώ|δεν\s+θέλω\s+να\s+υποθέσετε\s+ότι\s+συμφωνώ)\b',value))
+    if (re.search(r'\b(?:i agree|that sounds right|this reflects my situation|i accept that assessment|i would choose the same level|looks right|that fits me)\b',value)
+            and not quoted and not conditional and not negated_agreement
+            and not re.search(r'\b(?:but|however|although|not sure|maybe|might|could|if|unless|i disagree|too high|too low)\b',value)):
         return {'kind':'agreed'}
-    if re.search(r'\b(?:συμφωνώ|με εκφράζει|μου φαίνεται σωστό)\b',value) and not re.search(r'\b(?:δεν συμφωνώ|αλλά|όμως|ίσως|δεν είμαι σίγουρ)',value):
+    if (re.search(r'\b(?:συμφωνώ|με εκφράζει|μου φαίνεται σωστό)\b',value)
+            and not quoted and not conditional and not negated_agreement
+            and not re.search(r'\b(?:αλλά|όμως|ίσως|μπορεί|δεν είμαι σίγουρ)\b',value)):
         return {'kind':'agreed'}
-    if re.search(r'\b(?:διαφωνώ|πολύ υψηλό|πολύ χαμηλό)\b',value):
+    greek_level=re.search(r'\b(?:θα\s+)?(?:επέλεγα|έλεγα|διάλεγα|επιλέγω|προτιμώ)\s+(?:το\s+)?(?:επίπεδο\s*)?([1-9])\b|\b(?:το\s+)?επίπεδό\s+μου\s+είναι\s+([1-9])\b',value)
+    greek_reason=re.search(r'\b(?:γιατί|επειδή|καθώς)\s+(.+)',text,re.I)
+    if re.search(r'\b(?:διαφωνώ|πολύ υψηλό|πολύ χαμηλό)\b',value) or greek_level:
         levels=[int(n) for n in re.findall(r'(?:επίπεδο\s*)?([1-9])',value)]
+        if greek_level:
+            selected=next((group for group in greek_level.groups() if group),None)
+            if selected and int(selected) not in levels:levels.append(int(selected))
+        if greek_reason:
+            return {'kind':'rejected','levels':levels,'reason':greek_reason[1].strip()}
         return {'kind':'rejected','levels':levels}
     if re.search(r'(?:δεν είμαι σίγουρ(?:η|ος|οι|ες)?|δεν ξέρω|ίσως|αβέβαι)',value):
         return {'kind':'uncertain','levels':[]}
@@ -2885,26 +2907,33 @@ class ChatSession:
                     'preferred_level':self.suggestion.get('level'),'model_result_revision':self.suggestion.get('revision'),
                     'independent_validation':False,'readiness_evidence':False,'automatic_reassessment':False}
                 self.stage='ended';self.participant_review_completed=True
-                self._assistant('Thank you. I recorded that you agree with the provisional result. This is your review of the AI suggestion, not an independent scientific validation.',act='end')
+                self._assistant(self._localized('Thank you. I recorded that you agree with the provisional result. This is your review of the AI suggestion, not an independent scientific validation.',
+                    'Ευχαριστώ. Κατέγραψα ότι συμφωνείτε με το προσωρινό αποτέλεσμα. Πρόκειται για τη δική σας αξιολόγηση της πρότασης της ΤΝ και όχι για ανεξάρτητη επιστημονική επικύρωση.'),act='end')
                 return
             if intent['kind']=='rejected' and self._has_model_score():
                 row=self._user(text,False,'participant_review_disagreement')
                 levels=intent.get('levels') or []
                 selected=levels[-1] if levels else None
-                why=re.search(r'\b(?:because|as)\s+(.+)',text,re.I)
+                why=intent.get('reason')
+                if not why:
+                    match_why=re.search(r'\b(?:because|as)\s+(.+)',text,re.I)
+                    why=match_why[1].strip() if match_why else None
                 self.participant_review={'text':row['text'],'response_id':row['id'],'choice':'disagreed',
                     'validation':'participant_disagreed_with_ai_provisional','status':'disagreed' if selected and why else 'awaiting_disagreement_detail',
-                    'preferred_level':selected,'reason_text':why[1].strip() if why else None,
+                    'preferred_level':selected,'reason_text':why,
                     'reason_response_id':row['id'] if why else None,'reason_is_readiness_evidence':False,
                     'model_result_revision':self.suggestion.get('revision'),'independent_validation':False,
                     'readiness_evidence':False,'automatic_reassessment':False}
                 if selected and why:
                     self.stage='ended';self.participant_review_completed=True
-                    self._assistant('Thank you. I recorded your disagreement, preferred level and explanation separately. The AI provisional result is unchanged.',act='end')
+                    self._assistant(self._localized('Thank you. I recorded your disagreement, preferred level and explanation separately. The AI provisional result is unchanged.',
+                        'Ευχαριστώ. Κατέγραψα χωριστά τη διαφωνία σας, το επίπεδο που προτιμάτε και την εξήγησή σας. Το προσωρινό αποτέλεσμα της ΤΝ παραμένει αμετάβλητο.'),act='end')
                 else:
                     self.stage='review_addition';self.review_step='disagreement_detail'
                     missing='which level better reflects your situation' if not selected else 'what makes that level fit better'
-                    self._assistant(f'I recorded that you disagree; the provisional result is unchanged. Please tell me {missing}.',act='review_addition')
+                    prompt=(f'Κατέγραψα τη διαφωνία σας· το προσωρινό αποτέλεσμα παραμένει αμετάβλητο. Παρακαλώ πείτε μου {"ποιο επίπεδο περιγράφει καλύτερα την κατάστασή σας" if not selected else "τι κάνει αυτό το επίπεδο καταλληλότερο"}.'
+                        if self.context.get('language')=='el' else f'I recorded that you disagree; the provisional result is unchanged. Please tell me {missing}.')
+                    self._assistant(prompt,act='review_addition')
                 return
             if intent['kind']=='uncertain':
                 row=self._user(text,False,'participant_review_uncertainty')
@@ -2912,13 +2941,14 @@ class ChatSession:
                     'status':'uncertain','model_result_revision':(self.suggestion or {}).get('revision'),
                     'independent_validation':False,'readiness_evidence':False}
                 self.stage='ended';self.participant_review_completed=True
-                self._assistant('Thank you. I recorded that you are unsure. The provisional result remains unchanged.',act='end')
+                self._assistant(self._localized('Thank you. I recorded that you are unsure. The provisional result remains unchanged.',
+                    'Ευχαριστώ. Κατέγραψα ότι δεν είστε σίγουροι. Το προσωρινό αποτέλεσμα παραμένει αμετάβλητο.'),act='end')
                 return
             if self.review_step in {'self_assessment','insufficient_continuation'} and not self._has_model_score():
                 match=re.search(r'\b(?:level\s*|επίπεδο\s*)?([1-9])\b',value)
                 if match or intent['kind']=='uncertain':
                     row=self._user(text,False,'participant_self_assessment')
-                    why=re.search(r'\b(?:because|as)\s+(.+)',text,re.I)
+                    why=re.search(r'\b(?:because|as|γιατί|επειδή|καθώς)\s+(.+)',text,re.I)
                     self.participant_review={'text':row['text'],'response_id':row['id'],'choice':'participant_self_assessment',
                         'validation':'participant_only_self_assessment','status':'uncertain' if intent['kind']=='uncertain' else 'recorded',
                         'preferred_level':int(match[1]) if match else None,'reason_text':why[1].strip() if why else None,
@@ -3024,7 +3054,7 @@ class ChatSession:
             if estimate_only:
                 self.participant_review.update(model_estimate=True,validation='unvalidated_estimate_participant_opinion')
             if review_intent['kind']=='uncertain':self.participant_review['candidate_levels']=review_intent.get('levels',[])
-            reason=re.search(r'\bbecause\s+(.+)',text,re.I)
+            reason=re.search(r'\b(?:because|γιατί|επειδή|καθώς)\s+(.+)',text,re.I)
             if reason:
                 self.participant_review.update(reason_text=reason[1],reason_response_id=row['id'],reason_is_readiness_evidence=False)
                 self.stage='ended';self.participant_review_completed=True
@@ -3217,7 +3247,9 @@ class ChatSession:
             return
         if self.architecture_v2 and self.stage=='conversation' and self.profile and _requests_assessment_result(text):
             plain_request=bool(re.fullmatch(r"(?:can i have|get|see) (?:my )?(?:score|result|readiness level)(?: now| please)?|"
-                r"i would like to see my readiness level|(?:please )?(?:show|give) me my (?:score|result|readiness level)",
+                r"i would like to see my readiness level|i (?:just )?(?:want|need) (?:my |the )?(?:score|result|readiness level)(?: now| please)?|"
+                r"(?:please )?(?:show|give) me my (?:score|result|readiness level)|"
+                r"(?:θα ήθελα να )?(?:δω|πάρω|έχω) (?:το )?(?:αποτέλεσμα|επίπεδό μου|βαθμολογία μου)",
                 ' '.join(text.casefold().split()).rstrip('.!?')))
             self._user(text,evidence=not plain_request,act='assessment_request' if plain_request else 'answer',
                        evidence_status='interaction_only' if plain_request else 'respondent_provided')
@@ -3495,6 +3527,7 @@ class ChatSession:
             'assessment_duration_seconds':duration_seconds(self.assessment_started_at,self.assessment_completed_at) if self.assessment_started_at and self.assessment_completed_at else None,
             'participant_review_status':review_status}
         return {'mode': SCHEMA, 'privacy_contract':self.privacy_contract, 'stage': self.stage, 'depth': self.depth, 'profile': self.profile,
+                'language':self.context.get('language','en'),
                 'response_options':self.response_options(),
                 'citizen_depth':self.depth if self.profile=='citizen' else None,
                 'depth_selection':deepcopy(self.depth_selection),'depth_history':deepcopy(self.depth_history),

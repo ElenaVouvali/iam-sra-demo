@@ -719,7 +719,10 @@ class AssessmentService:
                         if retry_chat is None:
                             raise APIError('invalid_action',409)
                         retry_chat.record_assessment_retry_request(data['request_text'])
-                        checkpoint_view=self.adapter.present(candidate,job.session_id,job.version+1)
+                        # The durable recovery point must not alias the
+                        # mutable object that assessment inference will use.
+                        checkpoint_engine=deepcopy(candidate)
+                        checkpoint_view=self.adapter.present(checkpoint_engine,job.session_id,job.version+1)
                         with self.lock:
                             current=self.records.get(job.session_id)
                             if (not current or current.generation!=job.generation
@@ -727,7 +730,7 @@ class AssessmentService:
                                 continue
                             current.version+=1
                             job.version=current.version
-                            current.engine,current.view=candidate,checkpoint_view
+                            current.engine,current.view=checkpoint_engine,checkpoint_view
                             current.retry={'action':'chat_assessment_retry','data':{}}
                             job.data,data={},{}
                             self._persist(current)
@@ -736,28 +739,31 @@ class AssessmentService:
                     token = cancellation.set(job.cancelled)
                     try:
                         returned = self.adapter.apply(candidate, job.action, data, job.deadline)
+                        # A finish request is a durable handoff. Commit the final
+                        # accepted transcript and an assessment-only retry action
+                        # before invoking the potentially long review/scoring path.
+                        from .session_kind import chat_session
+                        handoff=chat_session(candidate)
+                        if handoff is not None and handoff.stage=='assessment_pending':
+                            checkpoint_engine=deepcopy(candidate)
+                            checkpoint_view=self.adapter.present(checkpoint_engine,job.session_id,job.version+1)
+                            with self.lock:
+                                current=self.records.get(job.session_id)
+                                if (not current or current.generation!=job.generation
+                                        or current.busy!=job.id or job.status!='running'):
+                                    continue
+                                current.version+=1
+                                job.version=current.version
+                                current.engine,current.view=checkpoint_engine,checkpoint_view
+                                job.action,job.data='chat_assessment_retry',{}
+                                data={}
+                                current.retry={'action':'chat_assessment_retry','data':{}}
+                                self._persist(current)
+                            # Keep the same cancellation token and deadline active
+                            # through evidence review and profile scoring.
+                            returned=self.adapter.apply(candidate,'chat_assessment_retry',{},job.deadline)
                     finally:
                         cancellation.reset(token)
-                    # A finish request is a durable handoff. Commit the final
-                    # accepted transcript and an assessment-only retry action
-                    # before invoking the potentially long review/scoring path.
-                    from .session_kind import chat_session
-                    handoff=chat_session(candidate)
-                    if handoff is not None and handoff.stage=='assessment_pending':
-                        checkpoint_view=self.adapter.present(candidate,job.session_id,job.version+1)
-                        with self.lock:
-                            current=self.records.get(job.session_id)
-                            if (not current or current.generation!=job.generation
-                                    or current.busy!=job.id or job.status!='running'):
-                                continue
-                            current.version+=1
-                            job.version=current.version
-                            current.engine,current.view=candidate,checkpoint_view
-                            job.action,job.data='chat_assessment_retry',{}
-                            data={}
-                            current.retry={'action':'chat_assessment_retry','data':{}}
-                            self._persist(current)
-                        returned=self.adapter.apply(candidate,'chat_assessment_retry',{},job.deadline)
                     phase = 'response_view_export'
                     view = self.adapter.present(candidate, job.session_id, job.version + 1)
                 except APIError as exc:

@@ -297,6 +297,79 @@ def test_final_answer_is_durable_before_assessment_failure_and_restores_pending(
         restored.close()
 
 
+def test_partial_assessment_mutation_cannot_change_checkpoint_and_retry_restores(tmp_path):
+    from iam_sra.api.errors import APIError
+    from iam_sra.inference import cancellation
+    from iam_sra.api.session_kind import chat_session
+
+    base=SyntheticAdapter()
+    def responder(system,payload,schema):
+        request=json.loads(payload)
+        if 'conversation' in request:
+            return {'reply':'Thank you. I will prepare the provisional assessment now.',
+                    'action':'finish','focus':None}
+        return base.provider.respond(system,payload,schema)
+
+    class MutatingAssessmentAdapter(SyntheticAdapter):
+        def __init__(self):
+            super().__init__(respond=responder)
+            self.fail_after_mutation=True
+            self.cancellation_was_bound=False
+        def apply(self,engine,action,data,deadline):
+            if action=='chat_assessment_retry':
+                self.cancellation_was_bound=self.cancellation_was_bound or cancellation.get() is not None
+                if self.fail_after_mutation:
+                    chat=chat_session(engine)
+                    chat.suggestion={'status':'suggested','level':9,'explanation':'uncommitted partial mutation'}
+                    chat.assessment_evidence_review={'status':'partial_mutation'}
+                    chat.messages.append({'id':'partial-assessment','role':'assistant','text':'uncommitted partial result','act':'result_review'})
+                    raise APIError('model_failure',503)
+            return super().apply(engine,action,data,deadline)
+
+    adapter=MutatingAssessmentAdapter();service=new_service(tmp_path,adapter);owner='checkpoint-owner'
+    try:
+        sid=service.create(owner,'chat')['id']
+        def submit(text):
+            current=service.read(sid,owner)
+            return service.submit(sid,owner,{'action':'chat_message','data':{'text':text},
+                'expected_version':current['version'],'request_id':str(uuid4())})[1]['job_id']
+        wait_jobs(service,[submit('A')]);wait_jobs(service,[submit('Coimbra')])
+        final='I would consider the effect on residents.'
+        first=submit(final);wait_jobs(service,[first])
+        assert service.jobs[first].status=='failed'
+        checkpoint=service.records[sid].engine
+        assert checkpoint.stage=='assessment_pending'
+        assert checkpoint.suggestion is None
+        assert checkpoint.assessment_evidence_review is None
+        assert not any(row.get('id')=='partial-assessment' for row in checkpoint.messages)
+        assert sum(row['text']==final for row in checkpoint.respondent_messages())==1
+        assert adapter.cancellation_was_bound
+    finally:
+        service.close()
+
+    adapter.fail_after_mutation=False
+    restored=new_service(tmp_path,adapter)
+    try:
+        saved=restored.read(sid,owner)
+        assert saved['chat']['stage']=='assessment_pending'
+        assert saved['retry_draft']['action']=='chat_assessment_retry'
+        assert sum(row['text']==final for row in restored.records[sid].engine.respondent_messages())==1
+        current=saved
+        retry=restored.submit(sid,owner,{'action':'chat_message','data':{'text':'retry assessment'},
+            'expected_version':current['version'],'request_id':str(uuid4())})[1]['job_id']
+        wait_jobs(restored,[retry])
+        assert restored.jobs[retry].status=='completed'
+        chat=restored.records[sid].engine
+        assert chat.stage in {'review','review_addition','assessment_pending'}
+        assert chat.assessment_evidence_review is None or chat.assessment_evidence_review.get('status')!='partial_mutation'
+        assert chat.suggestion is None or chat.suggestion.get('level')!=9
+        assert not any(row.get('id')=='partial-assessment' for row in chat.messages)
+        assert sum(row['text']==final for row in chat.respondent_messages())==1
+        assert adapter.cancellation_was_bound
+    finally:
+        restored.close()
+
+
 def test_chat_refresh_jsonl_export_and_ttl_expiry_are_owner_scoped(tmp_path):
     now=[100.0]
     service=new_service(tmp_path,session_ttl=10,session_max_age=30,clock=lambda:now[0])

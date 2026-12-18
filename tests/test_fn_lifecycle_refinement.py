@@ -35,10 +35,41 @@ def test_stage_aware_finish_and_score_requests():
 
 
 def test_direct_assessment_request_hands_off_without_becoming_readiness_evidence():
-    item=chat();item.send('Can I have my score now?',None)
-    assert item.stage=='assessment_pending'
-    row=next(row for row in item.messages if row['role']=='respondent')
-    assert row['act']=='assessment_request' and row['evidence_status']=='interaction_only'
+    for text in ('Can I have my score now?','I want the score now','Θα ήθελα να δω το επίπεδό μου'):
+        item=chat();item.send(text,None)
+        assert item.stage=='assessment_pending'
+        row=next(row for row in item.messages if row['role']=='respondent')
+        assert row['act']=='assessment_request' and row['evidence_status']=='interaction_only'
+
+
+def test_negated_quoted_conditional_and_uncertain_requests_never_start_assessment_or_agreement():
+    for text in ('Δεν θέλω να δω το αποτέλεσμα', 'If I wanted my score now, I would ask.',
+                 'I might want my score now', 'Can you explain why the result was chosen?'):
+        assert not _requests_assessment_result(text),text
+    assert _declines_assessment('Δεν θέλω να δω το αποτέλεσμα')
+    for text in ('I do not want you to assume I agree', 'If I agreed, I would say so.',
+                 'The example “I agree” does not describe my view.', 'I might agree, but I am unsure.',
+                 'Δεν θέλω να υποθέσετε ότι συμφωνώ', 'Αν συμφωνούσα, θα το έλεγα.'):
+        assert participant_review_intent(text)['kind']!='agreed',text
+    assert participant_review_intent('I am not sure I agree')['kind']=='uncertain'
+
+
+def test_greek_result_disagreement_keeps_level_and_giati_explanation():
+    item=chat();item.context['language']='el';item.stage='review';item.review_step='self_assessment'
+    anchor=item._rubric()['anchors'][5]
+    item.suggestion={'status':'suggested','level':6,'anchor_id':anchor['id'],'anchor':anchor,'revision':4}
+    text='Διαφωνώ, θα έλεγα επίπεδο 4 γιατί αυτό περιγράφει καλύτερα την εμπειρία μου.'
+    intent=participant_review_intent(text)
+    assert intent['kind']=='rejected' and intent['levels'][-1]==4
+    assert intent['reason']=='αυτό περιγράφει καλύτερα την εμπειρία μου.'
+    item._fn_review(text)
+    assert item.stage=='ended'
+    assert item.participant_review['status']=='disagreed'
+    assert item.participant_review['preferred_level']==4
+    assert item.participant_review['reason_text']=='αυτό περιγράφει καλύτερα την εμπειρία μου.'
+    assert item.suggestion['level']==6
+    assert item.export()['participant_review']['reason_text']=='αυτό περιγράφει καλύτερα την εμπειρία μου.'
+    assert 'Κατέγραψα χωριστά' in item.messages[-1]['text']
 
 
 def test_natural_result_validation_and_exportable_disagreement():

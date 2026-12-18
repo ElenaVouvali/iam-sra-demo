@@ -26,7 +26,8 @@ function node(type, text = '') {
 }
 async function mount(initial = snapshot(), env = {}) {
  const calls = [], session = Vue.shallowRef(initial)
- const flow = { session, boot: { state: Vue.ref('ready'), error: Vue.ref(null) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
+ const flow = { session, capabilities: Vue.shallowRef(initial ? { authenticated: true } : null),
+  boot: { state: Vue.ref(initial ? 'ready' : 'error'), error: Vue.ref(initial ? null : { status: 403, userMessage: 'private error' }) }, operation: { error: Vue.ref(null) }, expired: Vue.ref(false),
   working: Vue.ref(false), ended: Vue.ref(false), inferenceStatus: Vue.ref(null), saveState: Vue.ref('saved'), initialize: async () => {},
   reset: async () => { calls.push({ action: 'reset' }); session.value = snapshot(); return true },
   act: async (action, data) => {
@@ -45,7 +46,11 @@ async function mount(initial = snapshot(), env = {}) {
   for (const [key, value] of Object.entries(Vue)) this.setExport(key, value)
  }, { context })
  const assessment = new vm.SyntheticModule(['useAssessment'], function () { this.setExport('useAssessment', () => flow) }, { context })
- const access = new vm.SyntheticModule(['default'],function(){this.setExport('default',{render:()=>null})},{context})
+ const access = new vm.SyntheticModule(['default'],function(){this.setExport('default',{
+  props:['externalError'],setup:()=>()=>Vue.h('section',{class:'access-gate'},[
+   Vue.h('h1','Private synthetic interview'),Vue.h('label','Recovery code'),
+   Vue.h('input',{type:'password'}),Vue.h('button','Open interview')])
+ })},{context})
  await component.link((name) => name === 'vue' ? vueModule : name.includes('AccessGate') ? access : assessment); await component.evaluate()
  const renderer = Vue.createRenderer({
   createElement: (tag) => node(tag), createText: (text) => node('#text', text), createComment: (text) => node('#comment', text),
@@ -80,6 +85,38 @@ test('participant information precedes free-text conversation without a model re
   assert.ok(!ui.text().includes('Question feedback'))
   assert.equal(ui.all().some(n=>n.type==='textarea' && n.props.id==='reviewer-feedback'),false)
  } finally { ui.unmount() }
+})
+test('unauthenticated rendering shows only the access gate until capability authentication succeeds',async()=>{
+ const ui=await mount(null)
+ try{
+  assert.ok(ui.all().some(n=>n.props.class==='access-gate'))
+  assert.ok(!ui.all().some(n=>n.props['data-testid']==='chat-conversation'))
+  assert.ok(!ui.button('Retry opening'))
+  assert.ok(!ui.byId('chat-message'))
+  ui.flow.capabilities.value={authenticated:true}
+  ui.flow.boot.state.value='ready'
+  ui.flow.session.value=snapshot([],true)
+  await Vue.nextTick()
+  assert.ok(ui.all().some(n=>n.props['data-testid']==='chat-conversation'))
+  assert.ok(ui.byId('chat-message'))
+ }finally{ui.unmount()}
+})
+test('Greek result card renders localized agreement instructions and a collapsed full scale',async()=>{
+ const initial=snapshot([],true)
+ initial.chat.language='el';initial.chat.stage='review';initial.chat.self_assessment_available=true
+ initial.chat.suggestion={status:'suggested',level:6,anchor:{label:'Ενημερωμένη αξιολόγηση'},
+  explanation:'Οι απαντήσεις σας περιγράφουν αξιολόγηση με βάση στοιχεία.',boundary:'',gaps:[],citations:[]}
+ initial.chat.scale={anchors:Array.from({length:9},(_,i)=>({level:i+1,label:`Επίπεδο ${i+1}`,description:`Περιγραφή ${i+1}`}))}
+ initial.chat.messages.push({id:'m6',role:'assistant',act:'result_review',text:'Localized assessment handoff',question_feedback_eligible:true})
+ const ui=await mount(initial)
+ try{
+  assert.ok(ui.text().includes('Προσωρινό αποτέλεσμα'))
+  assert.ok(ui.text().includes('Το προσωρινό σας επίπεδο ετοιμότητας είναι 6'))
+  assert.ok(ui.text().includes('Συμφωνείτε με αυτό το επίπεδο ετοιμότητας;'))
+  assert.ok(ui.text().includes('Δείτε ολόκληρη την κλίμακα ετοιμότητας'))
+  const disclosures=ui.all().filter(n=>n.type==='details')
+  assert.ok(disclosures.some(n=>!n.props.open && ui.text(n).includes('Δείτε ολόκληρη την κλίμακα ετοιμότητας')))
+ }finally{ui.unmount()}
 })
 test('partner-review build exposes optional question feedback tools', async () => {
  const ui = await mount(snapshot(), { VITE_PARTNER_REVIEW: '1' })
