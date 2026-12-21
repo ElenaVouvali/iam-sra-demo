@@ -253,6 +253,24 @@ def test_reordered_roadmap_stages_change_the_order_supplied_to_interviewer():
     assert ids[1:3]==[stages[1]['id'],stages[2]['id']]
 
 
+def test_all_four_profile_duration_variants_reach_their_selected_roadmap():
+    from iam_sra.methodology_studio import default_config
+    observed=[]
+    client=ConversationClient(provider=MockProvider(lambda system,prompt,schema:(observed.append(json.loads(prompt)) or wire())))
+    cfg=default_config()
+    for key in ('citizen_short','citizen_extended','organisational','technical'):
+        cfg['roadmaps'][key]['stages'][1]['purpose']=f'Applied guide for {key}.'
+    client.methodology_config=cfg
+    variants=(('citizen','short','citizen_short'),('citizen','extended','citizen_extended'),
+              ('organisational','short','organisational'),('technical','short','technical'))
+    for profile,depth,_ in variants:
+        client.natural_turn({'profile':profile,'depth':depth,'scope':{},
+            'conversation':[{'role':'user','content':'A fictional test response.'}]})
+    for payload,(_,_,key) in zip(observed,variants):
+        assert payload['guide']['roadmap_id']==key
+        assert payload['guide']['roadmap'][1]['purpose']==f'Applied guide for {key}.'
+
+
 def test_external_provider_does_not_receive_edited_roadmap_without_explicit_source_permission():
     from types import SimpleNamespace as NS
     from iam_sra.methodology_studio import default_config
