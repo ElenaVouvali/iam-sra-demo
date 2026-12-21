@@ -183,6 +183,8 @@ def test_model_led_perspective_and_lowercase_city_commit_with_grounded_original(
     assert row['context_fields']==['perspective','city'] and row['context_update_quote']=='vivo a milano'
     assert row['evidence_status']=='candidate_unreviewed'
     assert chat.calls==1
+    assert chat.fn.coverage['citizen_duration']['status']=='not_applicable'
+    assert chat.depth_selection['provenance']=='application_default_no_prompt'
 
 
 def test_scripted_mock_provider_proposes_explicit_profile_context_for_playground():
