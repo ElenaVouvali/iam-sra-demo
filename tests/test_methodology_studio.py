@@ -187,6 +187,33 @@ def test_pinned_sessions_do_not_change_on_release(store, monkeypatch):
         config_for(adapter, engine)
 
 
+def test_preview_intent_and_methodology_version_restore_from_session_snapshot(store, monkeypatch):
+    from iam_sra.api.session_repository import encode, restore
+    from iam_sra.chat_session import ChatSession
+    from iam_sra.natural_turn import VERSION
+    from indicator_fixtures import bank
+    monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
+    adapter=SimpleNamespace(methodology_store=store,provider=SimpleNamespace(name='mock'))
+    version=store.save(default_config(),BASELINE)
+    def make_chat():
+        chat=ChatSession(bank(),depth='extended',synthetic=True)
+        chat.architecture_v2=True
+        chat.fn.strategy='model_led_fn'
+        chat.inference_configuration.update(fn_interview_strategy='model_led_fn',
+            interviewer_prompt=VERSION,provider_mode='mock')
+        pin(adapter,chat,version,True)
+        return chat
+    original=make_chat()
+    original.inference_configuration.update(methodology_intended_profile='citizen',methodology_intended_depth='extended')
+    body=encode(original,generation=0,receipts=[],pending=None,preview=None,retry=None)
+    restored=make_chat()
+    restore(restored,body)
+    assert restored.inference_configuration['methodology_version']==version
+    assert restored.inference_configuration['methodology_preview'] is True
+    assert restored.inference_configuration['methodology_intended_profile']=='citizen'
+    assert restored.inference_configuration['methodology_intended_depth']=='extended'
+
+
 def test_remote_runtime_fails_closed(monkeypatch):
     monkeypatch.delenv('IAM_CHAT_SYNTHETIC_REHEARSAL', raising=False)
     with pytest.raises(ValueError):

@@ -185,6 +185,16 @@ def test_model_led_perspective_and_lowercase_city_commit_with_grounded_original(
     assert chat.calls==1
 
 
+def test_scripted_mock_provider_proposes_explicit_profile_context_for_playground():
+    from iam_sra.mock_interviewer import demo_response
+    payload={'profile':None,'conversation':[{'role':'assistant','content':'Which perspective?'} ,
+        {'role':'user','content':'I am a citizen.'}]}
+    result=demo_response('',json.dumps(payload),NaturalTurn.model_json_schema())
+    assert result['context_update']=={'perspective':'citizen','perspective_quote':'I am a citizen.',
+        'perspective_explicit':True,'city':None,'city_quote':None,'city_withheld':False}
+    assert 'city or broad area' in result['reply']
+
+
 def test_ambiguous_or_unsupported_perspective_proposal_keeps_profile_unresolved_and_answer():
     chat=ChatSession(bank(),synthetic=True); chat.architecture_v2=True; chat.fn.strategy='model_led_fn'
     text='I work with a drone company, but I have not chosen whose perspective to give.'

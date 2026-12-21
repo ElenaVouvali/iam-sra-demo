@@ -24,6 +24,18 @@ def demo_response(_system, payload, _schema):
         answer=next((row['content'] for row in reversed(conversation) if row['role']=='user'),'')
         previous_question=next((row['content'] for row in reversed(conversation[:-1])
                                 if row['role']=='assistant'),'')
+        if user.get('profile') is None and answer:
+            # The offline provider simulates a semantic model response for an
+            # explicit synthetic profile selection. Production clients use
+            # the model's structured proposal, never this test-only helper.
+            from .chat_session import explicit_profile
+            selected=explicit_profile(answer)
+            if selected:
+                names={'citizen':'your own perspective','organisational':'an organisation','technical':'a technology'}
+                return {'reply':f'Thanks. I will follow {names[selected]}. Which city or broad area, if any, would you like to discuss? You can keep it broad or decline.',
+                    'action':'continue','focus':None,
+                    'context_update':{'perspective':selected,'perspective_quote':answer,
+                        'perspective_explicit':True,'city':None,'city_quote':None,'city_withheld':False}}
         if (user.get('profile')=='citizen'
                 and answer.strip().casefold().rstrip('.!?') in {'no','no, i do not','no, i don\'t'}
                 and not any('without a pilot sitting inside it' in row['content'].casefold()

@@ -91,6 +91,19 @@ def restore(chat, body):
             or body['fn']['strategy'] != chat.fn.strategy):
         raise ValueError('Persisted FN progression uses another specification or strategy.')
     saved_inference = body['state']['inference_configuration']
+    # Studio preview intent is immutable session provenance. Rehydrate only
+    # these bounded values before the exact inference-configuration check;
+    # profile establishment remains the participant's conversational choice.
+    if isinstance(saved_inference, dict):
+        intended_profile=saved_inference.get('methodology_intended_profile')
+        intended_depth=saved_inference.get('methodology_intended_depth')
+        if intended_profile is not None or intended_depth is not None:
+            if (intended_profile not in {'citizen','organisational','technical'}
+                    or intended_depth not in {'short','extended'}
+                    or (intended_profile!='citizen' and intended_depth!='short')):
+                raise ValueError('Persisted FN preview intent is invalid.')
+            chat.inference_configuration['methodology_intended_profile']=intended_profile
+            chat.inference_configuration['methodology_intended_depth']=intended_depth
     # This prompt-policy revision keeps an already-owned v2 session
     # recoverable. Its transcript and completed assessment remain untouched;
     # subsequent turns use the current prompt.

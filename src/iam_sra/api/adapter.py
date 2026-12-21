@@ -156,7 +156,8 @@ class ControllerAdapter:
                 chat.fn.strategy = 'model_led_fn'
                 chat.inference_configuration = {**(chat.inference_configuration if self.provider is None else {}),
                                                 'fn_interview_strategy': chat.fn.strategy,
-                                                'interviewer_prompt': NATURAL_TURN_VERSION}
+                                                'interviewer_prompt': NATURAL_TURN_VERSION,
+                                                'provider_mode': getattr(self.provider, 'name', 'local') if self.provider else 'local'}
                 if self.provider is not None:
                     chat.model_provenance = {'provider': self.provider.name, 'model': self.provider.model,
                                              'usage_mode': getattr(self.provider, 'usage_mode', 'synthetic_private')}
