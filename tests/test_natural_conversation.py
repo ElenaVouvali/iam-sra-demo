@@ -227,14 +227,14 @@ def test_versioned_roadmap_stage_reaches_actual_interviewer_context_for_its_prof
         return wire('Thank you. What would you like to add?')
     client=ConversationClient(provider=MockProvider(respond))
     cfg=default_config()
-    cfg['roadmaps']['citizen_short']['stages'][1]['purpose']='Edited citizen recognition boundary.'
+    cfg['roadmaps']['citizen']['stages'][1]['purpose']='Edited citizen recognition boundary.'
     client.methodology_config=cfg
     for profile in ('citizen','organisational','technical'):
         client.natural_turn({'profile':profile,'depth':'short','scope':{},
             'conversation':[{'role':'user','content':'I want to discuss this from my perspective.'}]})
     citizen=observed[0]['guide']['roadmap']
     assert citizen[1]['purpose']=='Edited citizen recognition boundary.'
-    assert observed[0]['guide']['roadmap_id']=='citizen_short'
+    assert observed[0]['guide']['roadmap_id']=='citizen'
     assert observed[0]['guide']['roadmap_application']=='applied'
     assert all(row['purpose']!='Edited citizen recognition boundary.' for payload in observed[1:]
                for row in payload['guide']['roadmap'])
@@ -244,7 +244,7 @@ def test_reordered_roadmap_stages_change_the_order_supplied_to_interviewer():
     from iam_sra.methodology_studio import default_config
     observed=[]
     client=ConversationClient(provider=MockProvider(lambda system,prompt,schema:(observed.append(json.loads(prompt)) or wire())))
-    cfg=default_config(); stages=cfg['roadmaps']['citizen_short']['stages']
+    cfg=default_config(); stages=cfg['roadmaps']['citizen']['stages']
     stages[1],stages[2]=stages[2],stages[1]
     client.methodology_config=cfg
     client.natural_turn({'profile':'citizen','depth':'short','scope':{},
@@ -253,22 +253,43 @@ def test_reordered_roadmap_stages_change_the_order_supplied_to_interviewer():
     assert ids[1:3]==[stages[1]['id'],stages[2]['id']]
 
 
-def test_all_four_profile_duration_variants_reach_their_selected_roadmap():
+def test_three_profile_roadmaps_and_both_citizen_depths_reach_the_same_guide():
     from iam_sra.methodology_studio import default_config
     observed=[]
     client=ConversationClient(provider=MockProvider(lambda system,prompt,schema:(observed.append(json.loads(prompt)) or wire())))
     cfg=default_config()
-    for key in ('citizen_short','citizen_extended','organisational','technical'):
-        cfg['roadmaps'][key]['stages'][1]['purpose']=f'Applied guide for {key}.'
+    cfg['roadmaps']['citizen']['stages'][1]['purpose']='Shared citizen recognition guidance.'
+    cfg['roadmaps']['organisational']['stages'][1]['purpose']='Organisation only.'
     client.methodology_config=cfg
-    variants=(('citizen','short','citizen_short'),('citizen','extended','citizen_extended'),
-              ('organisational','short','organisational'),('technical','short','technical'))
-    for profile,depth,_ in variants:
+    variants=(('citizen','short'),('citizen','extended'),('organisational','short'),('technical','short'))
+    for profile,depth in variants:
         client.natural_turn({'profile':profile,'depth':depth,'scope':{},
             'conversation':[{'role':'user','content':'A fictional test response.'}]})
-    for payload,(_,_,key) in zip(observed,variants):
-        assert payload['guide']['roadmap_id']==key
-        assert payload['guide']['roadmap'][1]['purpose']==f'Applied guide for {key}.'
+    citizen_short, citizen_extended = (payload['guide'] for payload in observed[:2])
+    assert citizen_short['roadmap_id'] == citizen_extended['roadmap_id'] == 'citizen'
+    assert citizen_short['roadmap'] == citizen_extended['roadmap']
+    assert citizen_short['depth'] == 'short' and citizen_extended['depth'] == 'extended'
+    assert '20-minute' in citizen_short['depth_guidance']
+    assert '35-minute' in citizen_extended['depth_guidance']
+    assert citizen_short['depth_guidance'] != citizen_extended['depth_guidance']
+    assert observed[2]['guide']['roadmap'][1]['purpose'] == 'Organisation only.'
+    assert all(row['purpose'] != 'Shared citizen recognition guidance.' for row in observed[2]['guide']['roadmap'])
+    assert all(row['purpose'] != 'Organisation only.' for row in observed[3]['guide']['roadmap'])
+
+
+def test_duration_depth_does_not_change_registered_scoring_inputs():
+    from iam_sra.chat_policy import rubric
+    from iam_sra.fn_interview import methodological_guide
+    from iam_sra.methodology_studio import default_config
+    bank = {'generic_scales': {'CRL': [], 'ORL': [], 'TRL': []}, 'source': {}}
+    short_before = rubric(bank, 'citizen', 'short')['anchors']
+    extended_before = rubric(bank, 'citizen', 'extended')['anchors']
+    guide_short = methodological_guide('citizen', 'short', roadmaps=default_config()['roadmaps'])
+    guide_extended = methodological_guide('citizen', 'extended', roadmaps=default_config()['roadmaps'])
+    assert guide_short['roadmap'] == guide_extended['roadmap']
+    assert guide_short['depth_guidance'] != guide_extended['depth_guidance']
+    assert rubric(bank, 'citizen', 'short')['anchors'] == short_before
+    assert rubric(bank, 'citizen', 'extended')['anchors'] == extended_before
 
 
 def test_external_provider_does_not_receive_edited_roadmap_without_explicit_source_permission():
@@ -280,12 +301,12 @@ def test_external_provider_does_not_receive_edited_roadmap_without_explicit_sour
         return Generation(json.dumps(wire('I hear you. What would you like to explore?')))
     provider=NS(name='openai',model='fixture-model',generate=generate)
     client=ConversationClient(provider=provider)
-    cfg=default_config(); cfg['roadmaps']['citizen_short']['stages'][1]['purpose']='Do not send without approval.'
+    cfg=default_config(); cfg['roadmaps']['citizen']['stages'][1]['purpose']='Do not send without approval.'
     client.methodology_config=cfg
     request={'profile':'citizen','depth':'short','scope':{},'conversation':[{'role':'user','content':'A fictional test response.'}]}
     client.natural_turn(request)
     assert all(row['purpose']!='Do not send without approval.' for row in captured[0]['guide']['roadmap'])
-    cfg['roadmap_processing_approvals']['citizen_short']=True
+    cfg['roadmap_processing_approvals']['citizen']=True
     client.natural_turn(request)
     assert captured[1]['guide']['roadmap'][1]['purpose']=='Do not send without approval.'
 

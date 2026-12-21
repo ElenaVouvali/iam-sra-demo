@@ -72,9 +72,10 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
     """Return the applicable source-derived or version-pinned methodological roadmap."""
     if profile not in _PROFILE_PRINCIPLES:
         return None
-    key=flow_key(profile,depth)
+    key=profile
     if roadmaps is None:
-        stages = specification()['flows'].get(key, [])
+        source_key = flow_key(profile,depth)
+        stages = specification()['flows'].get(source_key, [])
         roadmap = None
     else:
         roadmap = roadmaps.get(key, {}).get('stages', [])
@@ -83,12 +84,13 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
         registered = {stage['id']: stage for stage in registered_roadmaps()[key]['stages']}
     from hashlib import sha256
     register=json.loads((ROOT/'references/chat-source-register.json').read_text())
-    topics=deepcopy(specification()['topic_suggestions'][key])
+    topic_key = flow_key(profile, depth)
+    topics=deepcopy(specification()['topic_suggestions'][topic_key])
     topic_identity=sha256(json.dumps(topics,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
     return {
         'topic_guidance_policy':'source-grounded-autonomous-1.0',
         'registered_topics':topics if include_topics else [],
-        'topic_source':deepcopy(register['sources'][key]) if include_topics else None,
+        'topic_source':deepcopy(register['sources'][topic_key]) if include_topics else None,
         'complete_topic_bank_sha256':topic_identity if include_topics else None,
         'topic_use':('These are possible considerations, not facts about a local service or required sections. '
                     'Use context-sensitive examples after useful open exploration; offer them naturally without a stock disclaimer. '
@@ -100,6 +102,10 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
         'guidance_version': GUIDANCE_VERSION,
         'profile': profile,
         'depth': depth,
+        'depth_guidance': (('For the approximately 20-minute preference, prioritise the participant’s concerns and the most informative unresolved boundaries; omit optional probes when they would add repetition or displace useful evidence.' if depth == 'short' else
+                           'For the approximately 35-minute preference, allow more room for relevant optional contextual probes and unresolved boundaries when welcomed; do not extend the interview through repetition or exhaustive traversal.') +
+                          ' Criteria and roadmap are unchanged; no stage traversal is required.'
+                          if profile == 'citizen' else 'Use natural pacing; this profile has no separate duration-specific scientific roadmap.'),
         'principles': _PROFILE_PRINCIPLES[profile]+' For every profile, begin with their own views and useful neutral follow-ups. Normally offer relevant additional topics after useful open exploration and let the participant naturally choose what is worth discussing, including keeping the current focus. Briefly acknowledge meaningful substantive answers without routinely paraphrasing them; avoid equivalent follow-ups once useful evidence is established and consider another perspective or unresolved readiness boundary where useful. Do not treat this as stages to complete or override a wish to stop.',
         'roadmap': ([{'id': stage['id'], 'name': stage['name'], 'purpose': stage['purpose'],
                       'objectives': stage['objectives'], 'indicative_questions': stage['indicative_questions'],
@@ -107,6 +113,7 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
                       'topics': stage['topics'] if include_topics else [],
                       'progression_guidance': stage['progression_guidance'], 'safeguards': stage['safeguards'],
                       'readiness_anchors': stage['readiness_anchors'], 'source': stage['source'],
+                      'source_references': stage['source_references'],
                       'proposed_refinement': (stage['proposed'] or
                           (stage['id'] in registered and (roadmap.index(stage) != list(registered).index(stage['id'])
                            or any(stage[field] != registered[stage['id']][field]

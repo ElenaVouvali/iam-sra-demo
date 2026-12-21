@@ -245,7 +245,7 @@ class ConversationClient(LLMTransport):
             self._natural_system += '\nKnowledge lookup is disabled for this rehearsal. Explain the limitation rather than inventing project-specific facts.'
         from .fn_interview import methodological_guide, topic_guidance_allowed
         profile = request.get('profile')
-        roadmap_key = ('citizen_' + request.get('depth', 'short')) if profile == 'citizen' else profile
+        roadmap_key = profile
         hosted_provider = self.provider is None or getattr(self.provider, 'name', '') not in {'mock'}
         roadmap_approved = (not hosted_provider or studio is None
                             or studio.get('roadmap_processing_approvals', {}).get(roadmap_key, False))

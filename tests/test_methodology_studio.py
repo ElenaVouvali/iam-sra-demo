@@ -115,14 +115,20 @@ def test_guidance_stage_and_profile_isolation():
     assert guidance('BASE', default_config(), 'interviewer', 'citizen') == 'BASE'
 
 
-def test_registered_roadmaps_are_source_derived_and_all_four_profiles_are_distinct():
+def test_three_registered_profile_roadmaps_preserve_all_four_source_examples():
     cfg = default_config()
-    assert set(cfg['roadmaps']) == {'citizen_short', 'citizen_extended', 'organisational', 'technical'}
-    sources = {stage['source']['document'] for roadmap in cfg['roadmaps'].values() for stage in roadmap['stages']}
+    assert set(cfg['roadmaps']) == {'citizen', 'organisational', 'technical'}
+    sources = {ref['document'] for roadmap in cfg['roadmaps'].values() for stage in roadmap['stages'] for ref in stage['source_references']}
     assert sources == {'SRAA Citizen interview example 20min.pdf', 'SRAA Citizen interview example 35min.pdf',
                        'SRAA Organisation interview example.pdf', 'SRAA Technology interview example.pdf'}
-    assert cfg['roadmaps']['citizen_short']['stages'][0]['id'] == 'context'
+    assert cfg['roadmaps']['citizen']['stages'][0]['id'] == 'context'
     assert cfg['roadmaps']['technical']['stages'][-1]['id'] == 'operational'
+    citizen = cfg['roadmaps']['citizen']['stages']
+    refs = {ref['document'] for stage in citizen for ref in stage['source_references']}
+    assert refs == {'SRAA Citizen interview example 20min.pdf', 'SRAA Citizen interview example 35min.pdf'}
+    assert next(stage for stage in citizen if stage['id'] == 'unfamiliar_issue')['proposed'] is False
+    extended_examples = [q for stage in citizen for q in stage['indicative_questions'] if q['optional']]
+    assert any(q['id'] == 'air_awareness' for q in extended_examples)
 
 
 def test_roadmap_validation_protects_context_and_distinguishes_proposals(store):
@@ -145,7 +151,7 @@ def test_pinned_roadmap_edit_reaches_guide_without_changing_other_profiles(store
     from iam_sra.fn_interview import methodological_guide
     monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
     cfg = default_config()
-    cfg['roadmaps']['citizen_short']['stages'][1]['purpose'] = 'Candidate-specific recognition refinement.'
+    cfg['roadmaps']['citizen']['stages'][1]['purpose'] = 'Candidate-specific recognition refinement.'
     version = store.save(cfg, BASELINE)
     adapter = SimpleNamespace(methodology_store=store, provider=None)
     engine = SimpleNamespace(synthetic=True, architecture_v2=True, inference_configuration={})

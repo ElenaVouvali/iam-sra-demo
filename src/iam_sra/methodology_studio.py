@@ -41,32 +41,65 @@ def registered_roadmaps():
     from .settings import ROOT
     register = json.loads((ROOT / 'references/chat-source-register.json').read_text(encoding='utf-8'))
     spec = specification()
-    labels = {'citizen_short': 'Citizen – 20 minutes', 'citizen_extended': 'Citizen – 35 minutes',
-              'organisational': 'Organisation', 'technical': 'Technology'}
+    labels = {'citizen': 'Citizen', 'organisational': 'Organisational', 'technical': 'Technical'}
     result = {}
-    for key, stages in spec['flows'].items():
-        source = register['sources'][key]
+    keys = {'citizen': ('citizen_short', 'citizen_extended'),
+            'organisational': ('organisational',), 'technical': ('technical',)}
+    for key, source_keys in keys.items():
+        source_rows = [(source_key, register['sources'][source_key], spec['flows'][source_key]) for source_key in source_keys]
+        stages_by_id = {}
+        stage_order = []
+        for source_key, source, stages in source_rows:
+            for stage in stages:
+                if stage['id'] not in stages_by_id:
+                    stages_by_id[stage['id']] = {'stage': stage, 'sources': [], 'questions': []}
+                    stage_order.append(stage['id'])
+                target = stages_by_id[stage['id']]
+                target['sources'].append({'document': source['document'], 'sha256': source['sha256'],
+                                          'locator': stage.get('source_locator', ''), 'origin': 'registered_fn_example',
+                                          'depth': 'extended' if source_key == 'citizen_extended' else 'standard'})
+                for question in stage['questions']:
+                    same = next((row for row in target['questions'] if row['id'] == question['id']), None)
+                    if same is None:
+                        target['questions'].append({**question, '_source': source, '_depth': source_key})
+                    elif same != question:
+                        target['questions'].append({**question, 'id': question['id'] + '_extended',
+                                                    '_source': source, '_depth': source_key, '_optional_depth_variant': True})
         rows = []
-        for stage in stages:
+        for sid in stage_order:
+            merged = stages_by_id[sid]; stage = merged['stage']; source = source_rows[0][1]
             questions = [{'id': q['id'], 'text': q['canonical_question'],
                           'when': '; '.join(q['when']) if isinstance(q.get('when'), list) else q.get('when', ''),
                           'source_locator': q.get('source_locator', stage.get('source_locator', '')),
                           'response_type': q.get('response_type', ''), 'preface': q.get('preface', ''),
                           'advance_when': q.get('advance_when', ''), 'explanation': q.get('explanation', ''),
-                          'optional': q.get('optional', False)}
-                         for q in stage['questions']]
+                          'optional': q.get('optional', False) or q.get('_optional_depth_variant', False) or
+                                      (key == 'citizen' and q.get('_depth') == 'citizen_extended' and
+                                       not any(x['id'] == q['id'] for st in source_rows[0][2] for x in st['questions']))}
+                         for q in merged['questions']]
+            source_refs = list({(x['document'], x['sha256'], x['locator']): x for x in merged['sources']}.values())
             rows.append({'id': stage['id'], 'name': stage['purpose'], 'purpose': stage['purpose'],
                          'objectives': deepcopy(stage.get('evidence_goals', [])),
                          'indicative_questions': questions,
                          'conditional_probes': [q['id'] + ': ' + ('; '.join(q['when']) if isinstance(q.get('when'), list) else q['when'])
                                                 for q in stage['questions'] if q.get('when')],
-                         'topics': deepcopy(spec.get('topic_suggestions', {}).get(key, [])) if stage['id'] == 'topics' else [],
-                         'progression_guidance': stage.get('optional_followup_guidance', ''),
+                         'topics': list(dict.fromkeys(topic for source_key in source_keys
+                                      for topic in spec.get('topic_suggestions', {}).get(source_key, [])))
+                                   if stage['id'] == 'topics' else [],
+                         'progression_guidance': (stage.get('optional_followup_guidance', '') +
+                            (' Extended-depth option: explore the additional registered probes here when relevant and welcomed; do not make them mandatory.'
+                             if key == 'citizen' and any(q.get('_depth') == 'citizen_extended' for q in merged['questions']) else '')).strip(),
                          'safeguards': [stage['completion']] if stage.get('completion') else [],
                          'readiness_anchors': [],
                          'source': {'document': source['document'], 'sha256': source['sha256'],
                                     'locator': stage.get('source_locator', ''), 'origin': 'registered_fn_example'},
+                         'source_references': source_refs,
                          'proposed': False})
+        if key == 'citizen':
+            # Keep the source's extended progression and place any short-only material in its matching position.
+            extended_ids = [stage['id'] for stage in spec['flows']['citizen_extended']]
+            short_only = [sid for sid in stage_order if sid not in extended_ids]
+            rows = [next(row for row in rows if row['id'] == sid) for sid in extended_ids + short_only]
         result[key] = {'label': labels[key], 'stages': rows}
     return result
 
@@ -81,7 +114,7 @@ def validate_config(raw, screen=None):
     approvals = cfg.get('roadmap_processing_approvals')
     if (not isinstance(approvals, dict) or set(approvals) != set(cfg['roadmaps'])
             or any(type(value) is not bool for value in approvals.values())):
-        raise ValueError('Roadmap processing approval must be set separately for all four registered sources.')
+        raise ValueError('Roadmap processing approval must be set separately for all three registered profiles.')
     for key in TEXT_FIELDS:
         if not isinstance(cfg[key], str) or len(cfg[key]) > 3000:
             raise ValueError('Guidance must be text of at most 3000 characters per section.')
@@ -119,10 +152,10 @@ def validate_config(raw, screen=None):
 def _validate_roadmaps(raw):
     baseline = registered_roadmaps()
     if not isinstance(raw, dict) or set(raw) != set(baseline):
-        raise ValueError('All four registered interview roadmaps are required.')
+        raise ValueError('All three registered profile roadmaps are required.')
     result = {}
     fields = {'id', 'name', 'purpose', 'objectives', 'indicative_questions', 'conditional_probes',
-              'topics', 'progression_guidance', 'safeguards', 'readiness_anchors', 'source', 'proposed'}
+              'topics', 'progression_guidance', 'safeguards', 'readiness_anchors', 'source', 'source_references', 'proposed'}
     for key, original in baseline.items():
         roadmap = raw[key]
         if not isinstance(roadmap, dict) or set(roadmap) != {'label', 'stages'} or roadmap['label'] != original['label']:
@@ -161,6 +194,13 @@ def _validate_roadmaps(raw):
                 question_ids.add(question['id'])
             if not isinstance(row['source'], dict) or set(row['source']) != {'document', 'sha256', 'locator', 'origin'}:
                 raise ValueError('Roadmap source provenance is required.')
+            if (not isinstance(row['source_references'], list) or not row['source_references'] or
+                    any(not isinstance(ref, dict) or set(ref) != {'document','sha256','locator','origin','depth'}
+                        or not isinstance(ref['document'], str) or not isinstance(ref['locator'], str)
+                        or not isinstance(ref['sha256'], str) or not re.fullmatch(r'[0-9a-f]{64}', ref['sha256'])
+                        or ref['origin'] != 'registered_fn_example' or ref['depth'] not in {'standard','extended'}
+                        for ref in row['source_references'])):
+                raise ValueError('Registered roadmap source references are required.')
             if type(row['proposed']) is not bool:
                 raise ValueError('Proposed-stage status must be Boolean.')
             if row['proposed']:
@@ -169,7 +209,7 @@ def _validate_roadmaps(raw):
                                  'origin': 'proposed_refinement'}
             else:
                 registered = next((x for x in original['stages'] if x['id'] == sid), None)
-                if registered is None or row['source'] != registered['source']:
+                if registered is None or row['source'] != registered['source'] or row['source_references'] != registered['source_references']:
                     raise ValueError('Registered stages keep their source identity; additions must be marked proposed.')
                 if row['readiness_anchors'] != registered['readiness_anchors']:
                     raise ValueError('Official readiness-anchor links are protected.')
