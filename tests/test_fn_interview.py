@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import pytest
-from iam_sra.chat_session import ChatSession, explicit_profile
+from iam_sra.chat_session import ChatSession, explicit_profile, looks_like_city_or_urban_area
 from iam_sra.chat_client import validate_reply
 from iam_sra.fn_interview import specification, flow_key
 from iam_sra.privacy import PrivacyError
@@ -101,6 +101,16 @@ def test_golden_text_and_identity_are_independently_checked_against_full_pdf(key
     ('C. Technology expert or researcher','technical'),('A','citizen'),('B','organisational'),('C','technical'),
     ('I am an engineer',None),('Citizen and technology expert',None)])
 def test_explicit_choices_and_ambiguous_profession(text,expected):assert explicit_profile(text)==expected
+
+
+@pytest.mark.parametrize('text', ['milano', 'Minalo', 'São Paulo', '東京', 'I live in Madrid'])
+def test_participant_supplied_location_is_not_gated_by_english_ner(text):
+    assert looks_like_city_or_urban_area(text)
+
+
+@pytest.mark.parametrize('text', ['', 'x' * 101, 'a b c d e f g h i'])
+def test_location_input_still_has_bounded_shape(text):
+    assert not looks_like_city_or_urban_area(text)
 
 
 def start(profile='citizen',depth='short'):

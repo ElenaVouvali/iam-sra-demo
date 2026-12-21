@@ -1,6 +1,6 @@
 # IAM-SRAA — Methodology Studio implementation candidate
 
-**Status:** source overlay prepared for `ElenaVouvali/iam-sra-demo`, branch `fix/fn-assessment-lifecycle-20261218`, exact commit `d51d47d8a8b4c12346f48e193632d7de731f7c9f`. GitHub refused creation of the proposed feature branch (HTTP 403, `Resource not accessible by integration`); nothing was pushed, committed remotely, merged, or deployed. The local overlay is not a verified production release.
+**Status:** private synthetic research candidate on `feat/fn-methodology-studio`. This is not a production release or evidence of research readiness. Keep it isolated from live FN services.
 
 ## What the candidate implements
 
@@ -16,23 +16,11 @@ A separate `/methodology` Vue route with a dedicated operator-provided credentia
 | Evaluation & Feedback | Inspect retained synthetic previews belonging to the current browser owner: raw answers, eligible answers, accepted evidence, level, outcome and feedback count; reopen a preview. |
 | Version Management | Save content-addressed immutable snapshots, inspect changed configuration fields, publish after completed and reviewed previews for citizen, organisational and technical profiles, or restore a previously released version. Active versions affect new synthetic sessions only. Existing pinned sessions retain their version. |
 
-## Apply to a clean isolated checkout
+## Current implementation boundaries
 
-Transfer or extract the ZIP outside the repository. The installer refuses a dirty checkout or any HEAD other than the exact reviewed commit. It validates every textual integration anchor and compiles the patched Python files before writing. It does not run Git mutations, upload data, or invoke a model.
+The seven navigation sections are present. Authoring is limited to supplemental guidance, up to ten reviewed passages, and a hosted-retrieval toggle. Full document ingestion, a structured topic-bank editor, automated semantic evaluation, controlled cross-version replay, individual researcher roles, and identity-attributed approvals are not implemented. Completed previews are not proof of scientific validity.
 
-From your existing clone (not the live process directory), create a disposable feature worktree:
-
-```bash
-git fetch origin fix/fn-assessment-lifecycle-20261218
-git worktree add -b feat/fn-methodology-studio ../iam-sraa-methodology-studio d51d47d8a8b4c12346f48e193632d7de731f7c9f
-cd ../iam-sraa-methodology-studio
-python /absolute/path/to/iam_sraa_studio_patch/apply.py . --check
-python /absolute/path/to/iam_sraa_studio_patch/apply.py .
-git diff --check
-git status --short
-```
-
-The new files are untracked until you add them. Review all changes before committing. A Git worktree does not include ignored private reference files; use the established operator process to make only the authorised, registered source files available. Do not copy real-participant session databases, provider secrets, or the live deployment environment into the candidate.
+Geographical context is stored as participant-provided, unverified text. English spaCy NER is no longer an acceptance gate, so lowercase and unfamiliar names are not rejected. Perspective selection still relies on explicit-choice recognition; a model-proposed, atomically committed context-update contract remains unimplemented.
 
 ## Validation before any hosted run
 
@@ -45,7 +33,7 @@ npm --prefix app ci
 VITE_FN_STUDIO=1 npm --prefix app run build
 ```
 
-Run the existing privacy, assessment-permission, session-restoration and browser regressions. Use mock/offline testing first. Verify both positive and negative authentication cases, normal participant-session isolation, version restoration after a process restart, and whether actual request traces contain only the selected guideline for each stage. Test the retrieval toggle, remote-denied excerpts, city filtering, source provenance and privacy screening against the real installed NLP resources. Run a synthetic baseline and a changed version with the same fictional answers, including an abstention and an unavailable assessment. Check that release is blocked before all three completed previews and that rollback leaves previous sessions unchanged. Test current onboarding edge cases (free-form perspective and non-English city). These are acceptance requirements, not results already obtained in this environment.
+Run the privacy, assessment-permission, session-restoration and browser regressions in an environment containing the authorised private references. Use mock/offline testing first. Confirm prompt traces for each configuration stage, retrieval permission behavior, rollback, and unchanged session pinning. Acceptance requirements are not results unless recorded in test output.
 
 ## Enable only on a separate private candidate
 
@@ -80,8 +68,8 @@ The session stores the version and base fingerprint in the existing `inference_c
 
 ## Deliberate limitations and release blockers
 
-1. This is a **first implementation candidate**, not the complete production methodology administration system. No complete clone was accessible in the execution environment, so full integration, Vue compilation, actual model invocation and real privacy-detector runs have not been performed. The installer anchors were checked against the GitHub file contents; the new isolated Python module has 18 passing unit tests; the Vue JavaScript section passes `node --check`.
-2. The existing free-form perspective and city-registration bugs are **not corrected by this overlay**. The preview dashboard exposes the evidence-count mismatch, and release checks reject no-evidence/non-run outcomes. Resolve those onboarding state-transition problems before handing the tool to FN as an independently reliable instrument.
+1. The repository checkout is present, but authorised private registered PDF references are absent. Tests that require those files cannot pass here; the full backend and browser acceptance suites have not been completed.
+2. The city rejection caused by English spaCy NER has been removed. Perspective selection still uses explicit-choice recognition, and the dashboard does not yet expose the full requested operational and semantic diagnostics.
 3. Editing uses supplemental guidance, not unrestricted replacement of the full system prompt, the official topic banks, scoring definitions, arbitrary code or workflow edges. Prompt conflicts still require human review. The only execution setting in this release is hosted retrieval on/off. A clickable flowchart is not a programmable conversational decision tree.
 4. Knowledge management is reviewed-excerpt registration with local digest calculation, **not automatic full PDF/DOCX ingestion** or source verification. The human reviewer must verify the exact excerpt and permission. Existing privacy filters may reject new source metadata or instructions; test with the actual detector and do not weaken privacy to work around false positives.
 5. The release gate requires completed, reviewed synthetic previews for all three profiles, with an actual validated score or a specific model abstention. It is not a scientific-validation certificate or an automated behavioural regression suite. No repeatable persona batch runner, evaluator or cross-version statistical comparison has been connected to the studio UI yet.
@@ -89,18 +77,4 @@ The session stores the version and base fingerprint in the existing `inference_c
 7. A separate shared studio credential protects the first candidate; individual FN researcher accounts, editor/approver roles and identity-attributed audit logs are follow-on requirements. Do not expose the studio publicly or enable it for real data. A human with publish rights can still introduce poor methodological instructions; the existing validation layer is necessary but does not guarantee scientific correctness.
 8. The live deployment script's reviewed-transition allowlist is not modified. Do not force this candidate through that production deployment path. An operator must review, test and explicitly approve a future release and migration.
 
-## Commit only after review
-
-```bash
-git add app/src/components/MethodologyStudio.vue app/src/router.js \
-  src/iam_sra/methodology_studio.py src/iam_sra/api/__init__.py \
-  src/iam_sra/api/service.py src/iam_sra/api/adapter.py \
-  src/iam_sra/conversation_client.py src/iam_sra/chat_score.py \
-  src/iam_sra/knowledge_tool.py tests/test_methodology_studio.py \
-  docs/fn-methodology-studio.md
-git diff --cached --check
-git commit -m "Introduce private FN methodology studio candidate"
-git push -u origin feat/fn-methodology-studio
-```
-
-Open a draft pull request against `fix/fn-assessment-lifecycle-20261218`, not `main`, and keep the live service unchanged until the acceptance tests are complete.
+Do not point this build at a live FN service or participant database. Full backend and browser acceptance suites must pass with the authorised private registered references before any research deployment decision.

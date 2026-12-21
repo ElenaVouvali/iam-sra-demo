@@ -86,16 +86,17 @@ def test_city_field_accepts_recognised_cities_beyond_the_pilot_names(city):
     assert s.objective=='drone_recognition'
 
 
-@pytest.mark.parametrize('entry',['I like drones','Minalo','I live in Madrid'])
-def test_non_city_entry_is_screened_as_interaction_and_blocks_onboarding(entry):
+@pytest.mark.parametrize('entry',['Milano','minalo','I live in Madrid'])
+def test_participant_supplied_unfamiliar_or_natural_location_is_not_rejected_by_ner(entry):
     s=ChatSession(bank(),synthetic=True);c=ChatFixture()
     s.send('personal',c)
     s.send(entry,c)
-    assert s.objective=='area' and s.context['city'] is None
+    assert s.objective=='drone_recognition' and s.context['city']==entry
+    assert s.context['city_status']=='respondent_provided_unverified'
     assert s.messages[-2]['evidence_status']=='interaction_only'
-    assert s.messages[-1]['act']=='city_validation'
-    assert s.decision_traces[-1]['controller_execution']['state_after']['objective']=='area'
-    assert not any(row['text']==entry for row in s.active_evidence())
+    assert s.messages[-1]['act']=='city_acknowledgement'
+    assert s.decision_traces[-1]['controller_execution']['state_after']['objective']=='drone_recognition'
+    assert any(row['text']==entry for row in s.messages if row['role']=='respondent')
 
 
 @pytest.mark.parametrize('city',['Prefer not to say',"I don't know",'Keep it general'])

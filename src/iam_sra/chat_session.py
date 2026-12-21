@@ -358,31 +358,17 @@ _CITY_NLP_UNAVAILABLE = False
 
 
 def looks_like_city_or_urban_area(text):
-    """Use the already-installed local spaCy NER model to guard the city field.
+    """Accept a participant-supplied location label without geocoding it.
 
-    This is a local plausibility check, not geocoding or proof that a service
-    exists. The registered Coimbra pilot is included because the pinned small
-    English model labels that city as PRODUCT rather than a place.
+    The value is only recorded as unverified context. spaCy's English NER is
+    not a safe acceptance gate for multilingual names or unfamiliar places.
+    This guard only rejects empty, oversized and sentence-like submissions;
+    it makes no claim that a place exists or that a service operates there.
     """
-    global _CITY_NLP, _CITY_NLP_UNAVAILABLE
     value=re.sub(r'\s+',' ',str(text or '')).strip()
-    if not value or len(value)>100 or len(value.split())>8:
+    if not value or len(value)>100 or len(value.split())>8 or re.search(r'[.!?].+\S', value):
         return False
-    if value.casefold()=='coimbra':
-        return True
-    if _CITY_NLP is None and not _CITY_NLP_UNAVAILABLE:
-        try:
-            import spacy
-            _CITY_NLP=spacy.load('en_core_web_sm', disable=['parser','tagger','lemmatizer'])
-        except (ImportError,OSError):
-            _CITY_NLP_UNAVAILABLE=True
-    if _CITY_NLP is None:
-        return False
-    doc=_CITY_NLP(value)
-    place_tokens={token.i for entity in doc.ents if entity.label_ in {'GPE','LOC'}
-                  for token in entity}
-    content_tokens=[token for token in doc if not token.is_space and not token.is_punct]
-    return bool(content_tokens) and all(token.i in place_tokens for token in content_tokens)
+    return True
 
 
 def explicit_capacity_choice(profile, quote):
@@ -1695,14 +1681,9 @@ class ChatSession:
                 {'city', 'opinion', 'citizen_depth'} and hasattr(client, 'natural_turn')):
             from .natural_turn import run_turn
             return run_turn(self, text, client, indicator_client, score_client, retry_row)
-        invalid_city=(not skipped and node['response_type']=='city' and not withheld_area(text)
-                      and not looks_like_city_or_urban_area(text))
-        if invalid_city and self.architecture_v2 and hasattr(client,'natural_turn'):
-            from .natural_turn import run_turn
-            return run_turn(self,text,client,indicator_client,score_client,administrative=True)
-        row=retry_row or self._user(text,not skipped and node['response_type'] not in {'opinion','permission'} and not invalid_city,
+        row=retry_row or self._user(text,not skipped and node['response_type'] not in {'opinion','permission'},
             'advance_request' if skipped and direct_intent(text)=='advance' else 'skip' if skipped else
-            'invalid_city_context' if invalid_city else 'opinion' if node['response_type']=='opinion' else 'answer')
+            'opinion' if node['response_type']=='opinion' else 'answer')
         goal=node['id']
         result=None
         information_answered=False
@@ -1715,11 +1696,6 @@ class ChatSession:
         elif node['response_type']=='city':
             from .execution_trace import emit
             emit('route',data={'path':'admin','response_type':'city'},component='chat_session._fn_turn')
-            if invalid_city:
-                self._last_decision['city_validation']={'accepted':False,'reason':'not_recognised_as_city_or_urban_area',
-                    'evidence_id':row['id'],'continuation_blocked':True}
-                self._assistant('I could not recognise that as a city or urban area. Please enter a city or urban-area name, or say “Prefer not to say” to keep the context general.',act='city_validation')
-                return
             unknown=withheld_area(text)
             self.context['city']=None if unknown else text.strip()
             self.context['city_status']='withheld_or_uncertain' if unknown else 'respondent_provided_unverified'
@@ -1729,7 +1705,7 @@ class ChatSession:
                 row['interpretation_status']='administrative_context'
             self.fn.record(goal,row['id'],'unknown' if unknown else 'explored')
             self._last_decision['validated_context_facts']=[{'field':'city','evidence_id':row['id'],'status':self.context['city_status']}]
-            self._last_decision['city_validation']={'accepted':True,'reason':'withheld_or_uncertain' if unknown else 'local_place_entity_recognised',
+            self._last_decision['city_validation']={'accepted':True,'reason':'withheld_or_uncertain' if unknown else 'respondent_provided_unverified',
                 'evidence_id':row['id'],'continuation_blocked':False}
             self._assistant('Thank you. We will keep the area general.' if unknown else
                 'Thank you. I will use that city or urban area as the context for your answers.',act='city_acknowledgement')
