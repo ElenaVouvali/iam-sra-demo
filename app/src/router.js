@@ -7,8 +7,13 @@ const developerRoutes = import.meta.env?.VITE_PUBLIC_PARTNER_BUILD === '1' ? [] 
   { path: '/dev/chat', alias:'/dev', component: () => import('@/components/DeveloperInspector.vue'), meta: { title:'Developer inspector', chat:true } },
 ]
 
+const studioRoutes = import.meta.env?.VITE_FN_STUDIO === '1' ? [
+  { path: '/methodology', component: () => import('@/components/MethodologyStudio.vue'), meta: { title: 'Methodology Studio' } },
+] : []
+
 const routes = [
   ...developerRoutes,
+  ...studioRoutes,
   { path: '/chat', alias: '/iam-sra-fn-review', name: 'chat', component: () => import('@/components/ChatConversation.vue'), meta: { title: "Let's talk about drones", chat: true } },
   { path: '/tools/sra-assessment/app', redirect: '/chat' },
   // Old bookmarks now enter the supported conversational tool. The legacy

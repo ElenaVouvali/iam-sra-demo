@@ -237,6 +237,12 @@ class ConversationClient(LLMTransport):
         self.last_metrics['retrieval_calls'] = 0
         self._natural_collection = collection
         self._natural_system = (ROOT / 'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8')
+        from .methodology_studio import guidance, retrieval_passages
+        studio = getattr(self, 'methodology_config', None)
+        self._natural_system = guidance(self._natural_system, studio, 'interviewer', request.get('profile'))
+        retrieval_enabled = studio is None or studio['retrieval_enabled']
+        if not retrieval_enabled:
+            self._natural_system += '\nKnowledge lookup is disabled for this rehearsal. Explain the limitation rather than inventing project-specific facts.'
         from .fn_interview import methodological_guide, topic_guidance_allowed
         profile = request.get('profile')
         payload = {
@@ -253,7 +259,7 @@ class ConversationClient(LLMTransport):
         }
         schema = _natural_schema(profile)
         emit('prompt.build',data={'system':self._natural_system,'user':payload,'schema':schema,
-             'tools':[TOOL], 'prompt_version':VERSION,'system_sha256':digest(self._natural_system)},component='conversation_client.natural_turn')
+             'tools':[TOOL] if retrieval_enabled else [], 'prompt_version':VERSION,'system_sha256':digest(self._natural_system)},component='conversation_client.natural_turn')
         self._natural_request = payload
         require_safe_data({'user': payload})
         validator = lambda raw: validate_turn(raw, request, self.knowledge_sources)
@@ -269,12 +275,12 @@ class ConversationClient(LLMTransport):
             self.last_metrics['generation_calls'] += 1
             reply = self.provider_generate(
                 self._natural_system, prompt, schema=schema,
-                tools=(TOOL,) if round_number == 0 else (), history=history,
+                tools=(TOOL,) if round_number == 0 and retrieval_enabled else (), history=history,
                 max_tokens=self.natural_output_limit(), deadline=min(self._deadline, time.monotonic() + self.request_timeout))
             self._natural_metrics(reply)
             if not reply.tool_calls:
                 return validator(reply.text)
-            if round_number or len(reply.tool_calls) != 1:
+            if not retrieval_enabled or round_number or len(reply.tool_calls) != 1:
                 raise AssessmentError('Only one knowledge lookup is permitted per turn.', code='budget')
             call = reply.tool_calls[0]
             if call['name'] != TOOL['name']:
@@ -291,7 +297,8 @@ class ConversationClient(LLMTransport):
                         shared=getattr(self.provider, 'usage_mode', '') == 'complimentary_synthetic',
                         trusted_scope={**request.get('scope',{}),'profile':profile},
                         original_question=next((row['content'] for row in reversed(payload['conversation'])
-                                                if row['role']=='user'), ''))
+                                                if row['role']=='user'), ''),
+                        **({'methodology_passages': retrieval_passages(studio)} if studio and studio['passages'] else {}))
                 except (ValueError,TypeError,OSError):
                     result={'status':'unavailable','passages':[]}
 

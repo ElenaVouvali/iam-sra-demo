@@ -378,6 +378,13 @@ class ControllerAdapter:
             emit('assessment.permissions',data={stage:{key:value for key,value in row.items()
                 if key!='required_source_hashes'}|{'required_source_hash_count':len(row['required_source_hashes'])}
                 for stage,row in permissions.items()})
+        if chat_session(engine) is not None:
+            from ..methodology_studio import config_for
+            studio_config = config_for(self, engine)
+            for key in ('chat', 'chat_score'):
+                target = clients.get(key)
+                if target is not None and (studio_config is not None or hasattr(target, 'methodology_config')):
+                    target.methodology_config = deepcopy(studio_config)
         for client in clients.values():
             if client is not None:
                 client.external_deadline = deadline

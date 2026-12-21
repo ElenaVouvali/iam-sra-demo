@@ -310,6 +310,8 @@ class ChatScoreClient(ConversationClient):
             'information, not simply a topic prompt. Do not assign understanding from broad endorsement. '
             'If uncertain about a mapping, omit it. No quote text or new facts are needed.'
         )
+        from .methodology_studio import guidance
+        system = guidance(system, getattr(self, 'methodology_config', None), 'evidence')
         schema = transcript_review_schema(payload)
         def validate(raw):
             if isinstance(raw,str):
@@ -359,6 +361,8 @@ class ChatScoreClient(ConversationClient):
             'Do not use illustrative PDF sample respondent answers or their example scores as evidence.'
         )
         system += f" Write the participant-facing explanation and boundary in {payload.get('participant_language','English')}; preserve registered anchor wording and meaning."
+        from .methodology_studio import guidance
+        system = guidance(system, getattr(self, 'methodology_config', None), 'assessment')
         self.last_score_diagnostics = {}
         def checked_match(raw):
             candidate = parse_profile_match(raw)

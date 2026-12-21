@@ -115,7 +115,12 @@ class AssessmentService:
         now, wall = self.clock(), time.time()
         for sid, owner, created, touched, version, body in self.repository.load(self.session_ttl, self.session_max_age):
             state = body['state']
-            engine = restore(self.adapter.create_chat(state['depth'], state['assisted'], sid), body)
+            engine = self.adapter.create_chat(state['depth'], state['assisted'], sid)
+            methodology = state.get('inference_configuration') or {}
+            if methodology.get('methodology_version') is not None:
+                from ..methodology_studio import pin
+                pin(self.adapter, engine, methodology['methodology_version'], methodology.get('methodology_preview', False))
+            engine = restore(engine, body)
             pending = body['pending']
             if pending:
                 version += 1
@@ -306,7 +311,8 @@ class AssessmentService:
             record.touched = now
         return record
 
-    def create(self, owner, mode='legacy', depth='short', assisted=False):
+    def create(self, owner, mode='legacy', depth='short', assisted=False, *,
+               methodology_version=None, methodology_preview=False):
         # Readiness and privacy work take place outside the store lock. Chat uses
         # its own controller and never constructs a legacy composite session.
         if self.repository and mode != 'chat':
@@ -314,6 +320,13 @@ class AssessmentService:
         sid = str(uuid4())
         engine = (self.adapter.create_chat(depth, assisted, sid) if mode == 'chat'
                   else self.adapter.create())
+        if mode == 'chat':
+            from ..methodology_studio import BASELINE, pin
+            store = getattr(self.adapter, 'methodology_store', None)
+            if methodology_version is None and store and os.getenv('IAM_SRA_STUDIO_ENABLED') == '1' and engine.synthetic:
+                active = store.active()
+                methodology_version = active if active != BASELINE else None
+            pin(self.adapter, engine, methodology_version, methodology_preview)
         self._set_retention_notice(engine)
         view = self.adapter.present(engine, sid, 0)
         with self.lock:
@@ -336,6 +349,7 @@ class AssessmentService:
             if not diagnostics:self._prune()
             return [{'id': record.id, 'version': record.version, 'state': record.view['state'], 'mode': 'chat' if chat_session(record.engine) is not None else 'legacy'}
                     for record in self.records.values() if record.owner == self._owner_key(owner)
+                    and (diagnostics or not getattr(record.engine, 'inference_configuration', {}).get('methodology_preview'))
                     and self.clock()-record.touched<self.session_ttl and self.clock()-record.created<self.session_max_age]
 
     def record_api_attempt(self,sid,owner,reason,exception=None):
@@ -577,6 +591,10 @@ class AssessmentService:
         old_chat = chat_session(record.engine)
         engine = (self.adapter.create_chat(old_chat.depth, old_chat.assisted, sid)
                   if old_chat is not None else self.adapter.create())
+        if old_chat is not None:
+            from ..methodology_studio import pin
+            methodology = old_chat.inference_configuration
+            pin(self.adapter, engine, methodology.get('methodology_version'), methodology.get('methodology_preview', False))
         self._set_retention_notice(engine)
         new_view = self.adapter.present(engine, sid, 0)
         with self.lock:

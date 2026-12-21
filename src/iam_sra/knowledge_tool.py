@@ -164,7 +164,7 @@ def validate_local_collection(data, *, strict_metadata=False):
     return data
 
 
-def search_tool(collection, arguments, *, remote, shared, trusted_scope=None, original_question=None):
+def search_tool(collection, arguments, *, remote, shared, trusted_scope=None, original_question=None, methodology_passages=()):
     """Return at most three short, authorised passages with auditable provenance.
 
     City-specific records never leak into a different city. City-neutral records
@@ -189,7 +189,7 @@ def search_tool(collection, arguments, *, remote, shared, trusted_scope=None, or
     if extra:
         rows = [*rows, *extra['passages']]
 
-    rows=[*rows,*terminology_collection()]
+    rows=[*rows,*terminology_collection(),*methodology_passages]
     ids=[r['id'] for r in rows]
     if len(ids)!=len(set(ids)):raise ValueError('Duplicate knowledge IDs across collections.')
     # Aliases from a private unapproved source cannot influence a hosted query.

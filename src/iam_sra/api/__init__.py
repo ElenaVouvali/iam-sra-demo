@@ -70,6 +70,9 @@ def create_app(config=None, *, service=None):
     from ..inference import make_provider
     provider = make_provider() if service is None else None
     adapter = ControllerAdapter(provider=provider)
+    if service is None:
+        from ..methodology_studio import configured_store
+        adapter.methodology_store = configured_store(provider)
     if service is not None and not app.config['TESTING']:
         raise ValueError('Injected assessment services require explicit TESTING configuration.')
 
@@ -182,6 +185,9 @@ def create_app(config=None, *, service=None):
         return jsonify(api_version=API_VERSION, status='ready', components=readiness,
                        deployment='single-process-sqlite' if manager.repository else 'single-process-in-memory',
                        inference_lanes=manager.worker_count)
+
+    from ..methodology_studio import register_routes
+    register_routes(app, manager, owner)
 
     @app.get('/v1/inference-status')
     def inference_status():
