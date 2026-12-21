@@ -20,6 +20,7 @@ iam-session*.json
 *.log.*
 
 # Methodological partner drafts and source documents are local only.
+references/private
 references/private/
 
 # Frontend build and browser output

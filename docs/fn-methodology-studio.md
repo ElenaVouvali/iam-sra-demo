@@ -37,7 +37,8 @@ Use the Liono API virtual environment and the existing frontend dependencies. Th
 ```bash
 PYTHONPATH=src ../.venv-api/bin/python -m pytest -q tests/test_methodology_studio.py tests/test_natural_conversation.py
 PYTHONPATH=src ../.venv-api/bin/python -m pytest -q
-VITE_FN_STUDIO=1 /home/elvouvali/IAM_CC/.tools/node-v22.23.5/bin/node app/node_modules/vite/bin/vite.js build --configLoader runner
+cd app
+VITE_FN_STUDIO=1 /home/elvouvali/IAM_CC/.tools/node-v22.23.5/bin/node /home/elvouvali/IAM_CC/iam-sra-demo/app/node_modules/vite/bin/vite.js build --configLoader runner
 ```
 
 Run the privacy, assessment-permission, session-restoration and browser regressions in an environment containing the authorised private references. Use mock/offline testing first. Confirm prompt traces for each configuration stage, retrieval permission behavior, rollback, and unchanged session pinning. Acceptance requirements are not results unless recorded in test output.
