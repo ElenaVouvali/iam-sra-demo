@@ -30,7 +30,45 @@ def digest(value):
 
 
 def default_config():
-    return {**{field: '' for field in TEXT_FIELDS}, 'retrieval_enabled': True, 'passages': []}
+    return {**{field: '' for field in TEXT_FIELDS}, 'retrieval_enabled': True, 'passages': [],
+            'roadmaps': registered_roadmaps(),
+            'roadmap_processing_approvals': {key: False for key in registered_roadmaps()}}
+
+
+def registered_roadmaps():
+    """Editable projections seeded from the registered FN specification."""
+    from .fn_interview import specification
+    from .settings import ROOT
+    register = json.loads((ROOT / 'references/chat-source-register.json').read_text(encoding='utf-8'))
+    spec = specification()
+    labels = {'citizen_short': 'Citizen – 20 minutes', 'citizen_extended': 'Citizen – 35 minutes',
+              'organisational': 'Organisation', 'technical': 'Technology'}
+    result = {}
+    for key, stages in spec['flows'].items():
+        source = register['sources'][key]
+        rows = []
+        for stage in stages:
+            questions = [{'id': q['id'], 'text': q['canonical_question'],
+                          'when': '; '.join(q['when']) if isinstance(q.get('when'), list) else q.get('when', ''),
+                          'source_locator': q.get('source_locator', stage.get('source_locator', '')),
+                          'response_type': q.get('response_type', ''), 'preface': q.get('preface', ''),
+                          'advance_when': q.get('advance_when', ''), 'explanation': q.get('explanation', ''),
+                          'optional': q.get('optional', False)}
+                         for q in stage['questions']]
+            rows.append({'id': stage['id'], 'name': stage['purpose'], 'purpose': stage['purpose'],
+                         'objectives': deepcopy(stage.get('evidence_goals', [])),
+                         'indicative_questions': questions,
+                         'conditional_probes': [q['id'] + ': ' + ('; '.join(q['when']) if isinstance(q.get('when'), list) else q['when'])
+                                                for q in stage['questions'] if q.get('when')],
+                         'topics': deepcopy(spec.get('topic_suggestions', {}).get(key, [])) if stage['id'] == 'topics' else [],
+                         'progression_guidance': stage.get('optional_followup_guidance', ''),
+                         'safeguards': [stage['completion']] if stage.get('completion') else [],
+                         'readiness_anchors': [],
+                         'source': {'document': source['document'], 'sha256': source['sha256'],
+                                    'locator': stage.get('source_locator', ''), 'origin': 'registered_fn_example'},
+                         'proposed': False})
+        result[key] = {'label': labels[key], 'stages': rows}
+    return result
 
 
 def validate_config(raw, screen=None):
@@ -40,12 +78,17 @@ def validate_config(raw, screen=None):
     if type(raw['retrieval_enabled']) is not bool:
         raise ValueError('Retrieval setting must be Boolean.')
     cfg = deepcopy(raw)
+    approvals = cfg.get('roadmap_processing_approvals')
+    if (not isinstance(approvals, dict) or set(approvals) != set(cfg['roadmaps'])
+            or any(type(value) is not bool for value in approvals.values())):
+        raise ValueError('Roadmap processing approval must be set separately for all four registered sources.')
     for key in TEXT_FIELDS:
         if not isinstance(cfg[key], str) or len(cfg[key]) > 3000:
             raise ValueError('Guidance must be text of at most 3000 characters per section.')
         cfg[key] = cfg[key].strip()
     if not isinstance(cfg['passages'], list) or len(cfg['passages']) > 10:
         raise ValueError('At most ten reviewed excerpts are supported per configuration.')
+    cfg['roadmaps'] = _validate_roadmaps(cfg['roadmaps'])
     required = {'document', 'source_sha256', 'locator', 'version', 'text', 'city', 'language', 'remote_processing_allowed'}
     seen = set()
     for row in cfg['passages']:
@@ -64,13 +107,75 @@ def validate_config(raw, screen=None):
         if identifier in seen:
             raise ValueError('Duplicate excerpt.')
         seen.add(identifier)
-    if len(canonical(cfg).encode('utf-8')) > 24000:
+    if len(canonical(cfg).encode('utf-8')) > 120000:
         raise ValueError('Configuration exceeds the supported request size.')
     if screen:
         # Do not screen source digests as ordinary participant prose.
-        screen({**{key: cfg[key] for key in TEXT_FIELDS}, 'passages': [
+        screen({**{key: cfg[key] for key in TEXT_FIELDS}, 'roadmaps': cfg['roadmaps'], 'passages': [
             {k: v for k, v in row.items() if k != 'source_sha256'} for row in cfg['passages']]})
     return cfg
+
+
+def _validate_roadmaps(raw):
+    baseline = registered_roadmaps()
+    if not isinstance(raw, dict) or set(raw) != set(baseline):
+        raise ValueError('All four registered interview roadmaps are required.')
+    result = {}
+    fields = {'id', 'name', 'purpose', 'objectives', 'indicative_questions', 'conditional_probes',
+              'topics', 'progression_guidance', 'safeguards', 'readiness_anchors', 'source', 'proposed'}
+    for key, original in baseline.items():
+        roadmap = raw[key]
+        if not isinstance(roadmap, dict) or set(roadmap) != {'label', 'stages'} or roadmap['label'] != original['label']:
+            raise ValueError('Registered roadmap identity is protected.')
+        stages = roadmap['stages']
+        if not isinstance(stages, list) or not 1 <= len(stages) <= 40:
+            raise ValueError('Each roadmap needs between one and forty stages.')
+        if not isinstance(stages[0], dict) or stages[0].get('id') != original['stages'][0]['id']:
+            raise ValueError('Mandatory perspective and scope context must remain first.')
+        seen = set(); cleaned = []
+        for stage in stages:
+            if not isinstance(stage, dict) or set(stage) != fields:
+                raise ValueError('Invalid roadmap stage fields.')
+            sid = stage['id']
+            if not isinstance(sid, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,47}', sid) or sid in seen:
+                raise ValueError('Stage identifiers must be unique lowercase names.')
+            seen.add(sid); row = deepcopy(stage)
+            for name, limit in (('name', 180), ('purpose', 1200), ('progression_guidance', 1800)):
+                if not isinstance(row[name], str) or len(row[name]) > limit:
+                    raise ValueError('Stage guidance exceeds its supported size.')
+                row[name] = row[name].strip()
+            for name in ('objectives', 'conditional_probes', 'topics', 'safeguards', 'readiness_anchors'):
+                if not isinstance(row[name], list) or len(row[name]) > 50 or any(not isinstance(x, str) or len(x) > 500 for x in row[name]):
+                    raise ValueError('Roadmap lists must contain bounded text entries.')
+            if not isinstance(row['indicative_questions'], list) or len(row['indicative_questions']) > 30:
+                raise ValueError('A stage may contain at most thirty indicative questions.')
+            question_ids = set()
+            for question in row['indicative_questions']:
+                text_fields = ('id', 'text', 'when', 'source_locator', 'response_type', 'preface', 'advance_when', 'explanation')
+                if (not isinstance(question, dict) or set(question) != set(text_fields) | {'optional'}
+                        or any(not isinstance(question[x], str) or len(question[x]) > 1200 for x in text_fields)
+                        or type(question['optional']) is not bool):
+                    raise ValueError('Invalid indicative question.')
+                if not re.fullmatch(r'[a-z][a-z0-9_]{0,79}', question['id']) or question['id'] in question_ids:
+                    raise ValueError('Indicative question identifiers must be unique lowercase names.')
+                question_ids.add(question['id'])
+            if not isinstance(row['source'], dict) or set(row['source']) != {'document', 'sha256', 'locator', 'origin'}:
+                raise ValueError('Roadmap source provenance is required.')
+            if type(row['proposed']) is not bool:
+                raise ValueError('Proposed-stage status must be Boolean.')
+            if row['proposed']:
+                row['source'] = {'document': 'FN researcher proposal', 'sha256': '',
+                                 'locator': 'Versioned draft; not part of the registered examples',
+                                 'origin': 'proposed_refinement'}
+            else:
+                registered = next((x for x in original['stages'] if x['id'] == sid), None)
+                if registered is None or row['source'] != registered['source']:
+                    raise ValueError('Registered stages keep their source identity; additions must be marked proposed.')
+                if row['readiness_anchors'] != registered['readiness_anchors']:
+                    raise ValueError('Official readiness-anchor links are protected.')
+            cleaned.append(row)
+        result[key] = {'label': original['label'], 'stages': cleaned}
+    return result
 
 
 def base_identity():
@@ -282,13 +387,33 @@ def preview_status(chat):
     admissible = (chat.stage == 'ended' and chat.participant_review_completed
                   and reviewed.get('status') == 'completed' and bool(reviewed.get('messages'))
                   and (outcome == 'validated_score' or (outcome.startswith('model_abstention') and bool(result.get('gaps')))))
+    coverage = None
+    if chat.profile and getattr(chat, 'fn', None):
+        ledger = chat.fn.export(chat.profile, chat.depth, chat.concerns,
+                                model_led=chat.fn.strategy == 'model_led_fn')
+        review = {row.get('evidence_id'): row for row in (reviewed.get('messages') or [])}
+        coverage = {'coverage_is_readiness': False, 'stages': [],
+                    'unresolved_readiness_boundaries': list(result.get('gaps') or [])}
+        for stage in ledger.get('stages', []):
+            goals = []
+            for goal in stage.get('goals', []):
+                evidence_ids = goal.get('evidence_ids', [])
+                grounded = [eid for eid in evidence_ids if review.get(eid, {}).get('disposition') in {'testimony', 'mixed'}]
+                goals.append({'id': goal['id'], 'status': goal.get('status', 'not_explored'),
+                              'evidence_ids': evidence_ids, 'grounded_evidence_ids': grounded})
+            coverage['stages'].append({'id': stage['id'], 'status': stage.get('methodological_status') or stage['status'],
+                'explored_capabilities': [g['id'] for g in goals if g['status'] in {'explored', 'provided'}],
+                'grounded_evidence_ids': sorted({eid for g in goals for eid in g['grounded_evidence_ids']}),
+                'unexamined_aspects': [g['id'] for g in goals if g['status'] == 'not_explored'],
+                'goals': goals})
     return {'version': chat.inference_configuration.get('methodology_version'),
             'profile': chat.profile, 'stage': chat.stage, 'status': result.get('status', 'not_run'),
             'scoring_outcome': outcome or 'not_run', 'level': result.get('level'),
             'raw_responses': sum(m.get('role') == 'respondent' for m in chat.messages),
             'eligible_responses': len(chat.respondent_messages()), 'accepted_evidence': len(chat.active_evidence()),
             'question_feedback_count': len(chat.question_feedback),
-            'review_completed': bool(chat.participant_review_completed), 'release_check_passed': bool(admissible)}
+            'review_completed': bool(chat.participant_review_completed), 'release_check_passed': bool(admissible),
+            'methodological_coverage': coverage}
 
 
 def register_routes(app, manager, owner):
@@ -330,7 +455,7 @@ def register_routes(app, manager, owner):
     def studio_home():
         store = access()
         return jsonify(**store.history(), base_prompt=(ROOT / 'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8'),
-                       synthetic_only=True, previews=previews())
+                       base_roadmaps=registered_roadmaps(), synthetic_only=True, previews=previews())
 
     @app.get('/v1/studio/versions/<version>')
     def studio_version(version):

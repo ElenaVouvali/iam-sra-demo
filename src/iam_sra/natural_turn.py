@@ -21,7 +21,8 @@ def _allowed_focus(request):
     profile = request.get('profile')
     if profile not in {'citizen', 'organisational', 'technical'}:
         return set()
-    guide = methodological_guide(profile, request.get('depth', 'short'))
+    roadmaps = request.get('methodology_roadmaps')
+    guide = methodological_guide(profile, request.get('depth', 'short'), roadmaps=roadmaps)
     return {stage['id'] for stage in guide['roadmap']}
 
 

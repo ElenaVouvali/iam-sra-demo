@@ -245,6 +245,11 @@ class ConversationClient(LLMTransport):
             self._natural_system += '\nKnowledge lookup is disabled for this rehearsal. Explain the limitation rather than inventing project-specific facts.'
         from .fn_interview import methodological_guide, topic_guidance_allowed
         profile = request.get('profile')
+        roadmap_key = ('citizen_' + request.get('depth', 'short')) if profile == 'citizen' else profile
+        hosted_provider = self.provider is None or getattr(self.provider, 'name', '') not in {'mock'}
+        roadmap_approved = (not hosted_provider or studio is None
+                            or studio.get('roadmap_processing_approvals', {}).get(roadmap_key, False))
+        selected_roadmaps = studio.get('roadmaps') if studio and roadmap_approved else None
         payload = {
             'profile': profile,
             'depth': request.get('depth'),
@@ -253,7 +258,9 @@ class ConversationClient(LLMTransport):
             'established_scope': {key: value for key, value in request.get('scope', {}).items()
                                   if key != 'city' and value and not key.endswith('_status')},
             'current_methodological_focus': request.get('focus'),
-            'guide': methodological_guide(profile, request.get('depth', 'short'), include_topics=topic_guidance_allowed(profile,request.get('depth','short'),self.provider)) if profile else None,
+            'guide': methodological_guide(profile, request.get('depth', 'short'),
+                include_topics=topic_guidance_allowed(profile,request.get('depth','short'),self.provider),
+                roadmaps=selected_roadmaps) if profile else None,
             'administrative_help': bool(request.get('administrative_help')),
             'conversation': deepcopy(request.get('conversation', [])),
         }
@@ -262,7 +269,8 @@ class ConversationClient(LLMTransport):
              'tools':[TOOL] if retrieval_enabled else [], 'prompt_version':VERSION,'system_sha256':digest(self._natural_system)},component='conversation_client.natural_turn')
         self._natural_request = payload
         require_safe_data({'user': payload})
-        validator = lambda raw: validate_turn(raw, request, self.knowledge_sources)
+        validation_request = {**request, 'methodology_roadmaps': selected_roadmaps}
+        validator = lambda raw: validate_turn(raw, validation_request, self.knowledge_sources)
         if self.provider is None:
             # Local vLLM preserves its structured-output and lease protocol.
             # No native tool-call extension is assumed for the pinned server.

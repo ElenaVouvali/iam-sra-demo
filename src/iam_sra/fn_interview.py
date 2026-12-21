@@ -68,13 +68,20 @@ def flow_key(profile, depth):
     return 'citizen_' + depth if profile == 'citizen' else profile
 
 
-def methodological_guide(profile, depth='short', *, include_topics=True):
-    """Return the compact internal roadmap, without canonical question text."""
+def methodological_guide(profile, depth='short', *, include_topics=True, roadmaps=None):
+    """Return the applicable source-derived or version-pinned methodological roadmap."""
     if profile not in _PROFILE_PRINCIPLES:
         return None
-    stages = specification()['flows'].get(flow_key(profile, depth), [])
-    from hashlib import sha256
     key=flow_key(profile,depth)
+    if roadmaps is None:
+        stages = specification()['flows'].get(key, [])
+        roadmap = None
+    else:
+        roadmap = roadmaps.get(key, {}).get('stages', [])
+        stages = []
+        from .methodology_studio import registered_roadmaps
+        registered = {stage['id']: stage for stage in registered_roadmaps()[key]['stages']}
+    from hashlib import sha256
     register=json.loads((ROOT/'references/chat-source-register.json').read_text())
     topics=deepcopy(specification()['topic_suggestions'][key])
     topic_identity=sha256(json.dumps(topics,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
@@ -94,7 +101,20 @@ def methodological_guide(profile, depth='short', *, include_topics=True):
         'profile': profile,
         'depth': depth,
         'principles': _PROFILE_PRINCIPLES[profile]+' For every profile, begin with their own views and useful neutral follow-ups. Normally offer relevant additional topics after useful open exploration and let the participant naturally choose what is worth discussing, including keeping the current focus. Briefly acknowledge meaningful substantive answers without routinely paraphrasing them; avoid equivalent follow-ups once useful evidence is established and consider another perspective or unresolved readiness boundary where useful. Do not treat this as stages to complete or override a wish to stop.',
-        'roadmap': [{'id': stage['id'], 'purpose': stage['purpose']} for stage in stages],
+        'roadmap': ([{'id': stage['id'], 'name': stage['name'], 'purpose': stage['purpose'],
+                      'objectives': stage['objectives'], 'indicative_questions': stage['indicative_questions'],
+                      'conditional_probes': stage['conditional_probes'],
+                      'topics': stage['topics'] if include_topics else [],
+                      'progression_guidance': stage['progression_guidance'], 'safeguards': stage['safeguards'],
+                      'readiness_anchors': stage['readiness_anchors'], 'source': stage['source'],
+                      'proposed_refinement': (stage['proposed'] or
+                          (stage['id'] in registered and (roadmap.index(stage) != list(registered).index(stage['id'])
+                           or any(stage[field] != registered[stage['id']][field]
+                                  for field in ('name', 'purpose', 'objectives', 'indicative_questions',
+                                                'conditional_probes', 'topics', 'progression_guidance', 'safeguards')))))}
+                     for stage in roadmap]
+                    if roadmap is not None else
+                    [{'id': stage['id'], 'purpose': stage['purpose']} for stage in stages]),
     }
 
 

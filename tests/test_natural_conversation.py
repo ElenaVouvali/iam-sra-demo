@@ -170,6 +170,44 @@ def test_hosted_structured_turn_uses_minimal_schema_and_no_legacy_annotations():
     assert result['reply']=='I cannot verify a local service.'
 
 
+def test_versioned_roadmap_stage_reaches_actual_interviewer_context_for_its_profile_only():
+    from iam_sra.methodology_studio import default_config
+    observed=[]
+    def respond(system, prompt, schema):
+        observed.append(json.loads(prompt))
+        return wire('Thank you. What would you like to add?')
+    client=ConversationClient(provider=MockProvider(respond))
+    cfg=default_config()
+    cfg['roadmaps']['citizen_short']['stages'][1]['purpose']='Edited citizen recognition boundary.'
+    client.methodology_config=cfg
+    for profile in ('citizen','organisational','technical'):
+        client.natural_turn({'profile':profile,'depth':'short','scope':{},
+            'conversation':[{'role':'user','content':'I want to discuss this from my perspective.'}]})
+    citizen=observed[0]['guide']['roadmap']
+    assert citizen[1]['purpose']=='Edited citizen recognition boundary.'
+    assert all(row['purpose']!='Edited citizen recognition boundary.' for payload in observed[1:]
+               for row in payload['guide']['roadmap'])
+
+
+def test_external_provider_does_not_receive_edited_roadmap_without_explicit_source_permission():
+    from types import SimpleNamespace as NS
+    from iam_sra.methodology_studio import default_config
+    captured=[]
+    def generate(system,prompt,**kwargs):
+        captured.append(json.loads(prompt))
+        return Generation(json.dumps(wire('I hear you. What would you like to explore?')))
+    provider=NS(name='openai',model='fixture-model',generate=generate)
+    client=ConversationClient(provider=provider)
+    cfg=default_config(); cfg['roadmaps']['citizen_short']['stages'][1]['purpose']='Do not send without approval.'
+    client.methodology_config=cfg
+    request={'profile':'citizen','depth':'short','scope':{},'conversation':[{'role':'user','content':'A fictional test response.'}]}
+    client.natural_turn(request)
+    assert all(row['purpose']!='Do not send without approval.' for row in captured[0]['guide']['roadmap'])
+    cfg['roadmap_processing_approvals']['citizen_short']=True
+    client.natural_turn(request)
+    assert captured[1]['guide']['roadmap'][1]['purpose']=='Do not send without approval.'
+
+
 def test_invalid_or_unsupported_focus_never_changes_fn_coverage():
     chat=session()
     original=deepcopy(chat.fn.coverage)

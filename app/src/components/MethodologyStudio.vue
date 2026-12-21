@@ -4,10 +4,10 @@ import { api } from '@/api'
 
 const sections = ['General Interview Guidelines', 'Interview Workflow', 'Knowledge Base', 'Assessment Methodology', 'Testing Playground', 'Evaluation & Feedback', 'Version Management']
 const profiles = ['citizen', 'organisational', 'technical']
-const fieldLabels = { general: 'General conversational and methodological guidance', citizen: 'Citizen guidance and topic suggestions', organisational: 'Organisational guidance and topic suggestions', technical: 'Technical guidance and topic suggestions', evidence: 'Evidence interpretation', assessment: 'Readiness assessment' }
+const fieldLabels = { general: 'Cross-cutting conversational principles', citizen: 'Citizen conversational principles', organisational: 'Organisation conversational principles', technical: 'Technology conversational principles', evidence: 'Evidence interpretation', assessment: 'Readiness assessment' }
 const nodes = [
   { id: 'input', label: 'Screen and preserve the participant’s message', type: 'Protected', detail: 'Existing privacy screening, owner binding and original-message persistence are mandatory.' },
-  { id: 'context', label: 'Establish perspective and geographical context', type: 'Protected', detail: 'The current harness registers a profile and location. General language guidance can be refined, but backend onboarding logic is not configurable in this release.' },
+  { id: 'context', label: 'Establish perspective and geographical context', type: 'Protected', detail: 'The harness establishes the participant-selected perspective and records locality as unverified, optional context.' },
   { id: 'interview', label: 'Adaptive LLM interview', type: 'Guidelines', detail: 'The interviewer uses the original prompt, registered methodology and your supplemental guidelines. The model chooses questions, not a decision tree.' },
   { id: 'retrieval', label: 'Optional authorised knowledge retrieval', type: 'Configurable', detail: 'Enable or disable the existing hosted retrieval tool for this version. Source permissions, city filtering and provenance checks cannot be bypassed.' },
   { id: 'handoff', label: 'Finish and checkpoint the transcript', type: 'Protected', detail: 'The existing durable handoff persists the accepted transcript before evidence review.' },
@@ -18,7 +18,11 @@ const nodes = [
 ]
 const blankPassage = () => ({ document: '', source_sha256: '', locator: '', version: '', text: '', city: '', language: 'en', remote_processing_allowed: false })
 const section = ref(sections[0]), selectedNode = ref('interview')
+const workflowView = ref('system'), selectedRoadmap = ref('citizen_short'), selectedMethodStage = ref('context')
 const node = computed(() => nodes.find(x => x.id === selectedNode.value))
+const roadmap = computed(() => config.value?.roadmaps?.[selectedRoadmap.value])
+const methodStages = computed(() => roadmap.value?.stages || [])
+const methodStage = computed(() => methodStages.value.find(x => x.id === selectedMethodStage.value) || methodStages.value[0])
 const interviewToken = ref(''), studioToken = ref(''), csrf = ref(''), authenticated = ref(false)
 const busy = ref(false), error = ref(''), notice = ref(''), state = ref(null), config = ref(null), activeConfig = ref(null), selectedVersion = ref('baseline'), snapshot = ref(''), approved = ref(false)
 const preview = ref(null), previewVersion = ref(''), answer = ref(''), questionFeedback = ref(''), feedbackQuestion = ref(''), pending = ref(null)
@@ -28,10 +32,42 @@ const differences = computed(() => config.value && activeConfig.value ? Object.k
 const canPublish = computed(() => approved.value && !dirty.value && selectedVersion.value !== state.value?.active && passing.value.length === profiles.length)
 const released = computed(() => selectedVersion.value === 'baseline' || state.value?.releases?.some(x => x.version === selectedVersion.value))
 const workflowTitle = computed(() => config.value?.retrieval_enabled ? 'Enabled for hosted interviews' : 'Disabled for this version')
+const roadmapLabels = { citizen_short: 'Citizen – 20 minutes', citizen_extended: 'Citizen – 35 minutes', organisational: 'Organisation', technical: 'Technology' }
 let controller = new AbortController()
 const clone = value => JSON.parse(JSON.stringify(value))
 const short = value => value === 'baseline' ? 'Baseline' : String(value || '').slice(0, 12)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const lines = values => (values || []).join('\n')
+function setLines(target, key, event) { target[key] = event.target.value.split('\n').map(x => x.trim()).filter(Boolean) }
+function moveMethodStage(index, delta) {
+  const stages = methodStages.value, next = index + delta
+  if (next < 0 || next >= stages.length || (index === 0 && delta < 0) || (next === 0 && delta > 0)) return
+  const [row] = stages.splice(index, 1); stages.splice(next, 0, row); selectedMethodStage.value = row.id
+}
+function addMethodStage() {
+  const stages = methodStages.value
+  let id = `proposed_stage_${stages.length + 1}`; let n = 1
+  while (stages.some(x => x.id === id)) id = `proposed_stage_${stages.length + (++n)}`
+  const row = { id, name: 'Proposed methodological stage', purpose: '', objectives: [], indicative_questions: [],
+    conditional_probes: [], topics: [], progression_guidance: '', safeguards: [], readiness_anchors: [],
+    source: { document: 'FN researcher proposal', sha256: '', locator: 'Versioned draft; not part of the registered examples', origin: 'proposed_refinement' }, proposed: true }
+  stages.push(row); selectedMethodStage.value = id
+}
+function removeMethodStage(index) {
+  if (index === 0) return
+  const [removed] = methodStages.value.splice(index, 1)
+  selectedMethodStage.value = methodStages.value[Math.max(0, index - 1)]?.id || 'context'
+  if (!removed.proposed) notice.value = 'The registered stage is removed only from this draft. Its source example remains unchanged.'
+}
+function methodStageOrigin(stage) {
+  if (stage.proposed) return state.value?.releases?.some(x => x.version === selectedVersion.value) ? 'Published FN refinement' : 'Proposed FN refinement'
+  const original = state.value?.base_roadmaps?.[selectedRoadmap.value]?.stages?.find(x => x.id === stage.id)
+  const originalIndex = state.value?.base_roadmaps?.[selectedRoadmap.value]?.stages?.findIndex(x => x.id === stage.id)
+  const fields = ['name', 'purpose', 'objectives', 'indicative_questions', 'conditional_probes', 'topics', 'progression_guidance', 'safeguards']
+  const changed = !original || originalIndex !== methodStages.value.findIndex(x => x.id === stage.id) || fields.some(key => JSON.stringify(stage[key]) !== JSON.stringify(original[key]))
+  if (!changed) return 'Registered FN example'
+  return state.value?.releases?.some(x => x.version === selectedVersion.value) ? 'Published FN refinement' : 'Draft FN refinement'
+}
 const call = (path, method = 'GET', body, studio = true) => api('sra-assessment', path, { method, body, signal: controller.signal, headers: { ...(studio ? { Authorization: `Bearer ${studioToken.value}` } : {}), ...(method !== 'GET' ? { 'X-CSRF-Token': csrf.value } : {}) } })
 async function run(fn) {
   if (busy.value) return
@@ -184,13 +220,36 @@ async function publish(rollback = false) {
         <section class="panel content" :aria-label="section">
           <h2>{{ section }}</h2>
           <template v-if="section === sections[0]">
-            <p>Define how the interviewer communicates and what it explores. Your guidance supplements the registered FN methodology; it does not change the protected response contract or official scales.</p>
+            <p>Define cross-cutting and profile-specific conversational behaviour. Stage objectives, conditional probes and contextual topics live in the Profile-specific Interview Roadmap. These principles do not change the protected response contract or official scales.</p>
             <details><summary>Read the underlying registered system prompt</summary><pre>{{ state.base_prompt }}</pre></details>
             <label v-for="key in ['general', ...profiles]" :key="key">{{ fieldLabels[key] }}<textarea v-model="config[key]" rows="6" maxlength="3000" placeholder="Add neutral methodological principles, not participant data." /><small>{{ config[key].length }}/3000 characters</small></label>
           </template>
           <template v-else-if="section === sections[1]">
-            <p>Inspect the actual high-level lifecycle. The LLM determines the conversation; this diagram does not impose a sequence of questions.</p>
-            <div class="workflow"><div class="flow-nodes"><template v-for="(item, i) in nodes" :key="item.id"><div v-if="i" class="arrow">{{ item.id === 'retrieval' ? '↕' : '↓' }}</div><button type="button" :class="{ selected: item.id === selectedNode }" :aria-pressed="item.id === selectedNode" @click="selectedNode = item.id">{{ item.label }}<small>{{ item.type }}</small></button></template></div><aside class="node-panel"><strong>{{ node.label }}</strong><p>{{ node.detail }}</p><template v-if="node.id === 'retrieval'"><label class="check"><input v-model="config.retrieval_enabled" type="checkbox" /> Enable hosted knowledge lookup</label><p>{{ workflowTitle }}</p></template><button v-if="node.type === 'Guidelines'" type="button" @click="section = ['evidence','assessment'].includes(node.id) ? sections[3] : sections[0]">Edit governing guidance</button></aside></div>
+            <p>System Workflow shows protected computation. Profile-specific Interview Roadmaps show the registered scientific progression and any clearly marked FN draft refinements. Roadmaps guide the model; they are not question schedules or readiness checklists.</p>
+            <div class="row workflow-tabs"><button type="button" :class="{ selected: workflowView === 'system' }" @click="workflowView = 'system'">System Workflow</button><button type="button" :class="{ selected: workflowView === 'roadmap' }" @click="workflowView = 'roadmap'">Profile-specific Interview Roadmap</button></div>
+            <template v-if="workflowView === 'system'">
+              <p>Protected orchestration remains separate from methodological stage progression.</p>
+              <div class="workflow"><div class="flow-nodes"><template v-for="(item, i) in nodes" :key="item.id"><div v-if="i" class="arrow">{{ item.id === 'retrieval' ? '↕' : '↓' }}</div><button type="button" :class="{ selected: item.id === selectedNode }" :aria-pressed="item.id === selectedNode" @click="selectedNode = item.id">{{ item.label }}<small>{{ item.type }}</small></button></template></div><aside class="node-panel"><strong>{{ node.label }}</strong><p>{{ node.detail }}</p><template v-if="node.id === 'retrieval'"><label class="check"><input v-model="config.retrieval_enabled" type="checkbox" /> Enable hosted knowledge lookup</label><p>{{ workflowTitle }}</p></template><button v-if="node.type === 'Guidelines'" type="button" @click="section = ['evidence','assessment'].includes(node.id) ? sections[3] : sections[0]">Edit governing guidance</button></aside></div>
+            </template>
+            <template v-else>
+              <label>Registered interview example<select v-model="selectedRoadmap" @change="selectedMethodStage = 'context'"><option v-for="(label, key) in roadmapLabels" :key="key" :value="key">{{ label }}</option></select></label>
+              <label class="check"><input v-model="config.roadmap_processing_approvals[selectedRoadmap]" type="checkbox" /> I have separately confirmed that this roadmap’s source-derived and edited methodological text is authorised for hosted processing.</label><p v-if="!config.roadmap_processing_approvals[selectedRoadmap]">Non-mock inference receives only the existing compact registered guide for this profile. Mock testing can inspect the edited roadmap. This approval does not change provider data-sharing settings.</p>
+              <p><strong>Scientific progression:</strong> indicative stages describe capabilities to explore. Topics are contextual probes. Readiness anchors remain the registered assessment criteria. Stage consideration alone never demonstrates an anchor.</p>
+              <div class="roadmap"><nav class="roadmap-stages" aria-label="Methodological roadmap stages"><div v-for="(stage, index) in methodStages" :key="stage.id" class="roadmap-stage-row"><button type="button" :class="{ selected: stage.id === methodStage?.id }" @click="selectedMethodStage = stage.id"><b>{{ index + 1 }}. {{ stage.name || stage.id }}</b><small>{{ methodStageOrigin(stage) }} · {{ stage.source.locator }}</small></button><span class="stage-actions"><button type="button" :disabled="index === 0" :aria-label="`Move ${stage.name} earlier`" @click="moveMethodStage(index, -1)">↑</button><button type="button" :disabled="index === methodStages.length - 1" :aria-label="`Move ${stage.name} later`" @click="moveMethodStage(index, 1)">↓</button><button type="button" :disabled="index === 0" :aria-label="`Remove ${stage.name} from draft`" @click="removeMethodStage(index)">×</button></span></div><button type="button" @click="addMethodStage">Propose a stage</button></nav>
+                <article v-if="methodStage" class="node-panel roadmap-editor"><h3>{{ methodStage.name }} <small v-if="methodStage.proposed">Draft proposal</small></h3>
+                  <label>Stage name<input v-model="methodStage.name" maxlength="180" /></label><label>Purpose<textarea v-model="methodStage.purpose" rows="3" maxlength="1200" /></label>
+                  <label>Exploration objectives (one per line)<textarea :value="lines(methodStage.objectives)" rows="4" @input="setLines(methodStage, 'objectives', $event)" /></label>
+                  <h4>Indicative questions</h4><p>Examples and conditional probes, not a required sequence.</p>
+                  <div v-for="(question, qindex) in methodStage.indicative_questions" :key="question.id" class="question-edit"><label>Indicative question<textarea v-model="question.text" rows="2" maxlength="1200" /></label><div class="two"><label>Profiled response type<input v-model="question.response_type" maxlength="1200" /></label><label>Condition to use it<input v-model="question.when" maxlength="1200" /></label></div><label>Optional introduction or preface<textarea v-model="question.preface" rows="2" maxlength="1200" /></label><label>Progression condition<input v-model="question.advance_when" maxlength="1200" /></label><label>Conditional explanation or probe<textarea v-model="question.explanation" rows="2" maxlength="1200" /></label><label class="check"><input v-model="question.optional" type="checkbox" /> Optional exploration</label><small>Registered locator: {{ question.source_locator }}</small><button type="button" @click="methodStage.indicative_questions.splice(qindex, 1)">Remove example</button></div>
+                  <button type="button" @click="methodStage.indicative_questions.push({ id: `${methodStage.id}_proposal_${methodStage.indicative_questions.length + 1}`, text: '', when: '', source_locator: methodStage.proposed ? 'FN researcher proposal' : methodStage.source.locator, response_type: 'open', preface: '', advance_when: '', explanation: '', optional: true })">Add indicative question</button>
+                  <label>Conditional probes (one per line)<textarea :value="lines(methodStage.conditional_probes)" rows="3" @input="setLines(methodStage, 'conditional_probes', $event)" /></label>
+                  <label>Relevant topics (one per line)<textarea :value="lines(methodStage.topics)" rows="4" @input="setLines(methodStage, 'topics', $event)" /></label>
+                  <label>Progression guidance<textarea v-model="methodStage.progression_guidance" rows="4" maxlength="1800" /></label>
+                  <label>Methodological safeguards (one per line)<textarea :value="lines(methodStage.safeguards)" rows="3" @input="setLines(methodStage, 'safeguards', $event)" /></label>
+                  <div class="source-note"><strong>Registered readiness-anchor links</strong><p v-if="!methodStage.readiness_anchors.length">No stage-specific anchor mapping is registered. Apply the official scale during final retrospective assessment.</p><p v-for="anchor in methodStage.readiness_anchors" :key="anchor">{{ anchor }}</p></div>
+                  <div class="source-note"><strong>Source provenance</strong><p>{{ methodStage.source.document }} · SHA-256 {{ methodStage.source.sha256 || 'not applicable to proposed changes' }} · {{ methodStage.source.locator }}</p><small>{{ methodStage.source.origin }}</small></div>
+                </article></div>
+            </template>
           </template>
           <template v-else-if="section === sections[2]">
             <p>Add reviewed, source-linked excerpts to the existing permission-aware knowledge base. Only exact excerpts are sent to the server; choosing an original file computes its hash locally. Existing registered sources remain intact.</p>
@@ -223,7 +282,7 @@ async function publish(rollback = false) {
             <p>Retained synthetic previews belonging to this browser only. These diagnostics are not population-level evidence, scientific validation or access to other participants’ records.</p>
             <button type="button" :disabled="busy" @click="run(refresh)">Refresh evaluation</button>
             <div v-if="!state.previews.length" class="result">No retained previews. Start a fictional interview in Testing Playground.</div>
-            <article v-for="row in state.previews" :key="row.session_id" class="result"><div class="row"><strong>{{ short(row.version) }} · {{ row.profile || 'Profile unset' }}</strong><button type="button" :disabled="busy" @click="openPreview(row)">Open interview</button></div><p>{{ row.stage }} · {{ row.scoring_outcome }} · Level {{ row.level ?? '—' }}</p><div class="metrics"><span>Raw responses <b>{{ row.raw_responses }}</b></span><span>Eligible <b>{{ row.eligible_responses }}</b></span><span>Accepted evidence <b>{{ row.accepted_evidence }}</b></span><span>Feedback <b>{{ row.question_feedback_count }}</b></span></div><p>{{ row.release_check_passed ? 'Completed release-check preview' : 'Not yet a completed release-check preview' }}</p></article>
+            <article v-for="row in state.previews" :key="row.session_id" class="result"><div class="row"><strong>{{ short(row.version) }} · {{ row.profile || 'Profile unset' }}</strong><button type="button" :disabled="busy" @click="openPreview(row)">Open interview</button></div><p>{{ row.stage }} · {{ row.scoring_outcome }} · Level {{ row.level ?? '—' }}</p><div class="metrics"><span>Raw responses <b>{{ row.raw_responses }}</b></span><span>Eligible <b>{{ row.eligible_responses }}</b></span><span>Accepted evidence <b>{{ row.accepted_evidence }}</b></span><span>Feedback <b>{{ row.question_feedback_count }}</b></span></div><details v-if="row.methodological_coverage"><summary>Retrospective methodological coverage ({{ row.methodological_coverage.stages.length }} stages)</summary><p>Explored capabilities, reviewed supporting answer references, unexamined aspects and score-level unresolved boundaries are shown separately. Unexamined aspects are not evidence of low readiness.</p><div v-for="stage in row.methodological_coverage.stages" :key="stage.id" class="coverage-stage"><strong>{{ stage.id }}</strong> · {{ stage.status }}<p>Explored capabilities: {{ stage.explored_capabilities.join(', ') || 'None recorded' }}</p><p>Grounded respondent-message references: {{ stage.grounded_evidence_ids.join(', ') || 'None accepted in retrospective review' }}</p><p>Unexamined aspects: {{ stage.unexamined_aspects.join(', ') || 'None' }}</p></div><p>Unresolved readiness boundaries: {{ row.methodological_coverage.unresolved_readiness_boundaries.join('; ') || 'None recorded' }}</p></details><p>{{ row.release_check_passed ? 'Completed release-check preview' : 'Not yet a completed release-check preview' }}</p></article>
           </template>
           <template v-else-if="section === sections[6]">
             <p>Drafts are immutable. Publish only after reviewing a completed synthetic preview of this exact version for each profile. Publication applies to new synthetic interviews, never ongoing or real participant sessions.</p>
@@ -241,4 +300,5 @@ async function publish(rollback = false) {
 
 <style scoped>
 .studio{max-width:1180px;margin:1.5rem auto;padding:0 1rem 2rem;color:inherit;font-size:1rem}.studio-header,.toolbar,.row{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}.studio-header h1{font-size:clamp(1.7rem,3vw,2.4rem);margin:.2rem 0}.eyebrow{font-size:.76rem;letter-spacing:.14em;font-weight:700;color:#346579}.studio p{line-height:1.55}.toolbar{border-block:1px solid #cbd5da;padding:.85rem 0;margin:1rem 0}.tag,small{font-size:.8rem;color:#52636b}.workspace{display:grid;grid-template-columns:235px minmax(0,1fr);gap:1.25rem}.workspace nav{display:grid;align-content:start;gap:.45rem}.workspace nav button{text-align:left}.panel{padding:1.3rem;border:1px solid #cbd5da;border-radius:12px;background:#fff;color:#152f3a;min-width:0}.gate{max-width:600px;margin:2rem auto}.content h2{margin:0 0 .8rem}.content h3{margin:1rem 0 .4rem}.studio label{display:grid;gap:.4rem;font-weight:600;margin:1rem 0}.studio input:not([type=checkbox]),.studio select,.studio textarea{display:block;width:100%;box-sizing:border-box;border:1px solid #9aafb8;border-radius:6px;padding:.65rem;font:inherit;color:#152f3a;background:#fff}.studio textarea{resize:vertical;min-height:75px}.studio button{border:1px solid #9aafb8;border-radius:7px;min-height:42px;padding:.65rem .9rem;background:#fff;color:#183d4b;cursor:pointer;font:inherit;font-weight:600}.studio button:hover:not(:disabled),.studio button.selected{background:#e8f3f5;border-color:#1d6b7b}.studio button.primary{background:#1b596b;color:white;border-color:#1b596b}.studio button:disabled{opacity:.5;cursor:not-allowed}.studio button:focus-visible,.studio input:focus-visible,.studio textarea:focus-visible{outline:2px solid #287d91;outline-offset:2px}.studio label.check{display:flex;align-items:flex-start;gap:.6rem;font-weight:500}.studio input[type=checkbox]{width:1.2rem;height:1.2rem;flex:none}.studio pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto;background:#f4f7f8;padding:.8rem}.studio details{padding:.75rem 0}.studio summary{cursor:pointer;font-weight:600}.workflow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem}.flow-nodes button{width:100%;display:grid;gap:.2rem}.arrow{text-align:center;color:#506970;line-height:1.5}.node-panel,.excerpt,.result,.preview{border:1px solid #cbd5da;border-radius:8px;padding:1rem;margin:1rem 0;background:#f8fbfb}.node-panel{align-self:start;margin:0}.two,.metrics{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}.metrics span{border-left:3px solid #a9c5cc;padding:.4rem .6rem}.metrics b{display:block;font-size:1.25rem}.messages{display:grid;gap:.6rem;max-height:440px;overflow:auto;padding:.6rem 0}.message{border:1px solid #d5e0e3;border-radius:7px;padding:.65rem;background:#fff;white-space:pre-wrap;overflow-wrap:anywhere}.message.respondent{background:#eaf3f6;margin-left:10%}.message p{margin:.25rem 0}.history{border-bottom:1px solid #cbd5da;padding:.6rem 0}.history small{display:block}.status,.error{padding:.8rem 1rem;border-radius:7px;background:#e8f3f5;color:#173c48;position:sticky;bottom:0}.error{background:#fae9e9;color:#842326}.studio small{font-weight:400}.studio .row h3{margin:0}@media(max-width:760px){.workspace,.workflow{grid-template-columns:1fr}.workspace nav{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}.panel{padding:1rem}}
+.roadmap{display:grid;grid-template-columns:minmax(240px,.8fr) minmax(0,1.3fr);gap:1rem}.roadmap-stages{max-height:70vh;overflow:auto}.roadmap-stage-row{display:flex;align-items:center;gap:.25rem;margin:.35rem 0}.roadmap-stage-row>button:first-child{flex:1;display:grid;gap:.2rem;text-align:left}.stage-actions{display:flex;gap:.2rem}.stage-actions button{padding:.35rem .5rem}.roadmap-editor{max-height:78vh;overflow:auto}.roadmap-editor h4{margin-bottom:0}.question-edit,.source-note,.coverage-stage{border:1px solid #d5e0e3;border-radius:6px;padding:.65rem;margin:.5rem 0;background:#fff}.question-edit label{display:grid;gap:.3rem;margin:.5rem 0}.source-note p{overflow-wrap:anywhere}.workflow-tabs{justify-content:flex-start}@media(max-width:760px){.roadmap{grid-template-columns:1fr}}
 </style>

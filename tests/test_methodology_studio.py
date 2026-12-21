@@ -115,6 +115,63 @@ def test_guidance_stage_and_profile_isolation():
     assert guidance('BASE', default_config(), 'interviewer', 'citizen') == 'BASE'
 
 
+def test_registered_roadmaps_are_source_derived_and_all_four_profiles_are_distinct():
+    cfg = default_config()
+    assert set(cfg['roadmaps']) == {'citizen_short', 'citizen_extended', 'organisational', 'technical'}
+    sources = {stage['source']['document'] for roadmap in cfg['roadmaps'].values() for stage in roadmap['stages']}
+    assert sources == {'SRAA Citizen interview example 20min.pdf', 'SRAA Citizen interview example 35min.pdf',
+                       'SRAA Organisation interview example.pdf', 'SRAA Technology interview example.pdf'}
+    assert cfg['roadmaps']['citizen_short']['stages'][0]['id'] == 'context'
+    assert cfg['roadmaps']['technical']['stages'][-1]['id'] == 'operational'
+
+
+def test_roadmap_validation_protects_context_and_distinguishes_proposals(store):
+    cfg = default_config()
+    roadmap = cfg['roadmaps']['technical']['stages']
+    roadmap[1]['purpose'] = 'A versioned methodological refinement.'
+    new = deepcopy(roadmap[1]); new.update(id='additional_boundary', name='Additional boundary', proposed=True,
+        source={'document':'FN researcher proposal','sha256':'','locator':'Versioned draft; not part of the registered examples',
+                'origin':'proposed_refinement'})
+    roadmap.append(new)
+    version = store.save(cfg, BASELINE)
+    assert store.get(version)['roadmaps']['technical']['stages'][-1]['proposed'] is True
+    invalid = deepcopy(cfg)
+    invalid['roadmaps']['technical']['stages'].pop(0)
+    with pytest.raises(ValueError, match='context'):
+        validate_config(invalid)
+
+
+def test_pinned_roadmap_edit_reaches_guide_without_changing_other_profiles(store, monkeypatch):
+    from iam_sra.fn_interview import methodological_guide
+    monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
+    cfg = default_config()
+    cfg['roadmaps']['citizen_short']['stages'][1]['purpose'] = 'Candidate-specific recognition refinement.'
+    version = store.save(cfg, BASELINE)
+    adapter = SimpleNamespace(methodology_store=store, provider=None)
+    engine = SimpleNamespace(synthetic=True, architecture_v2=True, inference_configuration={})
+    pin(adapter, engine, version, True)
+    selected = config_for(adapter, engine)
+    citizen = methodological_guide('citizen', 'short', roadmaps=selected['roadmaps'])['roadmap']
+    organisation = methodological_guide('organisational', roadmaps=selected['roadmaps'])['roadmap']
+    assert citizen[1]['purpose'] == 'Candidate-specific recognition refinement.'
+    assert citizen[1]['proposed_refinement'] is True
+    assert all(row['purpose'] != 'Candidate-specific recognition refinement.' for row in organisation)
+    assert all(not row['proposed_refinement'] for row in organisation)
+
+
+def test_published_roadmap_does_not_change_existing_pinned_interview(store, monkeypatch):
+    monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
+    adapter = SimpleNamespace(methodology_store=store, provider=None)
+    original = store.save(default_config(), BASELINE)
+    pinned = SimpleNamespace(synthetic=True, architecture_v2=True, inference_configuration={})
+    pin(adapter, pinned, original, True)
+    revised = store.get(original)
+    revised['roadmaps']['technical']['stages'][2]['purpose'] = 'Approved stage refinement.'
+    candidate = store.save(revised, original)
+    store.activate(candidate, BASELINE, checked_profiles=PROFILES)
+    assert config_for(adapter, pinned)['roadmaps']['technical']['stages'][2]['purpose'] != 'Approved stage refinement.'
+
+
 def test_pinned_sessions_do_not_change_on_release(store, monkeypatch):
     monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
     adapter = SimpleNamespace(methodology_store=store, provider=None)
