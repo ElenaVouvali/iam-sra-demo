@@ -250,6 +250,22 @@ class ConversationClient(LLMTransport):
         roadmap_approved = (not hosted_provider or studio is None
                             or studio.get('roadmap_processing_approvals', {}).get(roadmap_key, False))
         selected_roadmaps = studio.get('roadmaps') if studio and roadmap_approved else None
+        if profile:
+            guide = methodological_guide(profile, request.get('depth', 'short'),
+                include_topics=topic_guidance_allowed(profile,request.get('depth','short'),self.provider),
+                roadmaps=selected_roadmaps)
+            guide['roadmap_id'] = roadmap_key
+            guide['roadmap_stage_ids'] = [stage['id'] for stage in guide['roadmap']]
+            guide['roadmap_application'] = ('baseline' if studio is None else 'applied' if roadmap_approved else 'withheld')
+            guide['roadmap_reason'] = None if roadmap_approved else 'hosted_processing_permission_not_confirmed'
+        else:
+            guide = None
+        if profile is None:
+            self._natural_system += ('\nDuring perspective onboarding, identify a perspective only when the participant explicitly selects or states one. '
+                'Do not infer it from occupation, identity or location. If ambiguous, ask a neutral clarification. '
+                'Return context_update with perspective, perspective_explicit=true and a verbatim perspective_quote from the latest participant message only for a clear selection. '
+                'A city may be recorded only when explicitly named, as unverified, or as withheld when explicitly declined. '
+                'Keep the reply natural and do not invent facts. The quote must exactly occur in that participant message.')
         payload = {
             'profile': profile,
             'depth': request.get('depth'),
@@ -258,9 +274,7 @@ class ConversationClient(LLMTransport):
             'established_scope': {key: value for key, value in request.get('scope', {}).items()
                                   if key != 'city' and value and not key.endswith('_status')},
             'current_methodological_focus': request.get('focus'),
-            'guide': methodological_guide(profile, request.get('depth', 'short'),
-                include_topics=topic_guidance_allowed(profile,request.get('depth','short'),self.provider),
-                roadmaps=selected_roadmaps) if profile else None,
+            'guide': guide,
             'administrative_help': bool(request.get('administrative_help')),
             'conversation': deepcopy(request.get('conversation', [])),
         }

@@ -406,7 +406,14 @@ def preview_status(chat):
                 'grounded_evidence_ids': sorted({eid for g in goals for eid in g['grounded_evidence_ids']}),
                 'unexamined_aspects': [g['id'] for g in goals if g['status'] == 'not_explored'],
                 'goals': goals})
+    assistant_context = next((m.get('methodology_context', {}) for m in reversed(chat.messages)
+                              if m.get('role') == 'assistant' and m.get('methodology_context')), {})
     return {'version': chat.inference_configuration.get('methodology_version'),
+            'intended_profile': chat.inference_configuration.get('methodology_intended_profile'),
+            'intended_depth': chat.inference_configuration.get('methodology_intended_depth'),
+            'roadmap': assistant_context,
+            'provider_mode': chat.inference_configuration.get('provider_mode',
+                (getattr(chat, 'model_provenance', None) or {}).get('provider', 'mock')),
             'profile': chat.profile, 'stage': chat.stage, 'status': result.get('status', 'not_run'),
             'scoring_outcome': outcome or 'not_run', 'level': result.get('level'),
             'raw_responses': sum(m.get('role') == 'respondent' for m in chat.messages),
@@ -480,12 +487,31 @@ def register_routes(app, manager, owner):
     def studio_preview():
         store = access()
         raw = request.get_json()
-        if not isinstance(raw, dict) or set(raw) != {'version'} or not isinstance(raw['version'], str):
+        if (not isinstance(raw, dict) or set(raw) != {'version', 'profile', 'depth'}
+                or not isinstance(raw['version'], str)
+                or raw['profile'] not in PROFILES
+                or raw['depth'] not in {'short', 'extended'}
+                or (raw['profile'] != 'citizen' and raw['depth'] != 'short')):
             raise APIError('invalid_request')
         try:
             store.get(raw['version'])
-            result = manager.create(owner(), mode='chat', methodology_version=raw['version'], methodology_preview=True)
-            return jsonify(session=result, methodology_version=raw['version']), 201
+            result = manager.create(owner(), mode='chat', depth=raw['depth'],
+                                    methodology_version=raw['version'], methodology_preview=True)
+            record = manager._record(result['id'], owner())
+            chat = record.engine
+            from .api.adapter import chat_session
+            chat = chat_session(chat)
+            chat.inference_configuration['methodology_intended_profile'] = raw['profile']
+            chat.inference_configuration['methodology_intended_depth'] = raw['depth']
+            chat.inference_configuration['provider_mode'] = getattr(manager.adapter.provider, 'name', 'local') if manager.adapter.provider else 'local'
+            record.version += 1
+            record.view = manager.adapter.present(record.engine, record.id, record.version)
+            manager._persist(record)
+            return jsonify(session=manager._view(record), methodology_version=raw['version'],
+                preview_context={'version': raw['version'], 'intended_profile': raw['profile'],
+                    'intended_depth': raw['depth'], 'actual_profile': chat.profile,
+                    'actual_depth': chat.depth, 'provider_mode': chat.inference_configuration['provider_mode'],
+                    'roadmap_application': 'waiting_for_profile_selection'}), 201
         except ValueError as exc:
             return error_response(exc)
 

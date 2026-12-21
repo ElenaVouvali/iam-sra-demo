@@ -47,6 +47,7 @@ def main():
     p.add_argument('--approve-profile-scoring',choices=['citizen','organisational','technical','all'],action='append',default=[],
                    help='Explicitly approve hosted profile scoring for this synthetic run. Required source hashes and institutional permissions remain separate.')
     p.add_argument('--full-debug',action='store_true')
+    p.add_argument('--methodology-studio',action='store_true',help='Enable the isolated owner-only Methodology Studio and its private database.')
     p.add_argument('--profile',choices=['smoke','full'],default='smoke')
     p.add_argument('--api-port',type=int,default=18510);p.add_argument('--ui-port',type=int,default=15510)
     p.add_argument('--runtime',default='.runtime/observable-first')
@@ -97,8 +98,15 @@ def main():
         keys=json.loads(secrets_path.read_text())
     else:
         keys={name:secrets.token_urlsafe(40) for name in ('IAM_SRA_API_SECRET','IAM_SRA_SYNTHETIC_ACCESS_TOKEN','IAM_CHAT_DEV_TRACE_TOKEN')}
+    credentials_updated = False
+    if a.methodology_studio and 'IAM_SRA_STUDIO_TOKEN' not in keys:
+        keys['IAM_SRA_STUDIO_TOKEN']=secrets.token_urlsafe(40)
+        credentials_updated = True
+    if a.methodology_studio and keys.get('IAM_SRA_STUDIO_TOKEN') == keys.get('IAM_SRA_SYNTHETIC_ACCESS_TOKEN'):
+        p.error('Studio and interview credentials must be distinct.')
         write(secrets_path,keys)
-    if len(set(keys.values()))!=3 or any(len(v)<32 for v in keys.values()):p.error('Use three distinct strong credentials.')
+    if len(set(keys.values()))!=len(keys) or any(len(v)<32 for v in keys.values()):p.error('Use distinct strong credentials.')
+    if credentials_updated:write(secrets_path,keys)
     env={**os.environ,**keys,'PYTHONPATH':str(ROOT/'src'),'IAM_LLM_PROVIDER':a.mode,
         'IAM_CHAT_ENV':'development','IAM_CHAT_DEV_TRACE_ENABLED':'1',
         'IAM_CHAT_DEV_TRACE_DETAIL':'full_synthetic' if a.full_debug else 'metadata',
@@ -110,6 +118,9 @@ def main():
             'IAM_SRA_ALLOWED_ORIGINS',
             f'http://127.0.0.1:{a.ui_port}'),
         'IAM_SRA_SESSION_DB':str(runtime/'sessions.sqlite'),'IAM_LLM_USAGE_JOURNAL':str(usage_journal)}
+    if a.methodology_studio:
+        env.update({'IAM_SRA_STUDIO_ENABLED':'1','IAM_SRA_STUDIO_DB':str(runtime/'methodology.sqlite'),
+                    'IAM_SRA_STUDIO_REMOTE_APPROVED':'0'})
     env['TLDEXTRACT_CACHE']=str(privacy_cache)
     approved=set(a.approve_profile_scoring)
     if 'all' in approved:approved.update({'citizen','organisational','technical'})

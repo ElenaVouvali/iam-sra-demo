@@ -50,7 +50,7 @@ def create_app(config=None, *, service=None):
         SECRET_KEY=os.getenv('IAM_SRA_API_SECRET') or secrets.token_hex(32),
         SESSION_COOKIE_NAME='iam_sra_owner', SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Strict', SESSION_COOKIE_SECURE=os.getenv('IAM_SRA_COOKIE_SECURE', '0') == '1',
-        SESSION_COOKIE_PATH='/', MAX_CONTENT_LENGTH=32768,
+        SESSION_COOKIE_PATH='/', MAX_CONTENT_LENGTH=160 * 1024,
         ALLOWED_ORIGINS=[value.strip() for value in os.getenv(
             'IAM_SRA_ALLOWED_ORIGINS', f'http://127.0.0.1:{origin_port},http://localhost:{origin_port}').split(',') if value.strip()],
     )

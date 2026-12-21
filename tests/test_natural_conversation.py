@@ -40,7 +40,7 @@ def response(reply='Thanks. What matters most to you?', **changes):
 
 
 def test_contract_is_only_reply_action_and_optional_broad_focus():
-    assert set(NaturalTurn.model_json_schema()['properties']) == {'reply', 'action', 'focus'}
+    assert set(NaturalTurn.model_json_schema()['properties']) == {'reply', 'action', 'focus', 'context_update'}
     with pytest.raises(Exception):
         NaturalTurn.model_validate({'reply':'Thanks.', 'action':'continue', 'coverage':[]})
 
@@ -48,7 +48,7 @@ def test_contract_is_only_reply_action_and_optional_broad_focus():
 def test_unsupported_focus_is_ignored_without_discarding_safe_reply():
     request={'profile':'citizen','depth':'short'}
     result=validate_turn(wire('I understand. What would matter to you?',focus='not-a-registered-stage'),request)
-    assert result == {'reply':'I understand. What would matter to you?', 'action':'continue', 'focus':None}
+    assert result == {'reply':'I understand. What would matter to you?', 'action':'continue', 'focus':None, 'context_update':None}
 
 
 @pytest.mark.parametrize('profile', ['citizen','organisational','technical'])
@@ -64,7 +64,7 @@ def test_one_natural_turn_preserves_original_answer_without_accepting_evidence(p
     chat.send(original,ChatClient(provider=MockProvider(respond)))
     assert len(observed)==1
     system,payload,schema=observed[0]
-    assert set(schema['properties'])=={'reply','action','focus'}
+    assert set(schema['properties'])=={'reply','action','focus','context_update'}
     assert payload['profile']==profile and payload['city_or_area']=='Coimbra'
     assert original in [row['content'] for row in payload['conversation']]
     respondent=next(row for row in chat.respondent_messages() if row['text']==original)
@@ -166,8 +166,45 @@ def test_hosted_structured_turn_uses_minimal_schema_and_no_legacy_annotations():
     client=ConversationClient(provider=provider)
     result=client.natural_turn({'profile':'citizen','depth':'short','scope':{'city':'Coimbra'},
                                 'conversation':[{'role':'user','content':'Does this service operate here?'}]})
-    assert set(captured[0]['text']['format']['schema']['properties'])=={'reply','action','focus'}
+    assert set(captured[0]['text']['format']['schema']['properties'])=={'reply','action','focus','context_update'}
     assert result['reply']=='I cannot verify a local service.'
+
+
+def test_model_led_perspective_and_lowercase_city_commit_with_grounded_original():
+    chat=ChatSession(bank(),synthetic=True); chat.architecture_v2=True; chat.fn.strategy='model_led_fn'
+    text='Vorrei rispondere come cittadina, vivo a milano.'
+    update={'perspective':'citizen','perspective_quote':'come cittadina','perspective_explicit':True,
+            'city':'milano','city_quote':'vivo a milano','city_withheld':False}
+    client=ChatClient(provider=MockProvider(lambda *_:wire('Grazie. Quali aspetti ti interessano?',context_update=update)))
+    chat.send(text,client)
+    row=next(m for m in chat.respondent_messages() if m['text']==text)
+    assert chat.profile=='citizen' and chat.context['city']=='milano'
+    assert chat.context['city_status']=='unverified'
+    assert row['context_fields']==['perspective','city'] and row['context_update_quote']=='vivo a milano'
+    assert row['evidence_status']=='candidate_unreviewed'
+    assert chat.calls==1
+
+
+def test_ambiguous_or_unsupported_perspective_proposal_keeps_profile_unresolved_and_answer():
+    chat=ChatSession(bank(),synthetic=True); chat.architecture_v2=True; chat.fn.strategy='model_led_fn'
+    text='I work with a drone company, but I have not chosen whose perspective to give.'
+    update={'perspective':'technical','perspective_quote':'I work with a drone company','perspective_explicit':False}
+    chat.send(text,ChatClient(provider=MockProvider(lambda *_:wire('Would you like to answer personally, for an organisation, or about a technology?',context_update=update))))
+    row=next(m for m in chat.respondent_messages() if m['text']==text)
+    assert chat.profile is None and row['evidence_status']=='candidate_unreviewed'
+    assert chat.assessment_evidence_review is None and chat.suggestion is None
+
+
+def test_withheld_location_and_early_stop_do_not_create_scientific_assessment():
+    chat=ChatSession(bank(),synthetic=True); chat.architecture_v2=True; chat.fn.strategy='model_led_fn'
+    update={'perspective':'citizen','perspective_quote':'answer for myself','perspective_explicit':True,
+            'city_quote':'I prefer not to say','city_withheld':True}
+    chat.send('I will answer for myself. I prefer not to say.',ChatClient(provider=MockProvider(lambda *_:wire('That is completely fine.',context_update=update))))
+    assert chat.context['city_status']=='withheld'
+    unresolved=ChatSession(bank(),synthetic=True); unresolved.architecture_v2=True
+    unresolved.send('stop',ChatClient(provider=MockProvider(lambda *_:pytest.fail('stop must not call model'))))
+    assert unresolved.stage=='ended' and unresolved.suggestion is None
+    assert unresolved.stop_reason=='respondent_finish_partial'
 
 
 def test_versioned_roadmap_stage_reaches_actual_interviewer_context_for_its_profile_only():
@@ -185,8 +222,23 @@ def test_versioned_roadmap_stage_reaches_actual_interviewer_context_for_its_prof
             'conversation':[{'role':'user','content':'I want to discuss this from my perspective.'}]})
     citizen=observed[0]['guide']['roadmap']
     assert citizen[1]['purpose']=='Edited citizen recognition boundary.'
+    assert observed[0]['guide']['roadmap_id']=='citizen_short'
+    assert observed[0]['guide']['roadmap_application']=='applied'
     assert all(row['purpose']!='Edited citizen recognition boundary.' for payload in observed[1:]
                for row in payload['guide']['roadmap'])
+
+
+def test_reordered_roadmap_stages_change_the_order_supplied_to_interviewer():
+    from iam_sra.methodology_studio import default_config
+    observed=[]
+    client=ConversationClient(provider=MockProvider(lambda system,prompt,schema:(observed.append(json.loads(prompt)) or wire())))
+    cfg=default_config(); stages=cfg['roadmaps']['citizen_short']['stages']
+    stages[1],stages[2]=stages[2],stages[1]
+    client.methodology_config=cfg
+    client.natural_turn({'profile':'citizen','depth':'short','scope':{},
+        'conversation':[{'role':'user','content':'A fictional test response.'}]})
+    ids=observed[0]['guide']['roadmap_stage_ids']
+    assert ids[1:3]==[stages[1]['id'],stages[2]['id']]
 
 
 def test_external_provider_does_not_receive_edited_roadmap_without_explicit_source_permission():

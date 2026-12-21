@@ -3386,9 +3386,11 @@ class ChatSession:
             self._user(text, False, 'summary_review')
             self._report(indicator_client, score_client)
             return
-        if self.architecture_v2 and hasattr(client,'natural_turn') and (intent in {'simplify','topic','example'} or (self.profile is None and explicit_profile(text) is None)):
+        if self.architecture_v2 and hasattr(client,'natural_turn') and (intent in {'simplify','topic','example'} or (self.profile is None and self.objective == 'perspective')):
             from .natural_turn import run_turn
-            return run_turn(self,text,client,indicator_client,score_client,administrative=self.profile is None)
+            return run_turn(self,text,client,indicator_client,score_client,
+                            administrative=self.profile is None,
+                            preserve_answer=self.profile is None and self.objective == 'perspective')
         if intent == 'simplify' and self.objective in {'perspective','area','citizen_duration','drone_recognition','drone_description','organisation_context','technical_role'}:
             self._user(text, False, 'simplification')
             question = {

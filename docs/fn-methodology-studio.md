@@ -9,56 +9,50 @@ A separate `/methodology` Vue route with a dedicated operator-provided credentia
 | UI section | Working candidate behaviour |
 |---|---|
 | General Interview Guidelines | View the registered base prompt; edit supplemental general, citizen, organisational and technical instructions that are appended to the actual natural-interviewer prompt. Supplemental topic suggestions go through these instructions, not the registered topic bank. |
-| Interview Workflow | Select lifecycle nodes to inspect their roles; enable or disable the existing hosted retrieval operation for the selected version. Mandatory stages remain protected. |
+| Interview Workflow | Inspect and edit the four connected FN-derived roadmaps. Select a block to edit it, drag blocks or use accessible up/down controls to reorder, and propose or remove stages. The context stage is protected. |
 | Knowledge Base | Add, remove and review up to ten exact, source-linked excerpts (1,500 characters each), with source digest, locator, version, geographical scope, language and explicit remote-processing approval. Compute an original file digest locally in the browser; the file itself is not uploaded. Short text files can prefill the excerpt. The actual existing retrieval ranking and permission filters receive the additional excerpts. |
 | Assessment Methodology | Edit supplemental evidence-review and profile-scoring instructions separately. The registered CRL/ORL/TRL definitions and existing citation and validation contracts remain unchanged. |
 | Testing Playground | Create a real synthetic session against an immutable draft or baseline, use existing queued inference and the normal owner-bound conversation API, review cleaned privacy previews, and record question-level feedback. |
 | Evaluation & Feedback | Inspect retained synthetic previews belonging to the current browser owner: raw answers, eligible answers, accepted evidence, level, outcome and feedback count; reopen a preview. |
 | Version Management | Save content-addressed immutable snapshots, inspect changed configuration fields, publish after completed and reviewed previews for citizen, organisational and technical profiles, or restore a previously released version. Active versions affect new synthetic sessions only. Existing pinned sessions retain their version. |
 
-Interview Workflow now has two views. **System Workflow** describes protected computational orchestration. **Profile-specific Interview Roadmap** edits the four registered FN examples: Citizen – 20 minutes, Citizen – 35 minutes, Organisation and Technology. The initial stages and question examples are projected from `configs/fn_interview.json` and source identities from `references/chat-source-register.json`; the four local private PDF digests were checked against that register. Drafts version stage names, purposes, objectives, indicative questions, conditions, contextual topics, progression guidance, safeguards and ordering. Researcher-added stages are marked as proposals and do not claim registered PDF provenance.
+Interview Workflow exclusively edits four registered FN examples: Citizen – 20 minutes, Citizen – 35 minutes, Organisation and Technology. The initial stages and question examples are projected from `configs/fn_interview.json`; the four private PDF digests and rubric digest were checked against their registers on Liono. Drafts version stage names, purposes, objectives, indicative questions, conditions, contextual topics, progression guidance, safeguards and ordering. Researcher-added stages are marked as proposals and do not claim registered PDF provenance. The protected computational workflow remains in the Python harness and technical diagnostics remain available in Developer Inspector.
 
 The selected roadmap is assembled into the matching profile/depth guide in the actual natural-interviewer request. It remains contextual guidance: there is no stage scheduler or stage-completion gate. The mandatory context stage stays first. The official readiness definitions and their stage-link field are protected. Since the specification does not register a stage-to-anchor crosswalk, the UI says so instead of inventing one; assessment continues to use the registered profile rubric independently.
 
 Synthetic Evaluation & Feedback previews also expose the existing retrospective stage ledger: explored capabilities, original respondent-message references accepted as testimony or mixed evidence, unexamined aspects, and unresolved score-level boundaries. This ledger reports exploration and provenance; it does not convert an unexamined aspect into a low readiness judgment.
 
-Each roadmap has a separate hosted-processing approval checkbox, initially off. Without it, a non-mock provider receives the existing compact registered guide and not edited roadmap text. Mock testing can use the editable roadmaps. This does not alter provider data-sharing settings or grant permission for new source processing.
+Each roadmap has a separate hosted-processing approval checkbox, initially off. Without it, a non-mock provider receives the existing compact registered guide and not edited roadmap text. The mock candidate uses the edited roadmap locally. This does not alter provider data-sharing settings or grant permission for new source processing. The Playground selects intended profile and duration explicitly, and reports the version pinned to the preview, actual profile/duration, provider mode and roadmap application state.
 
 ## Current implementation boundaries
 
 The seven navigation sections are present. Authoring includes the four structured roadmaps, supplemental cross-cutting and profile guidance, up to ten reviewed passages, and a hosted-retrieval toggle. Full document ingestion, a standalone structured topic-bank editor, automated semantic evaluation, controlled cross-version replay, individual researcher roles, and identity-attributed approvals are not implemented. Completed previews are not proof of scientific validity.
 
-Geographical context is stored as participant-provided, unverified text. English spaCy NER is no longer an acceptance gate, so lowercase and unfamiliar names are not rejected. Perspective selection still relies on explicit-choice recognition; a model-proposed, atomically committed context-update contract remains unimplemented.
+Geographical context is stored as participant-provided, unverified text. English spaCy NER is not an acceptance gate, so lowercase and unfamiliar names are not rejected. The natural-turn response can propose an explicit perspective and optional location update in the same structured reply. The harness requires an exact quote from the latest original participant message before committing it and retains the original response as candidate evidence. Ambiguous profile text leaves the profile unresolved; early stop with no profile does not start assessment.
 
 ## Validation before any hosted run
 
-Use the existing project Python environment and the same dependency versions as your tested candidate. The overlay introduces no new Python or npm dependencies.
+Use the Liono API virtual environment and the existing frontend dependencies. The overlay introduces no new Python or npm dependencies. The registered private references are available through the ignored local `references/private` symlink and are not tracked.
 
 ```bash
-PYTHONPATH=src python -m pytest -q tests/test_methodology_studio.py
-PYTHONPATH=src python -m pytest -q
-npm --prefix app ci
-VITE_FN_STUDIO=1 npm --prefix app run build
+PYTHONPATH=src ../.venv-api/bin/python -m pytest -q tests/test_methodology_studio.py tests/test_natural_conversation.py
+PYTHONPATH=src ../.venv-api/bin/python -m pytest -q
+VITE_FN_STUDIO=1 /home/elvouvali/IAM_CC/.tools/node-v22.23.5/bin/node app/node_modules/vite/bin/vite.js build --configLoader runner
 ```
 
 Run the privacy, assessment-permission, session-restoration and browser regressions in an environment containing the authorised private references. Use mock/offline testing first. Confirm prompt traces for each configuration stage, retrieval permission behavior, rollback, and unchanged session pinning. Acceptance requirements are not results unless recorded in test output.
 
-## Enable only on a separate private candidate
+## Isolated mock candidate launch
 
-The server is disabled by default. Configure a new private database directory and a separate studio access secret through the established private operator environment. Do not add any secret to Git or embed it in Vue.
+The server is disabled by default. The maintained launcher creates separate owner-only session and methodology databases and operator credentials. The current candidate runs with a mock provider only; no provider data sharing or hosted budget is enabled.
 
 ```bash
-install -d -m 700 "$HOME/.local/share/iam-sraa-studio-candidate"
-export IAM_SRA_STUDIO_DB="$HOME/.local/share/iam-sraa-studio-candidate/methodology.sqlite"
-export IAM_SRA_STUDIO_ENABLED=1
-export IAM_CHAT_SYNTHETIC_REHEARSAL=1
-# Supply IAM_SRA_STUDIO_TOKEN privately, at least 32 characters and different
-# from the interview, developer, research-export and cookie credentials.
+../.venv-api/bin/python scripts/start-observable-assistant.py --mode mock --profile full --full-debug --api-port 18625 --ui-port 15625 --runtime .runtime/methodology-studio-review --methodology-studio
 ```
 
 Use a separate session database, access credential, private candidate ports, and the project's existing model/provider admission and budget controls. Keep the existing private-source approval rules. For hosted private synthetic inference, the operator must independently verify provider data sharing is disabled and explicit permission exists to send the editable guidance and approved excerpts to the provider, then set `IAM_SRA_STUDIO_REMOTE_APPROVED=1`. The code requires the provider's `synthetic_private` usage mode; complimentary/shared-data and approved-research modes are deliberately refused. `IAM_SRA_STUDIO_REMOTE_APPROVED` is an operator attestation, not a way to alter provider data-sharing settings. A mock/local candidate can run without that flag. Existing local inference does not support the hosted native knowledge-tool loop.
 
-Build the frontend with `VITE_FN_STUDIO=1` (and the other appropriate existing private-candidate build flags). Open `/methodology` on that candidate. Enter the ordinary private interview access code if needed, followed by the separate studio credential. Both are kept in page memory, not browser storage. The new server routes still use the existing origin/CSRF checks and cookie owner binding. The route is not linked in the participant UI. There is no new permission to see other browser owners' interviews.
+Build with `VITE_FN_STUDIO=1`, start the command above in a persistent Liono terminal, and forward port `15625` from your laptop. Read `.runtime/methodology-studio-review/operator-secrets.json` privately on Liono for `IAM_SRA_SYNTHETIC_ACCESS_TOKEN` and `IAM_SRA_STUDIO_TOKEN`; never paste the file into a ticket or log. Both credentials remain in page memory, not browser storage. The API and UI bind to loopback only. No public tunnel is created.
 
 ## Runtime integration
 
@@ -76,8 +70,8 @@ The session stores the version and base fingerprint in the existing `inference_c
 
 ## Deliberate limitations and release blockers
 
-1. The repository checkout is present, but authorised private registered PDF references are absent. Tests that require those files cannot pass here; the full backend and browser acceptance suites have not been completed.
-2. The city rejection caused by English spaCy NER has been removed. Perspective selection still uses explicit-choice recognition, and the dashboard does not yet expose the full requested operational and semantic diagnostics.
+1. Full-document ingestion, advanced semantic evaluations, controlled cross-version replay, statistical comparisons, individual researcher roles and identity-attributed approval audit remain follow-on priorities.
+2. Context updates use one structured natural-turn call. The quote check ensures provenance and catches unsupported text but cannot independently prove the model's semantic interpretation of a genuinely ambiguous multilingual statement; the reply should clarify instead.
 3. Editing uses supplemental guidance, not unrestricted replacement of the full system prompt, the official topic banks, scoring definitions, arbitrary code or workflow edges. Prompt conflicts still require human review. The only execution setting in this release is hosted retrieval on/off. A clickable flowchart is not a programmable conversational decision tree.
 4. Knowledge management is reviewed-excerpt registration with local digest calculation, **not automatic full PDF/DOCX ingestion** or source verification. The human reviewer must verify the exact excerpt and permission. Existing privacy filters may reject new source metadata or instructions; test with the actual detector and do not weaken privacy to work around false positives.
 5. The release gate requires completed, reviewed synthetic previews for all three profiles, with an actual validated score or a specific model abstention. It is not a scientific-validation certificate or an automated behavioural regression suite. No repeatable persona batch runner, evaluator or cross-version statistical comparison has been connected to the studio UI yet.
