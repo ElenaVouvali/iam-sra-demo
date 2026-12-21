@@ -194,7 +194,7 @@ def _validate_roadmaps(raw):
                 question_ids.add(question['id'])
             if not isinstance(row['source'], dict) or set(row['source']) != {'document', 'sha256', 'locator', 'origin'}:
                 raise ValueError('Roadmap source provenance is required.')
-            if (not isinstance(row['source_references'], list) or not row['source_references'] or
+            if (not isinstance(row['source_references'], list) or (not row['proposed'] and not row['source_references']) or
                     any(not isinstance(ref, dict) or set(ref) != {'document','sha256','locator','origin','depth'}
                         or not isinstance(ref['document'], str) or not isinstance(ref['locator'], str)
                         or not isinstance(ref['sha256'], str) or not re.fullmatch(r'[0-9a-f]{64}', ref['sha256'])
@@ -420,7 +420,7 @@ def retrieval_passages(cfg):
             for row in (cfg or {}).get('passages', [])]
 
 
-def preview_status(chat):
+def preview_status(chat, store=None):
     result = chat.suggestion or {}
     reviewed = chat.assessment_evidence_review or {}
     outcome = result.get('scoring_outcome', '')
@@ -428,23 +428,43 @@ def preview_status(chat):
                   and reviewed.get('status') == 'completed' and bool(reviewed.get('messages'))
                   and (outcome == 'validated_score' or (outcome.startswith('model_abstention') and bool(result.get('gaps')))))
     coverage = None
-    if chat.profile and getattr(chat, 'fn', None):
+    version = chat.inference_configuration.get('methodology_version')
+    pinned = None
+    if store and version:
+        try:
+            pinned = store.get(version)
+        except ValueError:
+            pinned = None
+    if chat.profile and getattr(chat, 'fn', None) and pinned:
         ledger = chat.fn.export(chat.profile, chat.depth, chat.concerns,
                                 model_led=chat.fn.strategy == 'model_led_fn')
         review = {row.get('evidence_id'): row for row in (reviewed.get('messages') or [])}
-        coverage = {'coverage_is_readiness': False, 'stages': [],
+        definitions = pinned['roadmaps'].get(chat.profile, {}).get('stages', [])
+        ledger_stages = {stage['id']: stage for stage in ledger.get('stages', [])}
+        registered = {stage['id']: stage for stage in registered_roadmaps().get(chat.profile, {}).get('stages', [])}
+        coverage = {'coverage_is_readiness': False, 'methodology_version': version,
+                    'profile': chat.profile, 'basis': 'Retrospective evidence ledger mapped to the exact pinned roadmap by registered stage identity. Added stages and changed objectives are listed without inferred coverage.',
+                    'stages': [],
                     'unresolved_readiness_boundaries': list(result.get('gaps') or [])}
-        for stage in ledger.get('stages', []):
+        for definition in definitions:
+            stage = ledger_stages.get(definition['id'])
+            original = registered.get(definition['id'])
+            objectives_aligned = bool(original and definition['objectives'] == original['objectives'])
             goals = []
-            for goal in stage.get('goals', []):
+            for goal in (stage or {}).get('goals', []) if objectives_aligned and not definition['proposed'] else []:
                 evidence_ids = goal.get('evidence_ids', [])
                 grounded = [eid for eid in evidence_ids if review.get(eid, {}).get('disposition') in {'testimony', 'mixed'}]
                 goals.append({'id': goal['id'], 'status': goal.get('status', 'not_explored'),
                               'evidence_ids': evidence_ids, 'grounded_evidence_ids': grounded})
-            coverage['stages'].append({'id': stage['id'], 'status': stage.get('methodological_status') or stage['status'],
+            aligned = bool(stage and objectives_aligned and not definition['proposed'])
+            coverage['stages'].append({'id': definition['id'], 'name': definition['name'],
+                'status': (stage.get('methodological_status') or stage['status']) if aligned else 'not mapped to registered evidence ledger',
+                'coverage_basis': 'registered capability ledger' if aligned else 'no validated objective-to-evidence mapping',
+                'configured_objectives': list(definition['objectives']),
                 'explored_capabilities': [g['id'] for g in goals if g['status'] in {'explored', 'provided'}],
                 'grounded_evidence_ids': sorted({eid for g in goals for eid in g['grounded_evidence_ids']}),
-                'unexamined_aspects': [g['id'] for g in goals if g['status'] == 'not_explored'],
+                'unexamined_aspects': ([g['id'] for g in goals if g['status'] == 'not_explored'] if aligned
+                                       else list(definition['objectives'])),
                 'goals': goals})
     assistant_context = next((m.get('methodology_context', {}) for m in reversed(chat.messages)
                               if m.get('role') == 'assistant' and m.get('methodology_context')), {})
@@ -487,7 +507,7 @@ def register_routes(app, manager, owner):
         # Only known validation messages from the studio; no config, secrets or transcript echo.
         return jsonify(error={'code': 'studio_validation', 'message': str(exc), 'retryable': False}), 422
 
-    def previews():
+    def previews(store):
         rows = []
         with manager.lock:
             manager._prune()
@@ -495,14 +515,14 @@ def register_routes(app, manager, owner):
                 chat = chat_session(record.engine)
                 if (record.owner == manager._owner_key(owner()) and chat and chat.synthetic
                         and chat.inference_configuration.get('methodology_preview') and not chat.withdrawn):
-                    rows.append({'session_id': record.id, 'busy': bool(record.busy), **preview_status(chat)})
+                    rows.append({'session_id': record.id, 'busy': bool(record.busy), **preview_status(chat, store)})
         return rows
 
     @app.get('/v1/studio')
     def studio_home():
         store = access()
         return jsonify(**store.history(), base_prompt=(ROOT / 'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8'),
-                       base_roadmaps=registered_roadmaps(), synthetic_only=True, previews=previews())
+                       base_roadmaps=registered_roadmaps(), synthetic_only=True, previews=previews(store))
 
     @app.get('/v1/studio/versions/<version>')
     def studio_version(version):

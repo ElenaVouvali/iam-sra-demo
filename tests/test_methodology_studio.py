@@ -178,6 +178,38 @@ def test_published_roadmap_does_not_change_existing_pinned_interview(store, monk
     assert config_for(adapter, pinned)['roadmaps']['technical']['stages'][2]['purpose'] != 'Approved stage refinement.'
 
 
+def test_retrospective_coverage_uses_pinned_roadmap_and_does_not_infer_added_objective_coverage(store):
+    cfg = default_config()
+    stages = cfg['roadmaps']['citizen']['stages']
+    stages[1]['objectives'] = ['A newly edited objective with no registered evidence crosswalk.']
+    stages.append({'id':'proposed_stage','name':'Proposed stage','purpose':'New exploration.',
+        'objectives':['A capability not in the registered ledger.'],'indicative_questions':[],
+        'conditional_probes':[],'topics':[],'progression_guidance':'','safeguards':[],
+        'readiness_anchors':[],'source':{'document':'FN researcher proposal','sha256':'',
+        'locator':'Versioned draft; not part of the registered examples','origin':'proposed_refinement'},
+        'source_references':[],'proposed':True})
+    version = store.save(cfg, BASELINE)
+    class Ledger:
+        strategy = 'model_led_fn'
+        def export(self, *args, **kwargs):
+            return {'stages':[{'id':'recognition','status':'explored','goals':[
+                {'id':'drone_recognition','status':'explored','evidence_ids':['e1']}]}]}
+    chat = SimpleNamespace(profile='citizen', depth='short', concerns=[], fn=Ledger(), suggestion={},
+        assessment_evidence_review={'messages':[{'evidence_id':'e1','disposition':'testimony'}]},
+        inference_configuration={'methodology_version':version}, stage='conversation', messages=[],
+        respondent_messages=lambda:[], active_evidence=lambda:[], question_feedback=[] ,
+        participant_review_completed=False)
+    result = preview_status(chat, store)['methodological_coverage']
+    assert result['methodology_version'] == version
+    edited = next(row for row in result['stages'] if row['id']=='recognition')
+    added = next(row for row in result['stages'] if row['id']=='proposed_stage')
+    assert edited['status'] == 'not mapped to registered evidence ledger'
+    assert edited['grounded_evidence_ids'] == []
+    assert added['status'] == 'not mapped to registered evidence ledger'
+    assert added['explored_capabilities'] == []
+    assert added['unexamined_aspects'] == ['A capability not in the registered ledger.']
+
+
 def test_pinned_sessions_do_not_change_on_release(store, monkeypatch):
     monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
     adapter = SimpleNamespace(methodology_store=store, provider=None)
