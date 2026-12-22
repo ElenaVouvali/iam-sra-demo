@@ -163,7 +163,8 @@ class ControllerAdapter:
                                              'usage_mode': getattr(self.provider, 'usage_mode', 'synthetic_private')}
                 elif os.getenv('IAM_LOCAL_MODEL'):
                     chat.inference_configuration['model_alias'] = os.environ['IAM_LOCAL_MODEL']
-            if self.provider is not None and getattr(self.provider, 'usage_mode', '') != 'approved_research':
+            if (self.provider is not None and getattr(self.provider, 'usage_mode', '') != 'approved_research'
+                    and os.getenv('IAM_SRA_STUDIO_ENABLED') != '1'):
                 banner = ('This is a fictional rehearsal. Use synthetic answers only. '
                           'Screened synthetic replies are processed by an external model service.' if
                           self.provider.name in {'openai', 'anthropic'} else

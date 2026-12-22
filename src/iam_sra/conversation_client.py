@@ -242,7 +242,7 @@ class ConversationClient(LLMTransport):
         self._natural_system = guidance(self._natural_system, studio, 'interviewer', request.get('profile'))
         retrieval_enabled = studio is None or studio['retrieval_enabled']
         if not retrieval_enabled:
-            self._natural_system += '\nKnowledge lookup is disabled for this rehearsal. Explain the limitation rather than inventing project-specific facts.'
+            self._natural_system += '\nKnowledge lookup is disabled. Explain the limitation rather than inventing project-specific facts.'
         from .fn_interview import methodological_guide, topic_guidance_allowed
         profile = request.get('profile')
         roadmap_key = profile

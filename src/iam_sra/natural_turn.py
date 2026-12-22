@@ -146,16 +146,20 @@ def run_turn(chat, text, client, indicator_client=None, score_client=None,
         row['context_fields'] = ['perspective']
         row['context_update_quote'] = update['perspective_quote']
         if chat.profile == 'citizen':
-            preview_depth=chat.inference_configuration.get('methodology_intended_depth')
-            chat.depth_selection={'depth':chat.depth,'previous_depth':None,
-                'provenance':'studio_preview_variant' if preview_depth else 'application_default_no_prompt',
-                'evidence_id':None,'source':{'status':'studio_preview_variant'} if preview_depth else None,
-                'revision':chat.revision,'readiness_inferred':False,
-                'displayed_to_participant':False,'earlier_added_probes_not_reasked':[]}
-            chat.depth_history.append(deepcopy(chat.depth_selection))
-            chat.fn.record('citizen_duration',None,'not_applicable')
-            chat.routing_events.append({'event':'citizen_depth_selected_without_question',
-                'depth':chat.depth,'readiness_inferred':False})
+            if chat.inference_configuration.get('studio_unified_citizen'):
+                chat.routing_events.append({'event':'unified_adaptive_citizen_methodology_selected',
+                    'policy':'participant_led_context_sensitive','readiness_inferred':False})
+            else:
+                preview_depth=chat.inference_configuration.get('methodology_intended_depth')
+                chat.depth_selection={'depth':chat.depth,'previous_depth':None,
+                    'provenance':'studio_preview_variant' if preview_depth else 'application_default_no_prompt',
+                    'evidence_id':None,'source':{'status':'studio_preview_variant'} if preview_depth else None,
+                    'revision':chat.revision,'readiness_inferred':False,
+                    'displayed_to_participant':False,'earlier_added_probes_not_reasked':[]}
+                chat.depth_history.append(deepcopy(chat.depth_selection))
+                chat.fn.record('citizen_duration',None,'not_applicable')
+                chat.routing_events.append({'event':'citizen_depth_selected_without_question',
+                    'depth':chat.depth,'readiness_inferred':False})
         nodes = chat.fn.nodes(chat.profile, chat.depth)
         first = next((node for node in nodes if node.get('id') not in {'perspective'}), None)
         if first:

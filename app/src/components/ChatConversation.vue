@@ -241,7 +241,7 @@ onMounted(start)
    <section class="chat-main">
     <section v-if="showIntroduction" class="introduction" aria-labelledby="chat-welcome-title" data-testid="chat-introduction">
      <h2 id="chat-welcome-title">Before we begin</h2>
-     <p>This conversation explores societal readiness for healthcare drone services. The tool will normally suggest a provisional readiness level from your answers and invite you to review it. You may disagree, clarify, skip, pause or finish at any time. The number of questions depends on your answers; the short citizen path has an approximately 20-minute pilot estimate including review, not a fixed duration.</p>
+     <p>This conversation explores societal readiness for healthcare drone services. The tool may suggest a provisional readiness level from your answers and invite you to review it. You may disagree, clarify, skip, pause or finish at any time. The interviewer adapts to your knowledge, priorities, experience and willingness to continue; no fixed question sequence is required.</p>
      <p v-if="operation.error.value" role="alert">{{ operation.error.value.userMessage }}</p>
      <RouterLink to="/privacy">Full privacy and retention details</RouterLink>
      <div class="row"><button class="btn accent" :disabled="working" @click="beginConversation">Continue to the conversation</button></div>

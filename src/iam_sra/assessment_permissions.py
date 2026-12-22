@@ -35,7 +35,8 @@ def required_source_hashes(chat, stage):
         # remains unavailable until a supported profile has been established.
         if chat.profile not in {'citizen', 'organisational', 'technical'}:
             return []
-        key='citizen_'+chat.depth if chat.profile=='citizen' else chat.profile
+        key=('citizen_extended' if chat.profile=='citizen' and chat.depth=='adaptive'
+             else 'citizen_'+chat.depth) if chat.profile=='citizen' else chat.profile
         source=chat.source_register['sources'][key]
         scale=chat._rubric()
         transmitted={'anchors':[{k:v for k,v in row.items() if k!='source'} for row in scale['anchors']],

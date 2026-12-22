@@ -61,11 +61,68 @@ def specification():
         ids = [q['id'] for stage in stages for q in stage['questions']]
         if len(ids) != len(set(ids)):
             raise ValueError('Duplicate FN evidence goals.')
+    register = json.loads((ROOT / 'references/chat-source-register.json').read_text())
+    data['flows']['citizen_adaptive'] = _unified_citizen_flow(data, register)
+    data['topic_suggestions']['citizen_adaptive'] = list(dict.fromkeys(
+        data['topic_suggestions']['citizen_short'] + data['topic_suggestions']['citizen_extended']))
+    data['review']['citizen_adaptive'] = {
+        'question': 'How well does the provisional CRL result reflect your view? Is anything important missing?',
+        'choices': list(data['review']['citizen_short']['choices']),
+        'higher': 'Thank you. What do you think should be considered, including any experience or information that may be missing?',
+        'detail': 'Could you briefly explain what happened or what you think is missing?',
+    }
     return data
 
 
 def flow_key(profile, depth):
+    if profile == 'citizen' and depth == 'adaptive':
+        return 'citizen_adaptive'
     return 'citizen_' + depth if profile == 'citizen' else profile
+
+
+def _unified_citizen_flow(data, register):
+    """Merge both registered citizen examples into one adaptive evidence flow.
+
+    Each capability remains one evidence objective. Alternate wording and
+    conditions survive as source linked variants for the methodological guide.
+    """
+    flows = data['flows']
+    order = [stage['id'] for stage in flows['citizen_extended']]
+    order.extend(stage['id'] for stage in flows['citizen_short'] if stage['id'] not in order)
+    by_id = {}
+    for source_key in ('citizen_short', 'citizen_extended'):
+        for stage in flows[source_key]:
+            target = by_id.setdefault(stage['id'], {
+                'id': stage['id'], 'purpose': stage['purpose'],
+                'source_locator': stage.get('source_locator', ''),
+                'completion': stage.get('completion', ''),
+                'optional_followup_guidance': stage.get('optional_followup_guidance', ''),
+                'evidence_goals': [], 'questions': [], 'source_references': [],
+            })
+            source = {'key': source_key, **deepcopy(register['sources'][source_key]),
+                      'locator': stage.get('source_locator', '')}
+            target['source_references'].append(source)
+            for goal in stage.get('evidence_goals', []):
+                if goal not in target['evidence_goals']:
+                    target['evidence_goals'].append(goal)
+            for question in stage['questions']:
+                if question['id'] == 'citizen_duration':
+                    continue
+                variant = {'source': source, 'canonical_question': question['canonical_question'],
+                           'when': deepcopy(question.get('when')), 'preface': question.get('preface', ''),
+                           'source_locator': question.get('source_locator', stage.get('source_locator', ''))}
+                existing = next((row for row in target['questions'] if row['id'] == question['id']), None)
+                if existing is None:
+                    existing = deepcopy(question)
+                    existing['source_references'] = [variant]
+                    existing['methodological_variants'] = []
+                    target['questions'].append(existing)
+                elif variant not in existing['source_references']:
+                    existing['source_references'].append(variant)
+                    if any(existing.get(field) != question.get(field) for field in
+                           ('canonical_question', 'when', 'preface', 'explanation')):
+                        existing['methodological_variants'].append(variant)
+    return [by_id[stage_id] for stage_id in order]
 
 
 def methodological_guide(profile, depth='short', *, include_topics=True, roadmaps=None):
@@ -87,10 +144,17 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
     topic_key = flow_key(profile, depth)
     topics=deepcopy(specification()['topic_suggestions'][topic_key])
     topic_identity=sha256(json.dumps(topics,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+    topic_sources = ([deepcopy(register['sources'][key]) for key in ('citizen_short','citizen_extended')]
+                     if profile == 'citizen' and depth == 'adaptive'
+                     else [deepcopy(register['sources'][topic_key])])
+    if profile == 'citizen' and depth == 'adaptive':
+        for index, source in enumerate(topic_sources):
+            source['document'] = f'Registered FN citizen source {"A" if index == 0 else "B"}'
+            source.pop('scale_pdf_pages', None)
     return {
         'topic_guidance_policy':'source-grounded-autonomous-1.0',
         'registered_topics':topics if include_topics else [],
-        'topic_source':deepcopy(register['sources'][topic_key]) if include_topics else None,
+        'topic_source':topic_sources if include_topics else None,
         'complete_topic_bank_sha256':topic_identity if include_topics else None,
         'topic_use':('These are possible considerations, not facts about a local service or required sections. '
                     'Use context-sensitive examples after useful open exploration; offer them naturally without a stock disclaimer. '
@@ -102,7 +166,8 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
         'guidance_version': GUIDANCE_VERSION,
         'profile': profile,
         'depth': depth,
-        'depth_guidance': (('For the approximately 20-minute preference, prioritise the participant’s concerns and the most informative unresolved boundaries; omit optional probes when they would add repetition or displace useful evidence.' if depth == 'short' else
+        'depth_guidance': (('Adapt exploration to the participant’s knowledge, spontaneous priorities, experience, previous answers, demonstrated capabilities, unresolved readiness boundaries and willingness to continue. Select optional probes for contextual and methodological relevance, avoid repetition and respect a wish to stop.' if depth == 'adaptive' else
+                           'For the approximately 20-minute preference, prioritise the participant’s concerns and the most informative unresolved boundaries; omit optional probes when they would add repetition or displace useful evidence.' if depth == 'short' else
                            'For the approximately 35-minute preference, allow more room for relevant optional contextual probes and unresolved boundaries when welcomed; do not extend the interview through repetition or exhaustive traversal.') +
                           ' Criteria and roadmap are unchanged; no stage traversal is required.'
                           if profile == 'citizen' else 'Use natural pacing; this profile has no separate duration-specific scientific roadmap.'),
@@ -112,8 +177,20 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
                       'conditional_probes': stage['conditional_probes'],
                       'topics': stage['topics'] if include_topics else [],
                       'progression_guidance': stage['progression_guidance'], 'safeguards': stage['safeguards'],
-                      'readiness_anchors': stage['readiness_anchors'], 'source': stage['source'],
-                      'source_references': stage['source_references'],
+                      'readiness_anchors': stage['readiness_anchors'],
+                      'source': ({**stage['source'], 'document': (
+                                     'Registered FN citizen source A'
+                                     if stage['source']['document'] == 'SRAA Citizen interview example 20min.pdf'
+                                     else 'Registered FN citizen source B')}
+                                 if profile == 'citizen' and depth == 'adaptive'
+                                 and stage['source']['document'] in {'SRAA Citizen interview example 20min.pdf', 'SRAA Citizen interview example 35min.pdf'}
+                                 else stage['source']),
+                      'source_references': ([{key: value for key, value in ref.items() if key != 'depth'}
+                                             | ({'document': f'Registered FN citizen source {"A" if ref["document"] == "SRAA Citizen interview example 20min.pdf" else "B"}'
+                                                } if profile == 'citizen' and depth == 'adaptive'
+                                                and ref['document'] in {'SRAA Citizen interview example 20min.pdf', 'SRAA Citizen interview example 35min.pdf'} else {})
+                                             for ref in stage['source_references']]) if profile == 'citizen' and depth == 'adaptive'
+                                            else stage['source_references'],
                       'proposed_refinement': (stage['proposed'] or
                           (stage['id'] in registered and (roadmap.index(stage) != list(registered).index(stage['id'])
                            or any(stage[field] != registered[stage['id']][field]
@@ -480,10 +557,13 @@ def topic_guidance_allowed(profile,depth,provider):
     import os
     from hashlib import sha256
     register=json.loads((ROOT/'references/chat-source-register.json').read_text())
-    source=register['sources'][flow_key(profile,depth)]
     approved={v.strip().lower() for v in os.getenv('IAM_REMOTE_SCORING_SOURCE_SHA256','').split(',')}
+    sources=([register['sources'][key] for key in ('citizen_short','citizen_extended')]
+             if profile=='citizen' and depth=='adaptive'
+             else [register['sources'][flow_key(profile,depth)]])
     return (os.getenv('IAM_REMOTE_TOPIC_GUIDANCE_APPROVED')=='1'
-            and source['sha256'] in approved
-            and sha256((ROOT/'references/private'/source['document']).read_bytes()).hexdigest()==source['sha256']
+            and all(source['sha256'] in approved
+                    and sha256((ROOT/'references/private'/source['document']).read_bytes()).hexdigest()==source['sha256']
+                    for source in sources)
             and (getattr(provider,'usage_mode','')!='complimentary_synthetic'
                  or os.getenv('IAM_SHARED_TOPIC_GUIDANCE_APPROVED')=='1'))

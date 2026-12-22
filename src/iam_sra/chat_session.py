@@ -504,7 +504,7 @@ class ChatSession:
 
     def _rubric(self):
         value = rubric(self.bank, self.profile, self.depth)
-        key = 'citizen_'+self.depth if self.profile=='citizen' else self.profile
+        key = ('citizen_extended' if self.depth == 'adaptive' else 'citizen_'+self.depth) if self.profile=='citizen' else self.profile
         if value['source'] != self.source_register['sources'][key] or value['rubric_version'] != self.source_register['version']:
             raise ValueError('Interview sources changed during this conversation; start a new scoped session.')
         return value
@@ -1450,16 +1450,20 @@ class ChatSession:
         self.covered['perspective']=[row['id']]
         self._assistant(ACKNOWLEDGEMENTS[profile],act='profile_acknowledgement')
         if profile == 'citizen':
-            # Use the short registered path as an application default. Interview
-            # length is an administrative preference, not participant evidence.
-            self.depth_selection={'depth':self.depth,'previous_depth':None,
-                'provenance':'application_default_no_prompt','evidence_id':None,
-                'source':None,'revision':self.revision,'readiness_inferred':False,
-                'displayed_to_participant':False,'earlier_added_probes_not_reasked':[]}
-            self.depth_history.append(deepcopy(self.depth_selection))
-            self.fn.record('citizen_duration',None,'not_applicable')
-            self.routing_events.append({'event':'citizen_depth_defaulted_without_prompt',
-                'depth':self.depth,'readiness_inferred':False})
+            if self.inference_configuration.get('studio_unified_citizen'):
+                self.routing_events.append({'event':'unified_adaptive_citizen_methodology_selected',
+                    'policy':'participant_led_context_sensitive', 'readiness_inferred':False})
+            else:
+                # Historical sessions retain the scale and context provenance
+                # recorded by their original configuration.
+                self.depth_selection={'depth':self.depth,'previous_depth':None,
+                    'provenance':'application_default_no_prompt','evidence_id':None,
+                    'source':None,'revision':self.revision,'readiness_inferred':False,
+                    'displayed_to_participant':False,'earlier_added_probes_not_reasked':[]}
+                self.depth_history.append(deepcopy(self.depth_selection))
+                self.fn.record('citizen_duration',None,'not_applicable')
+                self.routing_events.append({'event':'citizen_depth_defaulted_without_prompt',
+                    'depth':self.depth,'readiness_inferred':False})
         self._route_fn()
         return True
 
@@ -1985,7 +1989,7 @@ class ChatSession:
                 and interpretation.get('action')=='follow_up'
                 and not result.get('_quality_issues') and result.get('message','').count('?')==1
                 and self.fn.followups.get(goal,0)<1
-                and self.adaptive_probes < (3 if self.depth=='short' else 7)):
+                and (self.depth == 'adaptive' or self.adaptive_probes < (3 if self.depth=='short' else 7))):
             self.fn.followups[goal]=self.fn.followups.get(goal,0)+1
             self.adaptive_probes+=1
             if not information_answered:
@@ -3143,7 +3147,8 @@ class ChatSession:
         intent = direct_intent(text)
         if self.architecture_v2 and intent is None and _declines_assessment(text):intent='decline_assessment'
         if self.architecture_v2 and intent is None and _requests_finish(text):intent='stop'
-        if (intent is None and self.profile=='citizen' and self.stage=='conversation'
+        if (intent is None and not self.inference_configuration.get('studio_unified_citizen')
+                and self.profile=='citizen' and self.stage=='conversation'
                 and self.objective!='citizen_duration' and re.search(
                     r'\b(?:switch|change|shorten|lengthen)\b|\b(?:interview|conversation)\s+(?:style|depth)|\b(?:shorter|longer|extended) (?:interview|conversation)\b',text,re.I)):
             preference=citizen_depth_choice(text)
@@ -3284,7 +3289,7 @@ class ChatSession:
             if current and pending['goal'] not in self.fn.coverage:self._ask_fn(current)
             else:self._route_fn(indicator_client,score_client)
             return
-        if intent in {'short', 'extended'}:
+        if intent in {'short', 'extended'} and not self.inference_configuration.get('studio_unified_citizen'):
             if self.objective=='citizen_duration':
                 self._duration_turn(text)
                 return
@@ -3504,11 +3509,9 @@ class ChatSession:
             'time_to_assessment_seconds':duration_seconds(self.started_at,self.assessment_started_at) if self.assessment_started_at else None,
             'assessment_duration_seconds':duration_seconds(self.assessment_started_at,self.assessment_completed_at) if self.assessment_started_at and self.assessment_completed_at else None,
             'participant_review_status':review_status}
-        return {'mode': SCHEMA, 'privacy_contract':self.privacy_contract, 'stage': self.stage, 'depth': self.depth, 'profile': self.profile,
+        result = {'mode': SCHEMA, 'privacy_contract':self.privacy_contract, 'stage': self.stage, 'profile': self.profile,
                 'language':self.context.get('language','en'),
                 'response_options':self.response_options(),
-                'citizen_depth':self.depth if self.profile=='citizen' else None,
-                'depth_selection':deepcopy(self.depth_selection),'depth_history':deepcopy(self.depth_history),
                 'answer_processing': {'status':'retry_required' if self.failed_turn_id else 'ready',
                                       'evidence_id':self.failed_turn_id},
                 'operational_metrics':operational_metrics,
@@ -3535,6 +3538,14 @@ class ChatSession:
                                'evidence_sufficiency': 'unassessed' if educational_exit else (self.suggestion or {}).get('evidence_sufficiency', 'pending_after_new_evidence' if self.initial_results else 'not_judged'),
                                'participant_review': 'provided' if self.participant_review else 'not_provided',
                                'review': (self.participant_review or {}).get('status', 'not_reviewed')}}
+        if self.inference_configuration.get('studio_unified_citizen'):
+            result['interview_policy'] = 'unified_adaptive'
+        else:
+            result.update(depth=self.depth,
+                          citizen_depth=self.depth if self.profile=='citizen' else None,
+                          depth_selection=deepcopy(self.depth_selection),
+                          depth_history=deepcopy(self.depth_history))
+        return result
 
     def export(self):
         progression=self.fn.export(self.profile,self.depth,self.concerns,

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { api } from '@/api'
 
-const sections = ['General Interview Guidelines', 'Interview Workflow', 'Knowledge Base', 'Assessment Methodology', 'Testing Playground', 'Evaluation & Feedback', 'Version Management']
+const sections = ['General Interview Guidelines', 'Interview Workflow', 'Knowledge Base', 'Assessment Methodology', 'Testing', 'Evaluation & Feedback', 'Version Management']
 const sectionGroups = [{ name: 'Design', items: sections.slice(0, 4) }, { name: 'Test', items: sections.slice(4, 6) }, { name: 'Manage', items: sections.slice(6) }]
 const profiles = ['citizen', 'organisational', 'technical']
 const fieldLabels = { general: 'Cross-cutting conversational principles', citizen: 'Citizen conversational principles', organisational: 'Organisational conversational principles', technical: 'Technical conversational principles', evidence: 'Evidence interpretation', assessment: 'Readiness assessment' }
@@ -17,7 +17,7 @@ const interviewToken = ref(''), studioToken = ref(''), csrf = ref(''), authentic
 const busy = ref(false), error = ref(''), notice = ref(''), state = ref(null), config = ref(null), activeConfig = ref(null), selectedVersion = ref('baseline'), snapshot = ref(''), approved = ref(false)
 const preview = ref(null), previewVersion = ref(''), answer = ref(''), questionFeedback = ref(''), feedbackQuestion = ref(''), pending = ref(null)
 const previewContext = ref(null)
-const intendedProfile = ref('citizen'), intendedDepth = ref('short')
+const intendedProfile = ref('citizen')
 const dirty = computed(() => config.value && JSON.stringify(config.value) !== snapshot.value)
 const passing = computed(() => profiles.filter(p => state.value?.previews?.some(x => x.version === selectedVersion.value && x.profile === p && x.release_check_passed && !x.busy)))
 const differences = computed(() => config.value && activeConfig.value ? Object.keys(config.value).filter(k => JSON.stringify(config.value[k]) !== JSON.stringify(activeConfig.value[k])) : [])
@@ -27,6 +27,8 @@ const workflowTitle = computed(() => config.value?.retrieval_enabled ? 'Availabl
 const roadmapLabels = { citizen: 'Citizen', organisational: 'Organisational', technical: 'Technical' }
 const profileLabel = value => ({ citizen: 'Citizen', organisational: 'Organisational', technical: 'Technical' }[value] || 'Not yet established')
 const providerLabel = value => ({ mock: 'Mock scripted responses', local: 'Local model', openai: 'Hosted OpenAI model', anthropic: 'Hosted Anthropic model' }[value] || 'Provider not yet identified')
+const sourceLabel = document => document === 'SRAA Citizen interview example 20min.pdf' ? 'Registered FN citizen example A'
+  : document === 'SRAA Citizen interview example 35min.pdf' ? 'Registered FN citizen example B' : document
 const roadmapStatusLabel = value => ({ applied: 'Saved profile guidance applied', withheld: 'Registered guidance used (edited guidance withheld by permission setting)', baseline: 'Registered baseline guidance used', waiting_for_profile_selection: 'Waiting for participant profile' }[value] || 'Roadmap status not yet available')
 let controller = new AbortController()
 const clone = value => JSON.parse(JSON.stringify(value))
@@ -114,13 +116,13 @@ async function selectVersion(version) {
 async function save() {
   await run(async () => {
     const result = await call('/v1/studio/drafts', 'POST', { configuration: clone(config.value), parent: selectedVersion.value })
-    await refresh(); await load(result.version); notice.value = 'Immutable draft saved. Start a synthetic preview to test this exact version.'
+    await refresh(); await load(result.version); notice.value = 'Saved as an immutable draft. Start an interview to test this version.'
   })
 }
 async function saveAndTest() {
   if (dirty.value) await save()
   if (error.value) return
-  section.value = 'Testing Playground'
+  section.value = 'Testing'
   await startPreview()
 }
 async function hashSource(event, row) {
@@ -143,21 +145,21 @@ async function hashSource(event, row) {
 async function startPreview() {
   await run(async () => {
     if (dirty.value) throw new Error('Save the current draft first.')
-    const result = await call('/v1/studio/previews', 'POST', { version: selectedVersion.value, profile: intendedProfile.value, depth: intendedProfile.value === 'citizen' ? intendedDepth.value : 'short' })
+    const result = await call('/v1/studio/previews', 'POST', { version: selectedVersion.value, profile: intendedProfile.value })
     preview.value = result.session; previewVersion.value = result.methodology_version; previewContext.value = result.preview_context; pending.value = null; answer.value = ''
-    section.value = 'Testing Playground'; await refresh()
+    section.value = 'Testing'; await refresh()
   })
 }
 async function openPreview(row) {
   await run(async () => {
     preview.value = (await call(`/v1/sessions/${row.session_id}`, 'GET', undefined, false)).session
-    previewVersion.value = row.version; previewContext.value = { ...row, roadmap_application: row.roadmap?.roadmap_application || 'waiting_for_profile_selection' }; pending.value = null; answer.value = ''; section.value = 'Testing Playground'
+    previewVersion.value = row.version; previewContext.value = { ...row, roadmap_application: row.roadmap?.roadmap_application || 'waiting_for_profile_selection' }; pending.value = null; answer.value = ''; section.value = 'Testing'
   })
 }
 async function readPreview() {
   if (!preview.value) return
   preview.value = (await call(`/v1/sessions/${preview.value.id}`, 'GET', undefined, false)).session
-  if (previewContext.value && preview.value.chat) previewContext.value = { ...previewContext.value, actual_profile: preview.value.chat.profile, actual_depth: preview.value.chat.depth }
+  if (previewContext.value && preview.value.chat) previewContext.value = { ...previewContext.value, actual_profile: preview.value.chat.profile, interview_policy: preview.value.chat.inference_configuration?.studio_unified_citizen ? 'unified_adaptive' : previewContext.value.interview_policy }
 }
 async function poll(jobId) {
   for (let count = 0; count < 1800 && !controller.signal.aborted; count++) {
@@ -200,6 +202,24 @@ async function send() {
 async function cleaned(confirm) {
   await run(async () => { await perform(confirm ? 'confirm_cleaned' : 'discard_preview', confirm ? { preview_id: preview.value.preview.id } : {}) })
 }
+async function saveCopy() {
+  if (!preview.value) return
+  await run(async () => {
+    const response = await api('sra-assessment', `/v1/sessions/${preview.value.id}/export`, { raw: true, signal: controller.signal })
+    const url = URL.createObjectURL(await response.blob())
+    const link = document.createElement('a'); link.href = url; link.download = 'sraa-interview.jsonl'; link.click()
+    URL.revokeObjectURL(url); notice.value = 'A screened copy was downloaded to this device.'
+  })
+}
+async function withdraw() {
+  if (!preview.value || !window.confirm('Withdraw and delete this interview from the server? This cannot be undone.')) return
+  await run(async () => {
+    await api('sra-assessment', `/v1/sessions/${preview.value.id}`, { method: 'DELETE', raw: true, signal: controller.signal,
+      headers: { 'X-Session-Version': String(preview.value.version) } })
+    preview.value = null; previewContext.value = null; pending.value = null; await refresh()
+    notice.value = 'This interview was withdrawn and deleted from the server.'
+  })
+}
 async function retryPending() {
   if (!pending.value) return
   await run(async () => { const { action, data } = pending.value.body; await perform(action, data); if (action === 'chat_message') answer.value = '' })
@@ -208,7 +228,7 @@ async function sendFeedback() {
   await run(async () => { await perform('chat_question_feedback', { question_id: feedbackQuestion.value, text: questionFeedback.value }); questionFeedback.value = ''; notice.value = 'Feedback recorded separately from readiness evidence.' })
 }
 async function publish(rollback = false) {
-  if (!window.confirm(`${rollback ? 'Restore' : 'Publish'} ${short(selectedVersion.value)} for NEW synthetic interviews? Existing sessions are unchanged.`)) return
+  if (!window.confirm(`${rollback ? 'Restore' : 'Publish'} ${short(selectedVersion.value)} for new eligible interviews? Existing sessions are unchanged.`)) return
   await run(async () => {
     await call('/v1/studio/releases', 'POST', { version: selectedVersion.value, expected_active: state.value.active, reviewed: approved.value, rollback })
     await refresh(); approved.value = false; notice.value = 'Active synthetic methodology updated. Existing interviews remain pinned to their original versions.'
@@ -218,7 +238,7 @@ async function publish(rollback = false) {
 
 <template>
   <main class="studio">
-    <header class="studio-header"><div><p class="eyebrow">IAM-CC · FUTURE NEEDS</p><h1>Methodology Studio</h1><p>Configure, rehearse and review the research instrument.</p></div><button v-if="authenticated" type="button" :disabled="busy" @click="lock">Lock studio</button></header>
+    <header class="studio-header"><div><p class="eyebrow">IAM-CC · FUTURE NEEDS</p><h1>Methodology Studio</h1><p>Configure, test and review the research instrument.</p></div><button v-if="authenticated" type="button" :disabled="busy" @click="lock">Lock studio</button></header>
     <section v-if="!authenticated" class="panel gate">
       <h2>Authorised researchers only</h2><p>Private synthetic testing. Use the credentials supplied by your operator, never a provider API key. Real participant data must not be entered here.</p>
       <form @submit.prevent="unlock">
@@ -240,7 +260,7 @@ async function publish(rollback = false) {
           <template v-else-if="section === sections[1]">
             <p>These three FN-derived profile roadmaps guide adaptive exploration. Stages describe capabilities to explore, topics offer context, and readiness anchors remain the registered assessment criteria. The model may revisit, combine or omit stages; no block is a question schedule or completion gate.</p>
               <label>Profile-specific roadmap<select v-model="selectedRoadmap" @change="selectedMethodStage = 'context'"><option v-for="(label, key) in roadmapLabels" :key="key" :value="key">{{ label }}</option></select></label>
-              <p v-if="selectedRoadmap === 'citizen'">One citizen roadmap applies to both interview depths. Duration changes the amount of optional exploration, not the capabilities assessed or the CRL criteria.</p>
+              <p v-if="selectedRoadmap === 'citizen'">The same adaptive Citizen methodology applies to every interview. The interviewer follows the participant’s knowledge, priorities, experience, evidence and willingness to continue.</p>
               <label class="check"><input v-model="config.roadmap_processing_approvals[selectedRoadmap]" type="checkbox" /> I have separately confirmed that this profile’s source-derived and edited methodological text is authorised for hosted processing.</label><p v-if="!config.roadmap_processing_approvals[selectedRoadmap]">Non-mock inference receives the registered guide for this profile. Mock testing can inspect the edited roadmap. This approval does not change provider data-sharing settings.</p>
               <p><strong>Scientific progression:</strong> indicative stages describe capabilities to explore. Topics are contextual probes. Readiness anchors remain the registered assessment criteria. Stage consideration alone never demonstrates an anchor.</p>
               <div class="roadmap"><nav class="roadmap-stages flowchart" aria-label="Methodological roadmap flowchart"><template v-for="(stage, index) in methodStages" :key="stage.id"><div v-if="index" class="connector" aria-hidden="true"><span></span><b>↓</b></div><div class="roadmap-stage-row" draggable="true" @dragstart="draggedStage = index" @dragend="draggedStage = null" @dragover.prevent @drop.prevent="reorderMethodStage(draggedStage, index)"><button type="button" :class="{ selected: stage.id === methodStage?.id }" :aria-pressed="stage.id === methodStage?.id" @click="selectedMethodStage = stage.id"><b>{{ index + 1 }}. {{ stage.name || stage.id }}</b><small>{{ methodStageOrigin(stage) }} · {{ stage.source.locator }}</small></button><span class="stage-actions"><button type="button" :disabled="index === 0" :aria-label="`Move ${stage.name} earlier`" @click="moveMethodStage(index, -1)">↑</button><button type="button" :disabled="index === methodStages.length - 1" :aria-label="`Move ${stage.name} later`" @click="moveMethodStage(index, 1)">↓</button><button type="button" :disabled="index === 0" :aria-label="`Remove ${stage.name} from draft`" @click="removeMethodStage(index)">×</button></span></div></template><button type="button" @click="addMethodStage">Propose a stage</button></nav>
@@ -256,7 +276,7 @@ async function publish(rollback = false) {
                     <label>Progression guidance<textarea v-model="methodStage.progression_guidance" rows="4" maxlength="1800" /></label>
                     <label>Participant safeguards (one per line)<textarea :value="lines(methodStage.safeguards)" rows="3" @input="setLines(methodStage, 'safeguards', $event)" /></label>
                     <div class="source-note"><strong>Registered assessment links</strong><p v-if="!methodStage.readiness_anchors.length">No stage-specific mapping is registered. Readiness is assessed separately against the official scale.</p><p v-for="anchor in methodStage.readiness_anchors" :key="anchor">{{ anchor }}</p></div>
-                    <div class="source-note"><strong>Source provenance</strong><p>{{ methodStage.source.document }} · SHA-256 {{ methodStage.source.sha256 || 'not applicable to proposed changes' }} · {{ methodStage.source.locator }}</p><small>{{ methodStage.source.origin }}</small><p v-for="source in methodStage.source_references" :key="source.document + source.depth">{{ source.document }} · {{ source.locator }} · {{ source.depth === 'extended' ? 'extended example' : 'registered example' }} · {{ source.sha256 }}</p></div>
+                    <div class="source-note"><strong>Source provenance</strong><p>{{ sourceLabel(methodStage.source.document) }} · SHA-256 {{ methodStage.source.sha256 || 'not applicable to proposed changes' }} · {{ methodStage.source.locator }}</p><small>{{ methodStage.source.origin }}</small><p v-for="source in methodStage.source_references" :key="source.document + source.locator">{{ sourceLabel(source.document) }} · {{ source.locator }} · {{ source.sha256 }}</p></div>
                   </details>
                 </article></div>
           </template>
@@ -273,31 +293,33 @@ async function publish(rollback = false) {
             <button type="button" :disabled="config.passages.length >= 10" @click="config.passages.push(blankPassage())">Add reviewed excerpt</button>
           </template>
           <template v-else-if="section === sections[3]">
-            <p>Evidence review and scoring are separate model operations. Supplemental guidance applies only to its selected operation. Official CRL, ORL and TRL anchors and evidence validation are not editable.</p>
+            <p>Evidence review and scoring are separate model operations. Supplemental guidance applies only to its selected operation. Registered assessment anchors and evidence validation are not editable.</p>
+            <p><strong>Citizen scale provenance:</strong> The two registered FN citizen examples use different wording for several CRL levels. Every new Studio citizen interview uses the unchanged nine-level wording from registered source B as its common provisional scoring basis, pending FN methodological review. The scale texts are not merged or rewritten.</p>
             <label v-for="key in ['evidence','assessment']" :key="key">{{ fieldLabels[key] }}<textarea v-model="config[key]" rows="8" maxlength="3000" /><small>{{ config[key].length }}/3000 characters</small></label>
           </template>
           <template v-else-if="section === sections[4]">
-            <p>Run an owner-bound synthetic interview against the selected saved version. Use fictional answers only. A mock response exercises state and configuration wiring but does not validate hosted-model conversational quality.</p>
-            <div class="two"><label>Participant perspective<select v-model="intendedProfile"><option value="citizen">Citizen</option><option value="organisational">Organisational</option><option value="technical">Technical</option></select></label><label v-if="intendedProfile === 'citizen'">Approximate interview depth<select v-model="intendedDepth"><option value="short">Short · about 20 minutes</option><option value="extended">Extended · about 35 minutes</option></select></label></div>
-            <button class="primary" type="button" :disabled="busy || dirty || !!pending || !!preview?.busy_job" @click="startPreview">Start preview: {{ versionName(selectedVersion) }}</button><small v-if="dirty">Save changes before starting a preview.</small>
-            <div v-if="preview" class="preview"><div class="row"><strong>Preview: {{ versionName(previewVersion) }} · {{ short(previewVersion) }}</strong><button type="button" :disabled="busy" @click="refreshPreview">Refresh preview</button></div>
-              <p><strong>Configured version:</strong> {{ versionName(previewContext?.version || previewVersion) }}. <strong>Intended:</strong> {{ profileLabel(previewContext?.intended_profile) }} · {{ previewContext?.intended_depth === 'extended' ? 'extended depth' : 'short depth' }}. <strong>Established:</strong> {{ profileLabel(preview.chat?.profile) }} · {{ preview.chat?.depth || 'not established' }} depth.</p><p><strong>Methodological guide:</strong> {{ profileLabel(previewRoadmap?.roadmap_id) }} · {{ roadmapStatusLabel(previewRoadmap?.roadmap_application || previewContext?.roadmap_application || 'waiting_for_profile_selection') }}</p><p><strong>Provider:</strong> {{ providerLabel(previewContext?.provider_mode) }}. <strong>Assessment:</strong> {{ preview.chat?.suggestion?.scoring_outcome || preview.chat?.stage || 'Not run' }}</p>
-              <div class="messages" aria-live="polite"><div v-for="m in preview.chat?.messages || []" :key="m.id" :class="['message', m.role]"><small>{{ m.role === 'respondent' ? 'Fictional participant' : 'Interviewer' }}</small><p>{{ m.text }}</p></div></div>
+            <p>Use fictional scenarios only; do not enter real participant information. The interview follows the existing SRAA conversation and assessment lifecycle. Mock responses do not establish hosted-model quality.</p>
+            <label>Participant perspective<select v-model="intendedProfile"><option value="citizen">Citizen</option><option value="organisational">Organisational</option><option value="technical">Technical</option></select></label>
+            <button class="primary" type="button" :disabled="busy || dirty || !!pending || !!preview?.busy_job" @click="startPreview">Start interview: {{ versionName(selectedVersion) }}</button><small v-if="dirty">Save changes before starting an interview.</small>
+            <div v-if="preview" class="preview"><div class="row"><strong>{{ versionName(previewVersion) }} · {{ short(previewVersion) }}</strong><button type="button" :disabled="busy" @click="refreshPreview">Refresh interview</button></div>
+              <p><strong>Methodology version:</strong> {{ versionName(previewContext?.version || previewVersion) }}. <strong>Intended profile:</strong> {{ profileLabel(previewContext?.intended_profile) }}. <strong>Established profile:</strong> {{ profileLabel(preview.chat?.profile) }}.</p><p><strong>Methodological guide:</strong> {{ profileLabel(previewRoadmap?.roadmap_id) }} · {{ roadmapStatusLabel(previewRoadmap?.roadmap_application || previewContext?.roadmap_application || 'waiting_for_profile_selection') }}</p><p><strong>Provider:</strong> {{ providerLabel(previewContext?.provider_mode) }}. <strong>Assessment:</strong> {{ preview.chat?.suggestion?.scoring_outcome || preview.chat?.stage || 'Not run' }}</p>
+              <div class="messages" aria-live="polite"><div v-for="m in preview.chat?.messages || []" :key="m.id" :class="['message', m.role]"><small>{{ m.role === 'respondent' ? 'Participant' : 'Interviewer' }}</small><p>{{ m.text }}</p></div></div>
               <div v-if="preview.chat?.suggestion" class="result"><strong>Provisional result: {{ preview.chat.suggestion.level ?? 'No level' }} · {{ preview.chat.suggestion.status }}</strong><p>{{ preview.chat.suggestion.explanation }}</p></div>
               <div v-if="preview.preview" class="result"><p>Privacy screening requires review of the cleaned text.</p><pre>{{ preview.preview.fields?.text }}</pre><button type="button" :disabled="busy" @click="cleaned(true)">Confirm cleaned text</button> <button type="button" :disabled="busy" @click="cleaned(false)">Discard</button></div>
-              <form v-else-if="preview.chat?.stage !== 'ended'" @submit.prevent="send"><label>Fictional participant response<textarea v-model="answer" maxlength="1800" rows="3" /></label><button class="primary" :disabled="busy || !answer.trim() || !!pending || !!preview.busy_job">Send</button></form>
+              <form v-else-if="preview.chat?.stage !== 'ended'" @submit.prevent="send"><label>Your response<textarea v-model="answer" maxlength="1800" rows="3" /></label><button class="primary" :disabled="busy || !answer.trim() || !!pending || !!preview.busy_job">Send</button></form>
               <button v-if="pending" type="button" :disabled="busy" @click="retryPending">Retry same request safely</button>
+              <details><summary>Conversation options</summary><p>You may ask for clarification, skip, pause, finish or withdraw. Privacy screening remains active.</p><button type="button" :disabled="busy || !!pending || !!preview.busy_job" @click="saveCopy">Download a copy</button> <button type="button" :disabled="busy || !!preview.busy_job" @click="withdraw">Withdraw and delete</button></details>
               <details><summary>Record question-level feedback</summary><form @submit.prevent="sendFeedback"><label>Question<select v-model="feedbackQuestion"><option disabled value="">Select a question</option><option v-for="m in (preview.chat?.messages || []).filter(m => m.question_feedback_eligible)" :key="m.id" :value="m.id">{{ m.text.slice(0, 110) }}</option></select></label><label>Feedback<textarea v-model="questionFeedback" maxlength="1200" rows="3" /></label><button :disabled="busy || !feedbackQuestion || !questionFeedback.trim()">Save feedback</button></form></details>
             </div>
           </template>
           <template v-else-if="section === sections[5]">
-            <p>Retained synthetic previews belonging to this browser only. These diagnostics are not population-level evidence, scientific validation or access to other participants’ records.</p>
+            <p>Saved interviews available to this browser only. These records support methodological review; they are not population-level evidence or scientific validation.</p>
             <button type="button" :disabled="busy" @click="run(refresh)">Refresh evaluation</button>
-            <div v-if="!state.previews.length" class="result">No retained previews. Start a fictional interview in Testing Playground.</div>
+            <div v-if="!state.previews.length" class="result">No saved interviews. Start an interview in Testing.</div>
             <article v-for="row in state.previews" :key="row.session_id" class="result"><div class="row"><strong>{{ versionName(row.version) }} · {{ short(row.version) }} · {{ profileLabel(row.profile) }}</strong><button type="button" :disabled="busy" @click="openPreview(row)">Open interview</button></div><p>{{ row.stage }} · {{ row.scoring_outcome }} · Level {{ row.level ?? '—' }}</p><div class="metrics"><span>Raw responses <b>{{ row.raw_responses }}</b></span><span>Eligible <b>{{ row.eligible_responses }}</b></span><span>Accepted evidence <b>{{ row.accepted_evidence }}</b></span><span>Feedback <b>{{ row.question_feedback_count }}</b></span></div><details v-if="row.methodological_coverage"><summary>Coverage against this interview’s saved roadmap ({{ row.methodological_coverage.stages.length }} stages)</summary><p>{{ row.methodological_coverage.basis }} Unexamined aspects do not imply low readiness.</p><div v-for="stage in row.methodological_coverage.stages" :key="stage.id" class="coverage-stage"><strong>{{ stage.name }}</strong> · {{ stage.status }}<p>{{ stage.coverage_basis }}</p><p v-if="stage.explored_capabilities.length">Registered capabilities explored: {{ stage.explored_capabilities.join(', ') }}</p><p v-if="stage.grounded_evidence_ids.length">Supporting reviewed answer references: {{ stage.grounded_evidence_ids.join(', ') }}</p><p v-if="stage.unexamined_aspects.length">Not mapped or not explored: {{ stage.unexamined_aspects.join(', ') }}</p></div><p>Unresolved readiness boundaries: {{ row.methodological_coverage.unresolved_readiness_boundaries.join('; ') || 'None recorded' }}</p></details><p>{{ row.release_check_passed ? 'Completed release-check preview' : 'Not yet a completed release-check preview' }}</p></article>
           </template>
           <template v-else-if="section === sections[6]">
-            <p>Drafts are immutable. Publish only after reviewing a completed synthetic preview of this exact version for each profile. Publication applies to new synthetic interviews, never ongoing or real participant sessions.</p>
+            <p>Drafts are immutable. Publish only after reviewing a completed interview of this exact version for each profile. Publication applies to new eligible interviews; existing sessions remain pinned to their original versions.</p>
             <label>Load version<select :value="selectedVersion" @change="selectVersion($event.target.value)"><option value="baseline">Registered baseline</option><option v-for="v in state.versions" :key="v.id" :value="v.id" :disabled="!v.compatible">{{ versionName(v.id) }} · {{ short(v.id) }}{{ v.compatible ? '' : ' · needs base review' }}</option></select></label>
             <p><strong>Differences from active version:</strong> {{ differences.length ? differences.join(', ') : 'None' }}</p>
             <div class="result"><strong>Release checks for {{ short(selectedVersion) }}</strong><p v-for="p in profiles" :key="p">{{ passing.includes(p) ? '✓' : '—' }} {{ profileLabel(p) }}</p><label class="check"><input v-model="approved" type="checkbox" /> I have reviewed these methodological changes and their synthetic outcomes (or confirm restoration of a previous approved version).</label><button class="primary" type="button" :disabled="busy || !canPublish" @click="publish(false)">Publish new version</button> <button type="button" :disabled="busy || dirty || !approved || !released || selectedVersion === state.active" @click="publish(true)">Restore released version</button></div>

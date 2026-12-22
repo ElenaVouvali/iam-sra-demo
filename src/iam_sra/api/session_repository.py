@@ -97,7 +97,21 @@ def restore(chat, body):
     if isinstance(saved_inference, dict):
         intended_profile=saved_inference.get('methodology_intended_profile')
         intended_depth=saved_inference.get('methodology_intended_depth')
-        if intended_profile is not None or intended_depth is not None:
+        unified_studio = saved_inference.get('studio_unified_citizen') is True
+        if unified_studio:
+            if intended_profile is not None and intended_profile not in {'citizen','organisational','technical'}:
+                raise ValueError('Persisted FN preview intent is invalid.')
+            chat.inference_configuration['studio_unified_citizen'] = True
+            chat.depth = 'adaptive'
+            if intended_profile is not None:
+                chat.inference_configuration['methodology_intended_profile'] = intended_profile
+            provider_mode = saved_inference.get('provider_mode')
+            model_provider = (getattr(chat, 'model_provenance', None) or {}).get('provider')
+            if provider_mode is not None:
+                if provider_mode not in {'mock','openai','anthropic','local'} or provider_mode != model_provider:
+                    raise ValueError('Persisted FN preview provider identity is invalid.')
+                chat.inference_configuration['provider_mode'] = provider_mode
+        elif intended_profile is not None or intended_depth is not None:
             if (intended_profile not in {'citizen','organisational','technical'}
                     or intended_depth not in {'short','extended'}
                     or (intended_profile!='citizen' and intended_depth!='short')):

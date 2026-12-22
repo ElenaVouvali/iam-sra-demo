@@ -11,7 +11,7 @@ globalThis.document = Object.assign(new Document(), { activeElement: null })
 const { descriptor } = parse(readFileSync(new URL('../src/components/ChatConversation.vue', import.meta.url), 'utf8'))
 const compiled = compileScript(descriptor, { id: 'chat-ui-test', inlineTemplate: true,
  templateOptions: { compilerOptions: { hoistStatic: false } } }).content
-const intro = 'This conversation explores societal readiness for healthcare drone services. The tool will normally suggest a provisional readiness level from your answers and invite you to review it.'
+const intro = 'This conversation explores societal readiness for healthcare drone services. The tool may suggest a provisional readiness level from your answers and invite you to review it.'
 const roles = ['Citizen', 'Organisation or institution', 'Technology expert or researcher'].map((label, i) => ({ value: 'ABC'[i], label }))
 function snapshot(options = roles, resumed = false) {
  return { id: 'synthetic-session', preview: null, chat: { stage: 'conversation', response_options: options,
@@ -77,7 +77,7 @@ async function mount(initial = snapshot(), env = {}) {
 test('participant information precedes free-text conversation without a model request', async () => {
  const ui = await mount()
  try {
-  assert.ok(ui.text().includes(intro)); assert.ok(ui.text().includes('approximately 20-minute pilot estimate')); assert.ok(!ui.byId('chat-message'))
+  assert.ok(ui.text().includes(intro)); assert.ok(ui.text().includes('adapts to your knowledge, priorities, experience and willingness to continue')); assert.ok(!ui.byId('chat-message'))
   await ui.click(ui.button('Continue to the conversation'))
   assert.ok(ui.byId('chat-message')); assert.equal(ui.calls.length, 0)
   assert.equal(ui.all().filter(n => n.props.type === 'radio').length, 0)

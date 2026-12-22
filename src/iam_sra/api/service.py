@@ -118,8 +118,11 @@ class AssessmentService:
             engine = self.adapter.create_chat(state['depth'], state['assisted'], sid)
             methodology = state.get('inference_configuration') or {}
             if methodology.get('methodology_version') is not None:
-                from ..methodology_studio import pin
+                from ..methodology_studio import LEGACY_BASE_IDENTITIES, pin
                 pin(self.adapter, engine, methodology['methodology_version'], methodology.get('methodology_preview', False))
+                historical_base = methodology.get('methodology_base_sha256')
+                if historical_base in LEGACY_BASE_IDENTITIES:
+                    engine.inference_configuration['methodology_base_sha256'] = historical_base
             engine = restore(engine, body)
             pending = body['pending']
             if pending:
@@ -323,6 +326,12 @@ class AssessmentService:
         if mode == 'chat':
             from ..methodology_studio import BASELINE, pin
             store = getattr(self.adapter, 'methodology_store', None)
+            if (store and os.getenv('IAM_SRA_STUDIO_ENABLED') == '1' and engine.synthetic):
+                # All new Studio conversations share one adaptive citizen
+                # policy. Keep the historical short/extended representation
+                # only on sessions created before this flag was introduced.
+                engine.inference_configuration['studio_unified_citizen'] = True
+                engine.depth = 'adaptive'
             if methodology_version is None and store and os.getenv('IAM_SRA_STUDIO_ENABLED') == '1' and engine.synthetic:
                 active = store.active()
                 methodology_version = active if active != BASELINE else None

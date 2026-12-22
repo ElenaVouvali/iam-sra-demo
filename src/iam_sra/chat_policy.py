@@ -87,7 +87,11 @@ def objectives(profile, depth):
     key = flow_key(profile, depth)
     stages = specification()['flows'].get(key, [])
     if not stages: return []
-    source = load_rubrics()[1]['sources'][key]
+    register = load_rubrics()[1]['sources']
+    source_key = 'citizen_extended' if profile == 'citizen' and depth == 'adaptive' else key
+    source = deepcopy(register[source_key])
+    if profile == 'citizen' and depth == 'adaptive':
+        source['document'] = 'Registered FN citizen sources A and B'
     return [{'id':s['id'], 'purpose':s['purpose'],
              'question':s['questions'][0]['canonical_question'],
              'source':{**deepcopy(source), 'locator':s['source_locator'],
@@ -112,7 +116,7 @@ def load_rubrics():
 
 def rubric(bank, profile, depth):
     scales, register = load_rubrics()
-    key = 'citizen_'+depth if profile=='citizen' else profile
+    key = ('citizen_extended' if depth == 'adaptive' else 'citizen_'+depth) if profile=='citizen' else profile
     return {'policy_version': POLICY, 'rubric_version': register['version'],
             'status': 'supplied_example_prototype_pending_partner_review',
             'anchors': deepcopy(scales[key]), 'source': deepcopy(register['sources'][key]),

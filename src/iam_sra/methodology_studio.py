@@ -18,6 +18,12 @@ import sqlite3
 PROFILES = ('citizen', 'organisational', 'technical')
 TEXT_FIELDS = ('general', *PROFILES, 'evidence', 'assessment')
 BASELINE = 'baseline'
+# The version deployed before the unified citizen policy. Content-addressed
+# drafts and pinned sessions remain readable under this exact prior instrument
+# identity; new snapshots bind to the current identity.
+LEGACY_BASE_IDENTITIES = frozenset({
+    '6a61581cb08806e998efc48b8c1836fb88883e27485d735cc8ea21d113902802',
+})
 MAX_VERSIONS = 200
 
 
@@ -59,6 +65,8 @@ def registered_roadmaps():
                                           'locator': stage.get('source_locator', ''), 'origin': 'registered_fn_example',
                                           'depth': 'extended' if source_key == 'citizen_extended' else 'standard'})
                 for question in stage['questions']:
+                    if key == 'citizen' and question['id'] == 'citizen_duration':
+                        continue
                     same = next((row for row in target['questions'] if row['id'] == question['id']), None)
                     if same is None:
                         target['questions'].append({**question, '_source': source, '_depth': source_key})
@@ -67,7 +75,9 @@ def registered_roadmaps():
                                                     '_source': source, '_depth': source_key, '_optional_depth_variant': True})
         rows = []
         for sid in stage_order:
-            merged = stages_by_id[sid]; stage = merged['stage']; source = source_rows[0][1]
+            merged = stages_by_id[sid]; stage = merged['stage']
+            source = next(source for source_key, source, source_stages in source_rows
+                          if any(item['id'] == sid for item in source_stages))
             questions = [{'id': q['id'], 'text': q['canonical_question'],
                           'when': '; '.join(q['when']) if isinstance(q.get('when'), list) else q.get('when', ''),
                           'source_locator': q.get('source_locator', stage.get('source_locator', '')),
@@ -87,7 +97,7 @@ def registered_roadmaps():
                                       for topic in spec.get('topic_suggestions', {}).get(source_key, [])))
                                    if stage['id'] == 'topics' else [],
                          'progression_guidance': (stage.get('optional_followup_guidance', '') +
-                            (' Extended-depth option: explore the additional registered probes here when relevant and welcomed; do not make them mandatory.'
+                            (' Explore the additional registered probes only when contextually relevant and welcomed; do not make them mandatory or repeat established evidence.'
                              if key == 'citizen' and any(q.get('_depth') == 'citizen_extended' for q in merged['questions']) else '')).strip(),
                          'safeguards': [stage['completion']] if stage.get('completion') else [],
                          'readiness_anchors': [],
@@ -283,7 +293,7 @@ class StudioStore:
             row = db.execute('SELECT base, body FROM versions WHERE id=?', (version,)).fetchone()
         if not row:
             raise ValueError('Unknown methodology version.')
-        if row[0] != self.identity():
+        if row[0] != self.identity() and row[0] not in LEGACY_BASE_IDENTITIES:
             raise ValueError('Methodology version belongs to a different base instrument.')
         cfg = json.loads(row[1])
         if digest({'base': row[0], 'configuration': cfg}) != version:
@@ -307,7 +317,8 @@ class StudioStore:
     def history(self):
         base = self.identity()
         with closing(self.connect()) as db:
-            versions = [{'id': row[0], 'parent': row[1], 'created': row[2], 'compatible': row[3] == base}
+            versions = [{'id': row[0], 'parent': row[1], 'created': row[2],
+                         'compatible': row[3] == base or row[3] in LEGACY_BASE_IDENTITIES}
                         for row in db.execute('SELECT id,parent,created,base FROM versions ORDER BY created DESC')]
             releases = [{'version': row[0], 'previous': row[1], 'created': row[2], 'kind': row[3],
                          'checked_profiles': json.loads(row[4])}
@@ -384,7 +395,8 @@ def config_for(adapter, engine):
     if version is None:
         return None
     store = getattr(adapter, 'methodology_store', None)
-    if not store or metadata.get('methodology_base_sha256') != store.identity():
+    if (not store or (metadata.get('methodology_base_sha256') != store.identity()
+                      and metadata.get('methodology_base_sha256') not in LEGACY_BASE_IDENTITIES)):
         raise ValueError('Pinned methodology is unavailable or incompatible.')
     check_runtime(getattr(adapter, 'provider', None))
     if not engine.synthetic:
@@ -470,7 +482,6 @@ def preview_status(chat, store=None):
                               if m.get('role') == 'assistant' and m.get('methodology_context')), {})
     return {'version': chat.inference_configuration.get('methodology_version'),
             'intended_profile': chat.inference_configuration.get('methodology_intended_profile'),
-            'intended_depth': chat.inference_configuration.get('methodology_intended_depth'),
             'roadmap': assistant_context,
             'provider_mode': chat.inference_configuration.get('provider_mode',
                 (getattr(chat, 'model_provenance', None) or {}).get('provider', 'mock')),
@@ -547,30 +558,31 @@ def register_routes(app, manager, owner):
     def studio_preview():
         store = access()
         raw = request.get_json()
-        if (not isinstance(raw, dict) or set(raw) != {'version', 'profile', 'depth'}
+        legacy_depth = isinstance(raw, dict) and set(raw) == {'version', 'profile', 'depth'}
+        if (not isinstance(raw, dict) or set(raw) not in ({'version', 'profile'}, {'version', 'profile', 'depth'})
                 or not isinstance(raw['version'], str)
                 or raw['profile'] not in PROFILES
-                or raw['depth'] not in {'short', 'extended'}
-                or (raw['profile'] != 'citizen' and raw['depth'] != 'short')):
+                or (legacy_depth and (raw['depth'] not in {'short', 'extended'}
+                                      or (raw['profile'] != 'citizen' and raw['depth'] != 'short')))):
             raise APIError('invalid_request')
         try:
             store.get(raw['version'])
-            result = manager.create(owner(), mode='chat', depth=raw['depth'],
+            requested_depth = raw['depth'] if legacy_depth else 'adaptive'
+            result = manager.create(owner(), mode='chat', depth=requested_depth,
                                     methodology_version=raw['version'], methodology_preview=True)
             record = manager._record(result['id'], owner())
             chat = record.engine
             from .api.adapter import chat_session
             chat = chat_session(chat)
             chat.inference_configuration['methodology_intended_profile'] = raw['profile']
-            chat.inference_configuration['methodology_intended_depth'] = raw['depth']
             chat.inference_configuration['provider_mode'] = getattr(manager.adapter.provider, 'name', 'local') if manager.adapter.provider else 'local'
             record.version += 1
             record.view = manager.adapter.present(record.engine, record.id, record.version)
             manager._persist(record)
             return jsonify(session=manager._view(record), methodology_version=raw['version'],
                 preview_context={'version': raw['version'], 'intended_profile': raw['profile'],
-                    'intended_depth': raw['depth'], 'actual_profile': chat.profile,
-                    'actual_depth': chat.depth, 'provider_mode': chat.inference_configuration['provider_mode'],
+                    'actual_profile': chat.profile, 'interview_policy': 'unified_adaptive',
+                    'provider_mode': chat.inference_configuration['provider_mode'],
                     'roadmap_application': 'waiting_for_profile_selection'}), 201
         except ValueError as exc:
             return error_response(exc)
