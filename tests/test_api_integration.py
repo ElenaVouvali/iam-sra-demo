@@ -591,8 +591,20 @@ def test_secure_cookie_mode_and_capacity(make_api):
 
 
 @pytest.mark.presidio_live
-def test_api_real_privacy_resources_context_preview():
+def test_api_real_privacy_resources_context_preview(monkeypatch, tmp_path):
     """Real local detector, synthetic context, real corpus; no inference calls."""
+    # The candidate launcher always supplies a private writable tldextract
+    # cache. Keep this live privacy integration test independent of the host's
+    # potentially read-only default cache, without replacing the real detector.
+    privacy_cache = tmp_path / 'tldextract-cache'
+    privacy_cache.mkdir(mode=0o700)
+    monkeypatch.setenv('TLDEXTRACT_CACHE', str(privacy_cache))
+    # tldextract constructs a module singleton at import time. Earlier API
+    # tests may have imported it before this test's environment was set, so
+    # rebuild that singleton against the private cache and bundled PSL snapshot.
+    import tldextract.tldextract as tldextract_module
+    monkeypatch.setattr(tldextract_module, 'TLD_EXTRACTOR',
+        tldextract_module.TLDExtract(cache_dir=str(privacy_cache), suffix_list_urls=()))
     from iam_sra.privacy import detector
     try:
         detector()

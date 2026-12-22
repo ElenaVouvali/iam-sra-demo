@@ -577,8 +577,8 @@ def register_routes(app, manager, owner):
 
     @app.get('/v1/studio/evaluation')
     def studio_evaluation():
-        access()
-        return jsonify(previews=previews(), scope='retained owner-bound synthetic previews only')
+        store = access()
+        return jsonify(previews=previews(store), scope='retained owner-bound synthetic previews only')
 
     @app.post('/v1/studio/releases')
     def studio_release():
@@ -591,7 +591,7 @@ def register_routes(app, manager, owner):
         # Check current retained previews; never trust a client-supplied pass flag.
         try:
             with manager.lock:
-                profiles = {row['profile'] for row in previews() if row['version'] == raw['version']
+                profiles = {row['profile'] for row in previews(store) if row['version'] == raw['version']
                             and row['release_check_passed'] and not row['busy']}
                 store.activate(raw['version'], raw['expected_active'], checked_profiles=profiles, rollback=raw['rollback'])
             return jsonify(**store.history())

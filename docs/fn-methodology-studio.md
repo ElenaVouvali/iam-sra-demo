@@ -53,6 +53,8 @@ The server is disabled by default. The maintained launcher creates separate owne
 
 Use a separate session database, access credential, private candidate ports, and the project's existing model/provider admission and budget controls. Keep the existing private-source approval rules. For hosted private synthetic inference, the operator must independently verify provider data sharing is disabled and explicit permission exists to send the editable guidance and approved excerpts to the provider, then set `IAM_SRA_STUDIO_REMOTE_APPROVED=1`. The code requires the provider's `synthetic_private` usage mode; complimentary/shared-data and approved-research modes are deliberately refused. `IAM_SRA_STUDIO_REMOTE_APPROVED` is an operator attestation, not a way to alter provider data-sharing settings. A mock/local candidate can run without that flag. Existing local inference does not support the hosted native knowledge-tool loop.
 
+For a hosted Methodology Studio, pass both `--authorise-hosted` and `--authorise-studio-remote`. The second flag is disabled by default and only approves remote Studio guidance processing. It does not grant roadmap, retrieval-source, or scoring-source permission; each remains independently controlled and fail-closed.
+
 Build with `VITE_FN_STUDIO=1`, start the command above in a persistent Liono terminal, and forward port `15625` from your laptop. Read `.runtime/methodology-studio-manual-v5/operator-secrets.json` privately on Liono for `IAM_SRA_SYNTHETIC_ACCESS_TOKEN` and `IAM_SRA_STUDIO_TOKEN`; never paste the file into a ticket or log. Both credentials remain in page memory, not browser storage. The API and UI bind to loopback only. No public tunnel is created.
 
 ```bash

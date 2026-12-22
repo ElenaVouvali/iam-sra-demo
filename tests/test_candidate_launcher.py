@@ -37,3 +37,27 @@ def test_candidate_privacy_cache_is_private_and_runtime_scoped(tmp_path):
     cache.symlink_to(link)
     with pytest.raises(ValueError,match='owner-only'):
         launcher.privacy_cache_path(runtime)
+
+
+def test_hosted_methodology_studio_requires_its_own_explicit_operator_approval():
+    with pytest.raises(ValueError, match='explicit --authorise-studio-remote'):
+        launcher.studio_remote_approval(
+            methodology_studio=True, mode='openai', authorise_hosted=True,
+            authorise_studio_remote=False)
+
+
+def test_explicit_hosted_studio_approval_enables_only_the_studio_gate():
+    assert launcher.studio_remote_approval(
+        methodology_studio=True, mode='openai', authorise_hosted=True,
+        authorise_studio_remote=True) is True
+    assert launcher.studio_remote_approval(
+        methodology_studio=True, mode='mock', authorise_hosted=False,
+        authorise_studio_remote=False) is False
+    with pytest.raises(ValueError, match='--authorise-hosted'):
+        launcher.studio_remote_approval(
+            methodology_studio=True, mode='openai', authorise_hosted=False,
+            authorise_studio_remote=True)
+    with pytest.raises(ValueError, match='requires --methodology-studio'):
+        launcher.studio_remote_approval(
+            methodology_studio=False, mode='openai', authorise_hosted=True,
+            authorise_studio_remote=True)

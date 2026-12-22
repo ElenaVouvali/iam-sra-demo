@@ -40,10 +40,25 @@ def write(path,value):
     with os.fdopen(fd,'w') as stream:json.dump(value,stream)
 
 
+def studio_remote_approval(*, methodology_studio, mode, authorise_hosted,
+                           authorise_studio_remote):
+    """Resolve the explicit operator gate without granting source permissions."""
+    hosted = mode in {'openai', 'anthropic'}
+    if authorise_studio_remote and not methodology_studio:
+        raise ValueError('--authorise-studio-remote requires --methodology-studio.')
+    if authorise_studio_remote and (not hosted or not authorise_hosted):
+        raise ValueError('--authorise-studio-remote also requires hosted mode and --authorise-hosted.')
+    if methodology_studio and hosted and not authorise_studio_remote:
+        raise ValueError('Hosted Methodology Studio requires explicit --authorise-studio-remote approval.')
+    return bool(methodology_studio and hosted and authorise_hosted and authorise_studio_remote)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--mode',choices=['mock','openai','anthropic','local'],default='mock')
     p.add_argument('--authorise-hosted',action='store_true')
+    p.add_argument('--authorise-studio-remote',action='store_true',
+                   help='Explicitly approve sending editable Studio methodology to the hosted provider. Source and profile permissions remain separate.')
     p.add_argument('--approve-profile-scoring',choices=['citizen','organisational','technical','all'],action='append',default=[],
                    help='Explicitly approve hosted profile scoring for this synthetic run. Required source hashes and institutional permissions remain separate.')
     p.add_argument('--full-debug',action='store_true')
@@ -54,6 +69,13 @@ def main():
     p.add_argument('--usage-journal',help='Reuse an existing owner-only aggregate usage journal; requires explicit existing budget limits in the environment.')
     p.add_argument('--check-only',action='store_true')
     a=p.parse_args()
+    try:
+        studio_remote_approved=studio_remote_approval(
+            methodology_studio=a.methodology_studio, mode=a.mode,
+            authorise_hosted=a.authorise_hosted,
+            authorise_studio_remote=a.authorise_studio_remote)
+    except ValueError as exc:
+        p.error(str(exc))
     runtime=(ROOT/a.runtime).resolve()
     if not runtime.is_relative_to(ROOT/'.runtime'):p.error('Keep runtime state in this worktree .runtime directory.')
     runtime.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -120,7 +142,7 @@ def main():
         'IAM_SRA_SESSION_DB':str(runtime/'sessions.sqlite'),'IAM_LLM_USAGE_JOURNAL':str(usage_journal)}
     if a.methodology_studio:
         env.update({'IAM_SRA_STUDIO_ENABLED':'1','IAM_SRA_STUDIO_DB':str(runtime/'methodology.sqlite'),
-                    'IAM_SRA_STUDIO_REMOTE_APPROVED':'0'})
+                    'IAM_SRA_STUDIO_REMOTE_APPROVED':'1' if studio_remote_approved else '0'})
     env['TLDEXTRACT_CACHE']=str(privacy_cache)
     approved=set(a.approve_profile_scoring)
     if 'all' in approved:approved.update({'citizen','organisational','technical'})
