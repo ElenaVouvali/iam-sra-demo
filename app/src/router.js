@@ -8,7 +8,7 @@ const developerRoutes = import.meta.env?.VITE_PUBLIC_PARTNER_BUILD === '1' ? [] 
 ]
 
 const studioRoutes = import.meta.env?.VITE_FN_STUDIO === '1' ? [
-  { path: '/methodology', component: () => import('@/components/MethodologyStudio.vue'), meta: { title: 'Methodology Studio' } },
+  { path: '/configurable', alias: '/methodology', component: () => import('@/components/MethodologyStudio.vue'), meta: { title: 'Configurable SRAA' } },
 ] : []
 
 const routes = [
@@ -59,5 +59,5 @@ router.beforeEach((to, from) => {
 router.afterEach((to) => {
   const tool = to.params.id ? toolById(to.params.id) : null
   const page = tool ? (to.name === 'tool-app' ? `${tool.name} tool` : tool.name) : to.meta.title
-  document.title = page ? `${page} · IAM-SRA | IAM-CC` : 'IAM-SRA | IAM-CC'
+  document.title = page ? `${page} | IAM-CC` : 'IAM-CC'
 })

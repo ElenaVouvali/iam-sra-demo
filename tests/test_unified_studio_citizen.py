@@ -113,11 +113,27 @@ def test_citizen_scale_basis_is_explicit_and_unmodified():
 def test_studio_and_existing_participant_ui_do_not_offer_interview_depth():
     studio = Path('app/src/components/MethodologyStudio.vue').read_text()
     participant = Path('app/src/components/ChatConversation.vue').read_text()
-    assert "'Testing', 'Evaluation & Feedback'" in studio
+    assert "'Chatbot', 'Version Management'" in studio
+    assert 'ChatConversation' in studio and 'studio-version="selectedVersion"' in studio
+    assert 'Save &amp; Test' not in studio and 'Lock studio' not in studio
     assert 'Approximate interview depth' not in studio
     assert 'intendedDepth' not in studio
-    assert 'Your response' in studio
+    assert "'/v1/studio/previews'" in Path('app/src/composables/useAssessment.js').read_text()
     assert 'Fictional participant response' not in studio
     assert 'approximately 20-minute pilot estimate' not in participant
     assert '35-minute' not in participant and '20-minute' not in participant
+
+
+def test_final_studio_navigation_and_chatbot_use_the_selected_version():
+    studio = Path('app/src/components/MethodologyStudio.vue').read_text()
+    router = Path('app/src/router.js').read_text()
+    assessment = Path('app/src/composables/useAssessment.js').read_text()
+    expected = "['General Interview Guidelines', 'Interview Workflow', 'Knowledge Base', 'Assessment Methodology', 'Chatbot', 'Version Management']"
+    assert expected in studio
+    assert "name: 'Design'" in studio and "name: 'Test'" in studio and "name: 'Manage'" in studio
+    assert "path: '/configurable', alias: '/methodology'" in router
+    assert 'studio-version="selectedVersion"' in studio
+    assert "body: { version: options.studioPreview.version, profile: options.studioPreview.profile }" in assessment
+    assert 'Save &amp; Test' not in studio and 'Save draft' not in studio
+    assert 'perform(\'chat_message\'' not in studio
 

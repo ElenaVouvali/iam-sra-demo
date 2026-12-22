@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import sqlite3
 import pytest
 from iam_sra.methodology_studio import (BASELINE, PROFILES, StudioStore, default_config,
-    validate_config, guidance, retrieval_passages, pin, config_for, preview_status, check_runtime)
+    validate_config, guidance, retrieval_passages, pin, config_for, preview_status, check_runtime,
+    remote_roadmap_approved, LEGACY_BASE_IDENTITIES, digest, canonical)
 
 
 @pytest.fixture
@@ -14,6 +15,28 @@ def store(tmp_path):
 
 def changed(**kwargs):
     return {**default_config(), **kwargs}
+
+
+def test_hosted_roadmap_permissions_are_operator_scoped(monkeypatch):
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED', '1')
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES', 'citizen,organisational,technical')
+    assert all(remote_roadmap_approved(profile) for profile in PROFILES)
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES', 'citizen,technical')
+    assert remote_roadmap_approved('citizen')
+    assert not remote_roadmap_approved('organisational')
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED', '0')
+    assert not any(remote_roadmap_approved(profile) for profile in PROFILES)
+
+
+def test_reviewed_candidate_drafts_remain_readable_after_base_change(store):
+    prior = '69f6dbe24e5218b4c6e762e0d4b25e01bb2c0be70758eaac8be7f0d4114d07d7'
+    cfg = default_config()
+    version = digest({'base': prior, 'configuration': cfg})
+    with sqlite3.connect(store.path) as db:
+        db.execute('INSERT INTO versions(id,parent,created,base,body) VALUES(?,?,?,?,?)',
+                   (version, BASELINE, '2026-12-22T00:00:00Z', prior, canonical(cfg)))
+    assert prior in LEGACY_BASE_IDENTITIES
+    assert store.get(version) == cfg
 
 
 def test_immutable_versions_and_reopen(store):

@@ -292,7 +292,7 @@ def test_duration_depth_does_not_change_registered_scoring_inputs():
     assert rubric(bank, 'citizen', 'extended')['anchors'] == extended_before
 
 
-def test_external_provider_does_not_receive_edited_roadmap_without_explicit_source_permission():
+def test_external_provider_roadmap_permission_comes_from_operator_scope_not_draft_flags(monkeypatch):
     from types import SimpleNamespace as NS
     from iam_sra.methodology_studio import default_config
     captured=[]
@@ -306,9 +306,41 @@ def test_external_provider_does_not_receive_edited_roadmap_without_explicit_sour
     request={'profile':'citizen','depth':'short','scope':{},'conversation':[{'role':'user','content':'A fictional test response.'}]}
     client.natural_turn(request)
     assert all(row['purpose']!='Do not send without approval.' for row in captured[0]['guide']['roadmap'])
-    cfg['roadmap_processing_approvals']['citizen']=True
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED','1')
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES','citizen')
     client.natural_turn(request)
     assert captured[1]['guide']['roadmap'][1]['purpose']=='Do not send without approval.'
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES','technical')
+    client.natural_turn({**request,'profile':'organisational'})
+    assert all(row['purpose']!='Do not send without approval.' for row in captured[2]['guide']['roadmap'])
+
+
+def test_authorised_operator_scope_sends_each_edited_profile_guide_to_interviewer(monkeypatch):
+    from types import SimpleNamespace as NS
+    from iam_sra.methodology_studio import default_config
+    captured=[]
+    provider=NS(name='openai',model='fixture-model',generate=lambda system,prompt,**kwargs:
+                (captured.append(json.loads(prompt)) or Generation(json.dumps(wire()))))
+    client=ConversationClient(provider=provider)
+    cfg=default_config()
+    edits={'citizen':'Citizen edit reaches hosted interviewer.',
+           'organisational':'Organisation edit reaches hosted interviewer.',
+           'technical':'Technology edit reaches hosted interviewer.'}
+    for profile,text in edits.items():
+        cfg['roadmaps'][profile]['stages'][1]['purpose']=text
+    client.methodology_config=cfg
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED','1')
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES','citizen,organisational,technical')
+    for profile in edits:
+        client.natural_turn({'profile':profile,'depth':'adaptive','scope':{},
+            'conversation':[{'role':'user','content':'A fictional test response.'}]})
+    for profile,text in edits.items():
+        guide=captured[list(edits).index(profile)]['guide']
+        assert guide['roadmap_application']=='applied'
+        assert guide['roadmap_id']==profile
+        assert guide['roadmap'][1]['purpose']==text
+        assert all(other==profile or all(row['purpose']!=edits[other] for row in guide['roadmap'])
+                   for other in edits)
 
 
 def test_invalid_or_unsupported_focus_never_changes_fn_coverage():

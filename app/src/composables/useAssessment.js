@@ -75,10 +75,20 @@ export function useAssessment(options = {}) {
     if (data.inference?.mode === 'on_demand' && !inferenceTimer) {
       inferenceTimer = setInterval(refreshInferenceStatus, 3000)
     }
-    const last = data.sessions.filter((s) => (s.mode || 'legacy') === (options.mode || 'legacy')).at(-1)
+    const last = options.studioPreview?.sessionId
+      ? { id: options.studioPreview.sessionId }
+      : options.studioPreview ? null : data.sessions.filter((s) => (s.mode || 'legacy') === (options.mode || 'legacy')).at(-1)
     if (last) {
       const result = await api(TOOL, `/v1/sessions/${last.id}`, { signal })
       accept(result.session, signal, mine)
+    } else if (options.studioPreview) {
+      const { session } = await api(TOOL, '/v1/studio/previews', {
+        method: 'POST',
+        body: { version: options.studioPreview.version, profile: options.studioPreview.profile },
+        headers: { Authorization: `Bearer ${options.studioPreview.token}`, 'X-CSRF-Token': csrf },
+        signal,
+      })
+      accept(session, signal, mine)
     }
     return data
   })
@@ -87,7 +97,11 @@ export function useAssessment(options = {}) {
     const headers = { 'X-CSRF-Token': csrf }
     try {
       if (kind === 'new') {
-        const result = await api(TOOL, '/v1/sessions', { method: 'POST', body: options, headers, signal })
+        const result = options.studioPreview
+          ? await api(TOOL, '/v1/studio/previews', { method: 'POST',
+            body: { version: options.studioPreview.version, profile: options.studioPreview.profile },
+            headers: { ...headers, Authorization: `Bearer ${options.studioPreview.token}` }, signal })
+          : await api(TOOL, '/v1/sessions', { method: 'POST', body: options, headers, signal })
         if (mine === epoch && !signal.aborted) { expired.value = false; ended.value = false; logicalAction=null;saveState.value='saved' }
         accept(result.session, signal, mine)
       } else if (kind === 'refresh') {

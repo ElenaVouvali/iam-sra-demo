@@ -3,10 +3,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AccessGate from '@/components/AccessGate.vue'
 import { useAssessment } from '@/composables/useAssessment'
 const emit=defineEmits(['session-change'])
-const props = defineProps({ developer: Boolean })
+const props = defineProps({ developer: Boolean, studioVersion: String, studioProfile: String, studioToken: String, studioSessionId: String })
+const studioMode = computed(() => Boolean(props.studioToken && props.studioVersion && props.studioProfile))
 const partnerReview = import.meta.env?.VITE_PARTNER_REVIEW === '1'
 const reviewPanelOpen=ref(false), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
-const flow = useAssessment({ mode: 'chat', depth: 'short', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
+const flow = useAssessment(studioMode.value
+ ? { mode: 'chat', studioPreview: { version: props.studioVersion, profile: props.studioProfile, token: props.studioToken, sessionId: props.studioSessionId || null } }
+ : { mode: 'chat', depth: 'adaptive', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
 const { session, capabilities, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
 defineExpose({refreshSession:()=>flow.act('refresh')})
 const chat = computed(() => session.value?.chat)
@@ -228,13 +231,14 @@ onMounted(start)
 </script>
 
 <template>
- <AccessGate v-if="!authenticated" :external-error="expired ? 'This interview has expired. Enter a valid access credential to continue.' : ''" @ready="start" />
+ <AccessGate v-if="!studioMode && !authenticated" :external-error="expired ? 'This interview has expired. Enter a valid access credential to continue.' : ''" @ready="start" />
  <article v-else class="chat-workspace" data-testid="chat-conversation">
   <header class="chat-topbar">
    <div><h1>Let's talk about drones</h1><p>AI-assisted conversation · your experience and what matters to you</p></div>
    <nav class="session-controls" aria-label="Session controls">
     <span class="save-status" role="status" aria-live="polite">{{ saveStatusText }}</span>
-    <button class="btn secondary sm" :disabled="!session || working" @click="save">Save copy</button>
+    <button v-if="partnerReview" class="btn secondary sm" type="button" :aria-expanded="reviewPanelOpen" @click="reviewPanelOpen=!reviewPanelOpen">{{ reviewPanelOpen ? 'Close feedback' : 'Feedback' }}</button>
+    <button v-if="!studioMode" class="btn secondary sm" :disabled="!session || working" @click="save">Save copy</button>
    </nav>
   </header>
   <div class="chat-stage" :class="{'with-feedback':partnerReview && reviewPanelOpen}">

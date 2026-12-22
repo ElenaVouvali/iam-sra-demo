@@ -237,7 +237,7 @@ class ConversationClient(LLMTransport):
         self.last_metrics['retrieval_calls'] = 0
         self._natural_collection = collection
         self._natural_system = (ROOT / 'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8')
-        from .methodology_studio import guidance, retrieval_passages
+        from .methodology_studio import guidance, remote_roadmap_approved, retrieval_passages
         studio = getattr(self, 'methodology_config', None)
         self._natural_system = guidance(self._natural_system, studio, 'interviewer', request.get('profile'))
         retrieval_enabled = studio is None or studio['retrieval_enabled']
@@ -247,8 +247,7 @@ class ConversationClient(LLMTransport):
         profile = request.get('profile')
         roadmap_key = profile
         hosted_provider = self.provider is None or getattr(self.provider, 'name', '') not in {'mock'}
-        roadmap_approved = (not hosted_provider or studio is None
-                            or studio.get('roadmap_processing_approvals', {}).get(roadmap_key, False))
+        roadmap_approved = not hosted_provider or studio is None or remote_roadmap_approved(roadmap_key)
         selected_roadmaps = studio.get('roadmaps') if studio and roadmap_approved else None
         if profile:
             guide = methodological_guide(profile, request.get('depth', 'short'),

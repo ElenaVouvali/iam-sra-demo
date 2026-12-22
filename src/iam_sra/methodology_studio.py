@@ -23,6 +23,9 @@ BASELINE = 'baseline'
 # identity; new snapshots bind to the current identity.
 LEGACY_BASE_IDENTITIES = frozenset({
     '6a61581cb08806e998efc48b8c1836fb88883e27485d735cc8ea21d113902802',
+    # 8d/629 reviewed private candidate; retained drafts and preview sessions
+    # stay readable after operator-scoped roadmap permissions and UI wiring.
+    '69f6dbe24e5218b4c6e762e0d4b25e01bb2c0be70758eaac8be7f0d4114d07d7',
 })
 MAX_VERSIONS = 200
 
@@ -419,6 +422,13 @@ def config_for(adapter, engine):
     if not engine.synthetic:
         raise ValueError('Studio configuration is not approved for real participants.')
     return store.get(version)
+
+
+def remote_roadmap_approved(profile):
+    """Operator-controlled profile scope; draft flags never grant provider permission."""
+    if os.getenv('IAM_SRA_STUDIO_REMOTE_APPROVED') != '1' or profile not in PROFILES:
+        return False
+    return profile in set(filter(None, os.getenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES', '').split(',')))
 
 
 def guidance(system, cfg, stage, profile=None):

@@ -59,6 +59,8 @@ def main():
     p.add_argument('--authorise-hosted',action='store_true')
     p.add_argument('--authorise-studio-remote',action='store_true',
                    help='Explicitly approve sending editable Studio methodology to the hosted provider. Source and profile permissions remain separate.')
+    p.add_argument('--approve-studio-roadmap',choices=['citizen','organisational','technical'],action='append',default=[],
+                   help='Operator-approved profile roadmap scope for hosted Studio interviews. Repeat per authorised profile.')
     p.add_argument('--approve-profile-scoring',choices=['citizen','organisational','technical','all'],action='append',default=[],
                    help='Explicitly approve hosted profile scoring for this synthetic run. Required source hashes and institutional permissions remain separate.')
     p.add_argument('--full-debug',action='store_true')
@@ -76,6 +78,8 @@ def main():
             authorise_studio_remote=a.authorise_studio_remote)
     except ValueError as exc:
         p.error(str(exc))
+    if a.approve_studio_roadmap and (not a.methodology_studio or not studio_remote_approved):
+        p.error('--approve-studio-roadmap requires the hosted Studio remote-processing approval.')
     runtime=(ROOT/a.runtime).resolve()
     if not runtime.is_relative_to(ROOT/'.runtime'):p.error('Keep runtime state in this worktree .runtime directory.')
     runtime.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -142,7 +146,8 @@ def main():
         'IAM_SRA_SESSION_DB':str(runtime/'sessions.sqlite'),'IAM_LLM_USAGE_JOURNAL':str(usage_journal)}
     if a.methodology_studio:
         env.update({'IAM_SRA_STUDIO_ENABLED':'1','IAM_SRA_STUDIO_DB':str(runtime/'methodology.sqlite'),
-                    'IAM_SRA_STUDIO_REMOTE_APPROVED':'1' if studio_remote_approved else '0'})
+                    'IAM_SRA_STUDIO_REMOTE_APPROVED':'1' if studio_remote_approved else '0',
+                    'IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES':','.join(sorted(set(a.approve_studio_roadmap)))})
     env['TLDEXTRACT_CACHE']=str(privacy_cache)
     approved=set(a.approve_profile_scoring)
     if 'all' in approved:approved.update({'citizen','organisational','technical'})
