@@ -19,7 +19,10 @@ HOP_BY_HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authoriza
               'transfer-encoding', 'upgrade', 'content-length', 'server', 'date'}
 REQUEST_HEADERS = {'authorization', 'content-type', 'accept', 'accept-language', 'cookie', 'origin',
                    'x-csrf-token', 'x-session-version', 'sec-fetch-site'}
-MAX_BODY = 32768
+# Keep the same bounded limit as the API. Methodology drafts include the
+# source-grounded roadmap configuration and may be about 100 KiB; the API then
+# applies its stricter 120 KiB canonical configuration contract.
+MAX_BODY = 160 * 1024
 
 
 def target(tool):

@@ -126,3 +126,19 @@ def test_proxy_cluster_and_host_target_compatibility(proxy, monkeypatch):
     monkeypatch.setenv('IAM_SRA_API_TARGET', 'https://credentials:secret@forbidden.invalid')
     with pytest.raises(ValueError):
         module.target('sra-assessment')
+
+
+def test_proxy_accepts_bounded_source_grounded_methodology_draft(proxy, monkeypatch, tmp_path):
+    from iam_sra.methodology_studio import BASELINE, StudioStore, default_config
+    client, _, manager = proxy
+    monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
+    monkeypatch.setenv('IAM_SRA_STUDIO_ENABLED', '1')
+    studio_token = 'synthetic-methodology-studio-token-32-characters'
+    monkeypatch.setenv('IAM_SRA_STUDIO_TOKEN', studio_token)
+    manager.adapter.methodology_store = StudioStore(tmp_path / 'private' / 'methodology.sqlite', identity=lambda: 'proxy-test-base')
+    bootstrap = client.get('/api/sra-assessment/v1/capabilities')
+    response = client.post('/api/sra-assessment/v1/studio/drafts',
+        headers={'Authorization': 'Bearer ' + studio_token, 'X-CSRF-Token': bootstrap.json()['csrf_token']},
+        json={'configuration': default_config(), 'parent': BASELINE})
+    assert response.status_code == 201, response.text
+    assert len(response.json()['version']) == 64
