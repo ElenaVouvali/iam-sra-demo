@@ -405,6 +405,12 @@ def require_safe_data(value, *, screening_receipts=None):
             )
             chat_schema_reference = (item in {'iam-sra-chat-1.0.0', 'iam-sra-chat-1.1.0', 'iam-sra-chat-1.2.0', 'iam-sra-chat-2.0.0'} and path in {
                 'root.mode','root.schema_version','root.chat.mode','root.conversation.mode','root.conversation.schema_version'})
+            # This exact assessment handoff marker is emitted by the controller
+            # into the message-act field. The pinned NLP model can tag the
+            # machine label as PERSON. It is not respondent content; keep the
+            # exemption out of message text and all other fields.
+            generated_handoff_act = (re.fullmatch(r'root\.(?:chat\.messages|user\.transcript)\[\d+\]\.act', path) is not None
+                and item == 'assessment_handoff')
             # The research serializer generates these exact version fields.
             # Ordinary answer text and other values stay screened.
             research_schema_reference = (path, item) in {
@@ -515,7 +521,7 @@ def require_safe_data(value, *, screening_receipts=None):
                     exposure_base+r'\.(?:information_exposures|supplied_information)\[\d+\]\.id',
                     r'root\.turns\[\d+\]\.controller_execution\.postcondition\.exposure_id',
                 )))
-            if item not in reviewed_bibliographic_values() and not assessment_reference and not chat_schema_reference and not research_schema_reference and not trace_schema_reference and not generated_chat_message_reference and not generated_request_evidence_reference and not generated_exposure_reference and not generated_digest and not generated_claim_reference and not generated_request_id and not generated_preview_id and not generated_session_id and not generated_completion_id and not readiness_cell_reference and not readiness_review_reference and not questionnaire_module_reference and not generated_fn_anchor_reference and not generated_fn_review_message and not generated_fn_wording_reference:
+            if item not in reviewed_bibliographic_values() and not assessment_reference and not chat_schema_reference and not generated_handoff_act and not research_schema_reference and not trace_schema_reference and not generated_chat_message_reference and not generated_request_evidence_reference and not generated_exposure_reference and not generated_digest and not generated_claim_reference and not generated_request_id and not generated_preview_id and not generated_session_id and not generated_completion_id and not readiness_cell_reference and not readiness_review_reference and not questionnaire_module_reference and not generated_fn_anchor_reference and not generated_fn_review_message and not generated_fn_wording_reference:
                 strings.append((item,path))
         elif isinstance(item, dict):
             for key, val in item.items():

@@ -590,6 +590,18 @@ def test_secure_cookie_mode_and_capacity(make_api):
     assert response.status_code == 503 and response.json['error']['code'] == 'capacity'
 
 
+def test_developer_trace_is_unavailable_without_explicit_full_debug(make_api, monkeypatch):
+    monkeypatch.setenv('IAM_CHAT_ENV', 'development')
+    monkeypatch.setenv('IAM_CHAT_DEV_TRACE_ENABLED', '0')
+    token = 'synthetic-only-private-diagnostic-token-000000000000'
+    monkeypatch.setenv('IAM_CHAT_DEV_TRACE_TOKEN', token)
+    app, _service = make_api()
+    browser = Browser(app)
+    response = browser.client.get('/v1/dev/sessions/example/trace', headers={
+        'Authorization': 'Bearer ' + token})
+    assert response.status_code == 404
+
+
 @pytest.mark.presidio_live
 def test_api_real_privacy_resources_context_preview(monkeypatch, tmp_path):
     """Real local detector, synthetic context, real corpus; no inference calls."""

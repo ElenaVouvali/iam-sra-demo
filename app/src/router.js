@@ -7,20 +7,26 @@ const developerRoutes = import.meta.env?.VITE_PUBLIC_PARTNER_BUILD === '1' ? [] 
   { path: '/dev/chat', alias:'/dev', component: () => import('@/components/DeveloperInspector.vue'), meta: { title:'Developer inspector', chat:true } },
 ]
 
-const studioRoutes = import.meta.env?.VITE_FN_STUDIO === '1' ? [
-  { path: '/configurable', alias: '/methodology', component: () => import('@/components/MethodologyStudio.vue'), meta: { title: 'Configurable SRAA' } },
+const configurableBuild = import.meta.env?.VITE_FN_STUDIO === '1'
+const studioRoutes = configurableBuild ? [
+  { path: '/', redirect: '/configurable' },
+  { path: '/chat', alias: '/iam-sra-fn-review', redirect: '/configurable' },
+  { path: '/methodology', redirect: '/configurable' },
+  { path: '/configurable', component: () => import('@/components/MethodologyStudio.vue'), meta: { title: 'Configurable SRAA' } },
 ] : []
 
 const routes = [
   ...developerRoutes,
   ...studioRoutes,
-  { path: '/chat', alias: '/iam-sra-fn-review', name: 'chat', component: () => import('@/components/ChatConversation.vue'), meta: { title: "Let's talk about drones", chat: true } },
+  ...(!configurableBuild ? [
+    { path: '/chat', alias: '/iam-sra-fn-review', name: 'chat', component: () => import('@/components/ChatConversation.vue'), meta: { title: "Let's talk about drones", chat: true } },
+  ] : []),
   { path: '/tools/sra-assessment/app', redirect: '/chat' },
   // Old bookmarks now enter the supported conversational tool. The legacy
   // assessment UI is retired; its shared API capabilities remain available.
   { path: '/legacy', redirect: '/chat' },
   { path: '/privacy', component: () => import('@/pages/Privacy.vue'), meta: { title: 'Privacy' } },
-  { path: '/', name: 'home', component: () => import('@/pages/Home.vue'), meta: { title: null } },
+  ...(!configurableBuild ? [{ path: '/', name: 'home', component: () => import('@/pages/Home.vue'), meta: { title: null } }] : []),
   { path: '/tools/:id', name: 'tool', component: () => import('@/pages/ToolDetail.vue'),
     beforeEnter: (to) => (toolById(to.params.id) ? true : { name: 'not-found', params: { path: to.path.slice(1).split('/') } }) },
   { path: '/tools/:id/app', name: 'tool-app', component: () => import('@/pages/ToolApp.vue'),

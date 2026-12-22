@@ -54,6 +54,11 @@ def studio_remote_approval(*, methodology_studio, mode, authorise_hosted,
     return bool(methodology_studio and hosted and authorise_hosted and authorise_studio_remote)
 
 
+def developer_trace_enabled(full_debug):
+    """Keep developer routes absent from ordinary and public partner runs."""
+    return '1' if full_debug else '0'
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--mode',choices=['mock','openai','anthropic','local'],default='mock')
@@ -141,7 +146,7 @@ def main():
     if len(set(keys.values()))!=len(keys) or any(len(v)<32 for v in keys.values()):p.error('Use distinct strong credentials.')
     if credentials_updated:write(secrets_path,keys)
     env={**os.environ,**keys,'PYTHONPATH':str(ROOT/'src'),'IAM_LLM_PROVIDER':a.mode,
-        'IAM_CHAT_ENV':'development','IAM_CHAT_DEV_TRACE_ENABLED':'1',
+        'IAM_CHAT_ENV':'development','IAM_CHAT_DEV_TRACE_ENABLED':developer_trace_enabled(a.full_debug),
         'IAM_CHAT_DEV_TRACE_DETAIL':'full_synthetic' if a.full_debug else 'metadata',
         'IAM_CHAT_SYNTHETIC_REHEARSAL':'1','IAM_SRA_HOSTED_SYNTHETIC_OPT_IN':'1',
         'IAM_SRA_ON_DEMAND_GPU':'0','IAM_SRA_ARCHITECTURE_V2':'1','IAM_CHAT_INTERVIEW_STRATEGY':'model_led_fn',

@@ -1,7 +1,7 @@
 """Bounded recogniser coverage; synthetic names/addresses, no personal data."""
 from copy import deepcopy
 import pytest
-from iam_sra.privacy import PrivacyError, require_clean, contextual_findings
+from iam_sra.privacy import PrivacyError, require_clean, require_safe_data, contextual_findings
 
 ADDRESSES=[
  'I live at 42 example street.', 'I live at 42 EXAMPLE STREET.',
@@ -99,3 +99,19 @@ def test_uuid_person_false_positive_does_not_disable_contextual_secret_blocking(
     from iam_sra.privacy import require_safe_data
     require_safe_data({'session_id':uuid,'state':'complete'})
     with pytest.raises(PrivacyError):require_clean('My password is '+uuid)
+
+
+def test_generated_assessment_handoff_act_is_metadata_but_same_text_is_screened(monkeypatch):
+    from iam_sra.privacy import Finding
+    marker='assessment_handoff'
+    class HandoffLabelDetector:
+        def analyze(self,*,text,**kwargs):
+            start=text.find(marker)
+            return [] if start<0 else [Finding('PERSON',start,start+len(marker))]
+    monkeypatch.setattr('iam_sra.privacy.detector',lambda:HandoffLabelDetector())
+    require_safe_data({'chat':{'messages':[{'act':marker}]}})
+    require_safe_data({'user':{'transcript':[{'act':marker}]}})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'chat':{'messages':[{'text':marker}]}})
+    with pytest.raises(PrivacyError):
+        require_safe_data({'user':{'transcript':[{'text':marker}]}})

@@ -157,7 +157,10 @@ def test_final_studio_navigation_and_chatbot_use_the_selected_version():
     expected = "['General Interview Guidelines', 'Interview Workflow', 'Knowledge Base', 'Assessment Methodology', 'Chatbot', 'Version Management']"
     assert expected in studio
     assert "name: 'Design'" in studio and "name: 'Test'" in studio and "name: 'Manage'" in studio
-    assert "path: '/configurable', alias: '/methodology'" in router
+    assert "path: '/configurable', component:" in router
+    assert "{ path: '/', redirect: '/configurable' }" in router
+    assert "{ path: '/chat', alias: '/iam-sra-fn-review', redirect: '/configurable' }" in router
+    assert "{ path: '/methodology', redirect: '/configurable' }" in router
     assert 'studio-version="selectedVersion"' in studio
     assert "? { version: options.studioPreview.version, profile: options.studioPreview.profile }" in assessment
     assert ": { version: options.studioPreview.version }" in assessment
@@ -166,6 +169,9 @@ def test_final_studio_navigation_and_chatbot_use_the_selected_version():
     assert 'intendedProfile' not in studio
     assert 'v-if="chatOpen"' in studio
     assert 'Start new interview' in studio and 'Saved interviews' in studio
+    chat = Path('app/src/components/ChatConversation.vue').read_text()
+    assert "depth: 'adaptive'" not in chat
+    assert "{ mode: 'chat', assisted:" in chat
     assert 'methodStage.guidance' in studio
     assert 'config.retrieval_enabled" type="checkbox"' not in studio
     for obsolete in ('IAM-CC</p>', 'The same adaptive Citizen methodology applies', 'Hosted-use approval',

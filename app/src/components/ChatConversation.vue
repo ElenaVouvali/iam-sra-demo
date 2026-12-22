@@ -9,7 +9,7 @@ const partnerReview = import.meta.env?.VITE_PARTNER_REVIEW === '1'
 const reviewPanelOpen=ref(false), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
 const flow = useAssessment(studioMode.value
  ? { mode: 'chat', studioPreview: { version: props.studioVersion, profile: props.studioProfile || null, token: props.studioToken, sessionId: props.studioSessionId || null } }
- : { mode: 'chat', depth: 'adaptive', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
+ : { mode: 'chat', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
 const { session, capabilities, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
 defineExpose({refreshSession:()=>flow.act('refresh')})
 const chat = computed(() => session.value?.chat)

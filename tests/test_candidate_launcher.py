@@ -61,3 +61,8 @@ def test_explicit_hosted_studio_approval_enables_only_the_studio_gate():
         launcher.studio_remote_approval(
             methodology_studio=False, mode='openai', authorise_hosted=True,
             authorise_studio_remote=True)
+
+
+def test_developer_diagnostics_are_off_unless_full_debug_is_explicit():
+    assert launcher.developer_trace_enabled(False) == '0'
+    assert launcher.developer_trace_enabled(True) == '1'
