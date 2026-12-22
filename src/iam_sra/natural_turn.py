@@ -161,7 +161,9 @@ def run_turn(chat, text, client, indicator_client=None, score_client=None,
                 chat.routing_events.append({'event':'citizen_depth_selected_without_question',
                     'depth':chat.depth,'readiness_inferred':False})
         nodes = chat.fn.nodes(chat.profile, chat.depth)
-        first = next((node for node in nodes if node.get('id') not in {'perspective'}), None)
+        first = next((node for node in nodes if node.get('id') not in {'perspective'}
+                      and not (chat.inference_configuration.get('studio_unified_citizen')
+                               and node.get('response_type') == 'citizen_depth')), None)
         if first:
             chat.objective = first['id']
     if update.get('city') and chat.profile == 'citizen':

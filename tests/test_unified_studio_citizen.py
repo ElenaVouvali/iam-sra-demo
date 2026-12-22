@@ -51,6 +51,8 @@ def test_new_studio_preview_uses_unified_policy_and_legacy_drafts_remain_readabl
         assert 'depth' not in response.json['session']['chat']
         assert 'citizen_depth' not in response.json['session']['chat']
         assert response.json['session']['chat']['stage'] == 'conversation'
+        introduction = next(row['text'] for row in chat.messages if row.get('act') == 'introduction')
+        assert '20-minute' not in introduction and '35-minute' not in introduction
         assert response.json['session']['preview'] is None
         assert 'chat_message' in response.json['session']['allowed_actions']
         assert not any(row.get('response_type') == 'citizen_depth'
@@ -76,6 +78,30 @@ def test_new_studio_preview_uses_unified_policy_and_legacy_drafts_remain_readabl
         assert historical.view()['depth'] == 'short'
     finally:
         manager.close()
+
+
+def test_studio_citizen_context_update_skips_historical_depth_prompt():
+    from iam_sra.chat_session import ChatSession
+    from iam_sra.natural_turn import run_turn
+    from test_architecture_records import bank
+
+    chat = ChatSession(bank(), 'adaptive', True)
+    chat.architecture_v2 = True
+    chat.inference_configuration['studio_unified_citizen'] = True
+    class Client:
+        _natural_request = {'guide': {}}
+        last_metrics = {'generation_calls': 1}
+        knowledge_sources = {}
+        def natural_turn(self, request, collection=None):
+            quote = 'I choose the citizen perspective.'
+            return {'reply': 'Thank you. What would you like to discuss?', 'action': 'continue', 'focus': None,
+                    'context_update': {'perspective': 'citizen', 'perspective_explicit': True, 'perspective_quote': quote}}
+
+    run_turn(chat, 'I choose the citizen perspective.', Client())
+    assert chat.profile == 'citizen'
+    assert chat.objective != 'citizen_duration'
+    assert not any('short or extended' in row.get('text', '').lower() for row in chat.messages)
+    assert chat.respondent_messages()[-1]['text'] == 'I choose the citizen perspective.'
 
 
 def test_studio_store_accepts_only_the_reviewed_pre_unification_identity(tmp_path):
@@ -133,7 +159,16 @@ def test_final_studio_navigation_and_chatbot_use_the_selected_version():
     assert "name: 'Design'" in studio and "name: 'Test'" in studio and "name: 'Manage'" in studio
     assert "path: '/configurable', alias: '/methodology'" in router
     assert 'studio-version="selectedVersion"' in studio
-    assert "body: { version: options.studioPreview.version, profile: options.studioPreview.profile }" in assessment
+    assert "? { version: options.studioPreview.version, profile: options.studioPreview.profile }" in assessment
+    assert ": { version: options.studioPreview.version }" in assessment
     assert 'Save &amp; Test' not in studio and 'Save draft' not in studio
     assert 'perform(\'chat_message\'' not in studio
+    assert 'intendedProfile' not in studio
+    assert 'v-if="chatOpen"' in studio
+    assert 'Start new interview' in studio and 'Saved interviews' in studio
+    assert 'methodStage.guidance' in studio
+    assert 'config.retrieval_enabled" type="checkbox"' not in studio
+    for obsolete in ('IAM-CC</p>', 'The same adaptive Citizen methodology applies', 'Hosted-use approval',
+                     '20-minute', '35-minute', 'Citizen scale provenance'):
+        assert obsolete not in studio
 

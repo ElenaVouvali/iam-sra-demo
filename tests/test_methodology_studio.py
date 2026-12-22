@@ -102,7 +102,7 @@ def passage(**kwargs):
             'language':'en', 'remote_processing_allowed':False, **kwargs}
 
 
-def test_source_permissions_and_identity():
+def test_source_permissions_and_identity(monkeypatch):
     cfg = validate_config(changed(passages=[passage()]))
     row = retrieval_passages(cfg)[0]
     assert row['remote_processing_allowed'] is False
@@ -110,7 +110,12 @@ def test_source_permissions_and_identity():
     assert row['source']['sha256'] == 'a'*64
     assert row['city'] == 'Milan'
     assert row['source']['source_status'] == 'fn_attested_excerpt_not_independently_verified'
+    # Researcher-editable draft metadata cannot grant hosted processing.
     allowed = retrieval_passages(validate_config(changed(passages=[passage(remote_processing_allowed=True)])))[0]
+    assert not allowed['remote_processing_allowed']
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED', '1')
+    monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_SOURCE_SHA256', 'a'*64)
+    allowed = retrieval_passages(validate_config(changed(passages=[passage()])))[0]
     assert allowed['remote_processing_allowed'] and not allowed['data_sharing_allowed']
     with pytest.raises(ValueError):
         validate_config(changed(passages=[passage(), passage()]))
@@ -174,7 +179,7 @@ def test_pinned_roadmap_edit_reaches_guide_without_changing_other_profiles(store
     from iam_sra.fn_interview import methodological_guide
     monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
     cfg = default_config()
-    cfg['roadmaps']['citizen']['stages'][1]['purpose'] = 'Candidate-specific recognition refinement.'
+    cfg['roadmaps']['citizen']['stages'][1]['guidance'] = 'Candidate-specific recognition refinement.'
     version = store.save(cfg, BASELINE)
     adapter = SimpleNamespace(methodology_store=store, provider=None)
     engine = SimpleNamespace(synthetic=True, architecture_v2=True, inference_configuration={})
@@ -182,9 +187,9 @@ def test_pinned_roadmap_edit_reaches_guide_without_changing_other_profiles(store
     selected = config_for(adapter, engine)
     citizen = methodological_guide('citizen', 'short', roadmaps=selected['roadmaps'])['roadmap']
     organisation = methodological_guide('organisational', roadmaps=selected['roadmaps'])['roadmap']
-    assert citizen[1]['purpose'] == 'Candidate-specific recognition refinement.'
+    assert citizen[1]['guidance'] == 'Candidate-specific recognition refinement.'
     assert citizen[1]['proposed_refinement'] is True
-    assert all(row['purpose'] != 'Candidate-specific recognition refinement.' for row in organisation)
+    assert all(row['guidance'] != 'Candidate-specific recognition refinement.' for row in organisation)
     assert all(not row['proposed_refinement'] for row in organisation)
 
 

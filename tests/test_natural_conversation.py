@@ -227,16 +227,16 @@ def test_versioned_roadmap_stage_reaches_actual_interviewer_context_for_its_prof
         return wire('Thank you. What would you like to add?')
     client=ConversationClient(provider=MockProvider(respond))
     cfg=default_config()
-    cfg['roadmaps']['citizen']['stages'][1]['purpose']='Edited citizen recognition boundary.'
+    cfg['roadmaps']['citizen']['stages'][1]['guidance']='Edited citizen recognition boundary.'
     client.methodology_config=cfg
     for profile in ('citizen','organisational','technical'):
         client.natural_turn({'profile':profile,'depth':'short','scope':{},
             'conversation':[{'role':'user','content':'I want to discuss this from my perspective.'}]})
     citizen=observed[0]['guide']['roadmap']
-    assert citizen[1]['purpose']=='Edited citizen recognition boundary.'
+    assert citizen[1]['guidance']=='Edited citizen recognition boundary.'
     assert observed[0]['guide']['roadmap_id']=='citizen'
     assert observed[0]['guide']['roadmap_application']=='applied'
-    assert all(row['purpose']!='Edited citizen recognition boundary.' for payload in observed[1:]
+    assert all(row['guidance']!='Edited citizen recognition boundary.' for payload in observed[1:]
                for row in payload['guide']['roadmap'])
 
 
@@ -258,8 +258,8 @@ def test_three_profile_roadmaps_and_both_citizen_depths_reach_the_same_guide():
     observed=[]
     client=ConversationClient(provider=MockProvider(lambda system,prompt,schema:(observed.append(json.loads(prompt)) or wire())))
     cfg=default_config()
-    cfg['roadmaps']['citizen']['stages'][1]['purpose']='Shared citizen recognition guidance.'
-    cfg['roadmaps']['organisational']['stages'][1]['purpose']='Organisation only.'
+    cfg['roadmaps']['citizen']['stages'][1]['guidance']='Shared citizen recognition guidance.'
+    cfg['roadmaps']['organisational']['stages'][1]['guidance']='Organisation only.'
     client.methodology_config=cfg
     variants=(('citizen','short'),('citizen','extended'),('organisational','short'),('technical','short'))
     for profile,depth in variants:
@@ -272,9 +272,9 @@ def test_three_profile_roadmaps_and_both_citizen_depths_reach_the_same_guide():
     assert '20-minute' in citizen_short['depth_guidance']
     assert '35-minute' in citizen_extended['depth_guidance']
     assert citizen_short['depth_guidance'] != citizen_extended['depth_guidance']
-    assert observed[2]['guide']['roadmap'][1]['purpose'] == 'Organisation only.'
-    assert all(row['purpose'] != 'Shared citizen recognition guidance.' for row in observed[2]['guide']['roadmap'])
-    assert all(row['purpose'] != 'Organisation only.' for row in observed[3]['guide']['roadmap'])
+    assert observed[2]['guide']['roadmap'][1]['guidance'] == 'Organisation only.'
+    assert all(row['guidance'] != 'Shared citizen recognition guidance.' for row in observed[2]['guide']['roadmap'])
+    assert all(row['guidance'] != 'Organisation only.' for row in observed[3]['guide']['roadmap'])
 
 
 def test_duration_depth_does_not_change_registered_scoring_inputs():
@@ -301,18 +301,18 @@ def test_external_provider_roadmap_permission_comes_from_operator_scope_not_draf
         return Generation(json.dumps(wire('I hear you. What would you like to explore?')))
     provider=NS(name='openai',model='fixture-model',generate=generate)
     client=ConversationClient(provider=provider)
-    cfg=default_config(); cfg['roadmaps']['citizen']['stages'][1]['purpose']='Do not send without approval.'
+    cfg=default_config(); cfg['roadmaps']['citizen']['stages'][1]['guidance']='Do not send without approval.'
     client.methodology_config=cfg
     request={'profile':'citizen','depth':'short','scope':{},'conversation':[{'role':'user','content':'A fictional test response.'}]}
     client.natural_turn(request)
-    assert all(row['purpose']!='Do not send without approval.' for row in captured[0]['guide']['roadmap'])
+    assert 'Do not send without approval.' not in json.dumps(captured[0]['guide'])
     monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED','1')
     monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES','citizen')
     client.natural_turn(request)
-    assert captured[1]['guide']['roadmap'][1]['purpose']=='Do not send without approval.'
+    assert captured[1]['guide']['roadmap'][1]['guidance']=='Do not send without approval.'
     monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES','technical')
     client.natural_turn({**request,'profile':'organisational'})
-    assert all(row['purpose']!='Do not send without approval.' for row in captured[2]['guide']['roadmap'])
+    assert 'Do not send without approval.' not in json.dumps(captured[2]['guide'])
 
 
 def test_authorised_operator_scope_sends_each_edited_profile_guide_to_interviewer(monkeypatch):
@@ -327,7 +327,7 @@ def test_authorised_operator_scope_sends_each_edited_profile_guide_to_interviewe
            'organisational':'Organisation edit reaches hosted interviewer.',
            'technical':'Technology edit reaches hosted interviewer.'}
     for profile,text in edits.items():
-        cfg['roadmaps'][profile]['stages'][1]['purpose']=text
+        cfg['roadmaps'][profile]['stages'][1]['guidance']=text
     client.methodology_config=cfg
     monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED','1')
     monkeypatch.setenv('IAM_SRA_STUDIO_REMOTE_APPROVED_PROFILES','citizen,organisational,technical')
@@ -338,8 +338,8 @@ def test_authorised_operator_scope_sends_each_edited_profile_guide_to_interviewe
         guide=captured[list(edits).index(profile)]['guide']
         assert guide['roadmap_application']=='applied'
         assert guide['roadmap_id']==profile
-        assert guide['roadmap'][1]['purpose']==text
-        assert all(other==profile or all(row['purpose']!=edits[other] for row in guide['roadmap'])
+        assert guide['roadmap'][1]['guidance']==text
+        assert all(other==profile or all(row['guidance']!=edits[other] for row in guide['roadmap'])
                    for other in edits)
 
 

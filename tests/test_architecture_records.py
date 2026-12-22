@@ -253,7 +253,14 @@ def test_final_answer_is_durable_before_assessment_failure_and_restores_pending(
 
     def finish_wire(_system,payload,_schema):
         request=json.loads(payload)
-        if 'conversation' in request:
+        latest=next((row['content'] for row in reversed(request.get('conversation', [])) if row['role']=='user'), '')
+        if latest == 'A':
+            return {'reply':'Thank you. I will use the Citizen perspective.', 'action':'continue', 'focus':None,
+                    'context_update':{'perspective':'citizen','perspective_quote':'A','perspective_explicit':True}}
+        if latest == 'Coimbra':
+            return {'reply':'Thank you. I will keep Coimbra as unverified context.', 'action':'continue', 'focus':None,
+                    'context_update':{'city':'Coimbra','city_quote':'Coimbra'}}
+        if latest:
             return {'reply':'Thank you for sharing that. I will prepare the assessment now.',
                     'action':'finish','focus':None}
         return {'reply':'Thank you.','action':'continue','focus':None}
@@ -305,7 +312,14 @@ def test_partial_assessment_mutation_cannot_change_checkpoint_and_retry_restores
     base=SyntheticAdapter()
     def responder(system,payload,schema):
         request=json.loads(payload)
-        if 'conversation' in request:
+        latest=next((row['content'] for row in reversed(request.get('conversation', [])) if row['role']=='user'), '')
+        if latest == 'A':
+            return {'reply':'Thank you. I will use the Citizen perspective.', 'action':'continue', 'focus':None,
+                    'context_update':{'perspective':'citizen','perspective_quote':'A','perspective_explicit':True}}
+        if latest == 'Coimbra':
+            return {'reply':'Thank you. I will keep Coimbra as unverified context.', 'action':'continue', 'focus':None,
+                    'context_update':{'city':'Coimbra','city_quote':'Coimbra'}}
+        if latest:
             return {'reply':'Thank you. I will prepare the provisional assessment now.',
                     'action':'finish','focus':None}
         return base.provider.respond(system,payload,schema)

@@ -172,11 +172,9 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
                           ' Criteria and roadmap are unchanged; no stage traversal is required.'
                           if profile == 'citizen' else 'Use natural pacing; this profile has no separate duration-specific scientific roadmap.'),
         'principles': _PROFILE_PRINCIPLES[profile]+' For every profile, begin with their own views and useful neutral follow-ups. Normally offer relevant additional topics after useful open exploration and let the participant naturally choose what is worth discussing, including keeping the current focus. Briefly acknowledge meaningful substantive answers without routinely paraphrasing them; avoid equivalent follow-ups once useful evidence is established and consider another perspective or unresolved readiness boundary where useful. Do not treat this as stages to complete or override a wish to stop.',
-        'roadmap': ([{'id': stage['id'], 'name': stage['name'], 'purpose': stage['purpose'],
-                      'objectives': stage['objectives'], 'indicative_questions': stage['indicative_questions'],
-                      'conditional_probes': stage['conditional_probes'],
-                      'topics': stage['topics'] if include_topics else [],
-                      'progression_guidance': stage['progression_guidance'], 'safeguards': stage['safeguards'],
+        'roadmap': ([{'id': stage['id'], 'name': stage['name'], 'guidance': stage['guidance'],
+                      'indicative_questions': stage['indicative_questions'],
+                      'safeguards': stage['safeguards'],
                       'readiness_anchors': stage['readiness_anchors'],
                       'source': ({**stage['source'], 'document': (
                                      'Registered FN citizen source A'
@@ -194,8 +192,7 @@ def methodological_guide(profile, depth='short', *, include_topics=True, roadmap
                       'proposed_refinement': (stage['proposed'] or
                           (stage['id'] in registered and (roadmap.index(stage) != list(registered).index(stage['id'])
                            or any(stage[field] != registered[stage['id']][field]
-                                  for field in ('name', 'purpose', 'objectives', 'indicative_questions',
-                                                'conditional_probes', 'topics', 'progression_guidance', 'safeguards')))))}
+                                  for field in ('name', 'guidance', 'indicative_questions', 'safeguards')))))}
                      for stage in roadmap]
                     if roadmap is not None else
                     [{'id': stage['id'], 'purpose': stage['purpose']} for stage in stages]),

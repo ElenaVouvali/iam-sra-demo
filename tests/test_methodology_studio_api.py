@@ -132,3 +132,30 @@ def test_two_researchers_share_methodology_but_not_interviews_and_versions_pin(t
         assert manager.records[new_sid].engine.inference_configuration['methodology_version'] == second_version
     finally:
         manager.close()
+
+
+def test_studio_preview_starts_without_profile_and_pins_selected_version(tmp_path, monkeypatch):
+    monkeypatch.setenv('IAM_CHAT_SYNTHETIC_REHEARSAL', '1')
+    monkeypatch.setenv('IAM_SRA_STUDIO_ENABLED', '1')
+    monkeypatch.setenv('IAM_SRA_STUDIO_TOKEN', STUDIO_HEADERS['Authorization'].removeprefix('Bearer '))
+    adapter = SyntheticAdapter()
+    store = StudioStore(tmp_path / 'methodology.sqlite', identity=lambda: 'preview-base-v1')
+    adapter.methodology_store = store
+    manager = new_service(tmp_path, adapter)
+    try:
+        browser = Browser(application(manager))
+        config = deepcopy(default_config())
+        config['roadmaps']['citizen']['stages'][1]['guidance'] = 'Explore the resident’s own experience in detail.'
+        saved = _studio_request(browser, 'post', '/v1/studio/drafts', json={'configuration': config, 'parent': BASELINE})
+        assert saved.status_code == 201
+        version = saved.json['version']
+
+        created = _studio_request(browser, 'post', '/v1/studio/previews', json={'version': version})
+        assert created.status_code == 201, created.json
+        chat = manager.records[created.json['session']['id']].engine
+        assert chat.profile is None
+        assert chat.inference_configuration['methodology_version'] == version
+        assert chat.inference_configuration.get('methodology_intended_profile') is None
+        assert created.json['preview_context']['interview_policy'] == 'unified_adaptive'
+    finally:
+        manager.close()

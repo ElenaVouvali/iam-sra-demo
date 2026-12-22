@@ -4,11 +4,11 @@ import AccessGate from '@/components/AccessGate.vue'
 import { useAssessment } from '@/composables/useAssessment'
 const emit=defineEmits(['session-change'])
 const props = defineProps({ developer: Boolean, studioVersion: String, studioProfile: String, studioToken: String, studioSessionId: String })
-const studioMode = computed(() => Boolean(props.studioToken && props.studioVersion && props.studioProfile))
+const studioMode = computed(() => Boolean(props.studioToken && props.studioVersion))
 const partnerReview = import.meta.env?.VITE_PARTNER_REVIEW === '1'
 const reviewPanelOpen=ref(false), pendingSend=ref(false), restartDialog=ref(null), composerInput=ref(null)
 const flow = useAssessment(studioMode.value
- ? { mode: 'chat', studioPreview: { version: props.studioVersion, profile: props.studioProfile, token: props.studioToken, sessionId: props.studioSessionId || null } }
+ ? { mode: 'chat', studioPreview: { version: props.studioVersion, profile: props.studioProfile || null, token: props.studioToken, sessionId: props.studioSessionId || null } }
  : { mode: 'chat', depth: 'adaptive', assisted: new URLSearchParams(location.search).get('assisted') === '1' })
 const { session, capabilities, boot, operation, working, inferenceStatus, expired, ended: sessionEnded, saveState } = flow
 defineExpose({refreshSession:()=>flow.act('refresh')})

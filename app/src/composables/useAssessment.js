@@ -84,7 +84,9 @@ export function useAssessment(options = {}) {
     } else if (options.studioPreview) {
       const { session } = await api(TOOL, '/v1/studio/previews', {
         method: 'POST',
-        body: { version: options.studioPreview.version, profile: options.studioPreview.profile },
+        body: options.studioPreview.profile
+          ? { version: options.studioPreview.version, profile: options.studioPreview.profile }
+          : { version: options.studioPreview.version },
         headers: { Authorization: `Bearer ${options.studioPreview.token}`, 'X-CSRF-Token': csrf },
         signal,
       })
@@ -99,7 +101,9 @@ export function useAssessment(options = {}) {
       if (kind === 'new') {
         const result = options.studioPreview
           ? await api(TOOL, '/v1/studio/previews', { method: 'POST',
-            body: { version: options.studioPreview.version, profile: options.studioPreview.profile },
+            body: options.studioPreview.profile
+              ? { version: options.studioPreview.version, profile: options.studioPreview.profile }
+              : { version: options.studioPreview.version },
             headers: { ...headers, Authorization: `Bearer ${options.studioPreview.token}` }, signal })
           : await api(TOOL, '/v1/sessions', { method: 'POST', body: options, headers, signal })
         if (mine === epoch && !signal.aborted) { expired.value = false; ended.value = false; logicalAction=null;saveState.value='saved' }

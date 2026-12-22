@@ -26,6 +26,8 @@ LEGACY_BASE_IDENTITIES = frozenset({
     # 8d/629 reviewed private candidate; retained drafts and preview sessions
     # stay readable after operator-scoped roadmap permissions and UI wiring.
     '69f6dbe24e5218b4c6e762e0d4b25e01bb2c0be70758eaac8be7f0d4114d07d7',
+    # Current private candidate base before consolidated editable stage guidance.
+    '2977dc00363d9d144b0b32b735b35abdb38c0a0ca8ecc0335906df5418ae38e0',
 })
 MAX_VERSIONS = 200
 
@@ -113,6 +115,13 @@ def registered_roadmaps():
             extended_ids = [stage['id'] for stage in spec['flows']['citizen_extended']]
             short_only = [sid for sid in stage_order if sid not in extended_ids]
             rows = [next(row for row in rows if row['id'] == sid) for sid in extended_ids + short_only]
+        for row in rows:
+            parts = [row['purpose']]
+            parts.extend(row['objectives'])
+            if row['conditional_probes']: parts.append('Conditional considerations: ' + '; '.join(row['conditional_probes']))
+            if row['topics']: parts.append('Relevant topics: ' + '; '.join(row['topics']))
+            if row['progression_guidance']: parts.append('Progression: ' + row['progression_guidance'])
+            row['guidance'] = '\n'.join(part for part in parts if part)
         result[key] = {'label': labels[key], 'stages': rows}
     return result
 
@@ -136,10 +145,15 @@ def validate_config(raw, screen=None, *, legacy_base=False):
         raise ValueError('At most ten reviewed excerpts are supported per configuration.')
     cfg['roadmaps'] = _validate_roadmaps(cfg['roadmaps'], legacy_base=legacy_base)
     required = {'document', 'source_sha256', 'locator', 'version', 'text', 'city', 'language', 'remote_processing_allowed'}
+    extended_required = required | {'additional_details'}
     seen = set()
     for row in cfg['passages']:
-        if not isinstance(row, dict) or set(row) != required:
+        if not isinstance(row, dict) or set(row) not in (required, extended_required):
             raise ValueError('An excerpt needs all source and permission fields.')
+        row.setdefault('additional_details', '')
+        if not isinstance(row['additional_details'], str) or len(row['additional_details']) > 1000:
+            raise ValueError('Additional source details must be text of at most 1000 characters.')
+        row['additional_details'] = row['additional_details'].strip()
         for key, limit in {'document': 180, 'locator': 120, 'version': 80, 'text': 1500, 'city': 80, 'language': 12}.items():
             value = row[key]
             if not isinstance(value, str) or len(value) > limit or (key != 'city' and not value.strip()):
@@ -168,7 +182,7 @@ def _validate_roadmaps(raw, *, legacy_base=False):
     if not isinstance(raw, dict) or set(raw) != set(baseline):
         raise ValueError('All three registered profile roadmaps are required.')
     result = {}
-    fields = {'id', 'name', 'purpose', 'objectives', 'indicative_questions', 'conditional_probes',
+    fields = {'id', 'name', 'purpose', 'objectives', 'guidance', 'indicative_questions', 'conditional_probes',
               'topics', 'progression_guidance', 'safeguards', 'readiness_anchors', 'source', 'source_references', 'proposed'}
     for key, original in baseline.items():
         roadmap = raw[key]
@@ -181,16 +195,27 @@ def _validate_roadmaps(raw, *, legacy_base=False):
             raise ValueError('Mandatory perspective and scope context must remain first.')
         seen = set(); cleaned = []
         for stage in stages:
-            if not isinstance(stage, dict) or set(stage) != fields:
+            legacy_fields = fields - {'guidance'}
+            if not isinstance(stage, dict) or set(stage) not in (fields, legacy_fields):
                 raise ValueError('Invalid roadmap stage fields.')
             sid = stage['id']
             if not isinstance(sid, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,47}', sid) or sid in seen:
                 raise ValueError('Stage identifiers must be unique lowercase names.')
             seen.add(sid); row = deepcopy(stage)
+            if 'guidance' not in row:
+                parts = [row['purpose']]
+                parts.extend(row['objectives'])
+                if row['conditional_probes']: parts.append('Conditional considerations: ' + '; '.join(row['conditional_probes']))
+                if row['topics']: parts.append('Relevant topics: ' + '; '.join(row['topics']))
+                if row['progression_guidance']: parts.append('Progression: ' + row['progression_guidance'])
+                row['guidance'] = '\n'.join(part for part in parts if part)
             for name, limit in (('name', 180), ('purpose', 1200), ('progression_guidance', 1800)):
                 if not isinstance(row[name], str) or len(row[name]) > limit:
                     raise ValueError('Stage guidance exceeds its supported size.')
                 row[name] = row[name].strip()
+            if not isinstance(row['guidance'], str) or len(row['guidance']) > 8000:
+                raise ValueError('Stage guidance must be text of at most 8000 characters.')
+            row['guidance'] = row['guidance'].strip()
             for name in ('objectives', 'conditional_probes', 'topics', 'safeguards', 'readiness_anchors'):
                 if not isinstance(row[name], list) or len(row[name]) > 50 or any(not isinstance(x, str) or len(x) > 500 for x in row[name]):
                     raise ValueError('Roadmap lists must contain bounded text entries.')
@@ -448,13 +473,17 @@ def guidance(system, cfg, stage, profile=None):
 
 def retrieval_passages(cfg):
     """Convert reviewed excerpts to the existing permission-aware retrieval format."""
+    approved_sources = set(filter(None, os.getenv('IAM_SRA_STUDIO_REMOTE_APPROVED_SOURCE_SHA256', '').split(',')))
+    remote_enabled = os.getenv('IAM_SRA_STUDIO_REMOTE_APPROVED') == '1'
     return [{'id': 'studio-' + digest([row['source_sha256'], row['locator'], row['text']]),
              'text': row['text'], 'search_text': row['text'], 'city': row['city'] or None,
              'language': row['language'], 'review_status': 'fn_attested_excerpt',
              'permitted_use': ['citizen_explanation'],
-             'remote_processing_allowed': row['remote_processing_allowed'], 'data_sharing_allowed': False,
+             'remote_processing_allowed': bool(remote_enabled and row['source_sha256'] in approved_sources),
+             'data_sharing_allowed': False,
              'source': {'document': row['document'], 'sha256': row['source_sha256'],
                         'locator': row['locator'], 'version': row['version'],
+                        'additional_details': row.get('additional_details', ''),
                         'source_status': 'fn_attested_excerpt_not_independently_verified'}}
             for row in (cfg or {}).get('passages', [])]
 
@@ -488,7 +517,7 @@ def preview_status(chat, store=None):
         for definition in definitions:
             stage = ledger_stages.get(definition['id'])
             original = registered.get(definition['id'])
-            objectives_aligned = bool(original and definition['objectives'] == original['objectives'])
+            objectives_aligned = bool(original and definition['objectives'] == original['objectives'] and definition['guidance'] == original['guidance'])
             goals = []
             for goal in (stage or {}).get('goals', []) if objectives_aligned and not definition['proposed'] else []:
                 evidence_ids = goal.get('evidence_ids', [])
@@ -559,8 +588,20 @@ def register_routes(app, manager, owner):
     @app.get('/v1/studio')
     def studio_home():
         store = access()
+        from .chat_policy import load_rubrics
+        scales, scale_register = load_rubrics()
+        registered_scales = {
+            'citizen': {'label': 'Citizen Readiness Level (CRL)', 'anchors': scales['citizen_extended'],
+                        'source': scale_register['sources']['citizen_extended'],
+                        'basis': 'Registered source B is the unchanged provisional scoring basis for new unified Citizen interviews, pending FN review.'},
+            'organisational': {'label': 'Organisational Readiness Level (ORL)', 'anchors': scales['organisational'],
+                               'source': scale_register['sources']['organisational'], 'basis': ''},
+            'technical': {'label': 'Technology Readiness Level (TRL)', 'anchors': scales['technical'],
+                          'source': scale_register['sources']['technical'], 'basis': ''},
+        }
         return jsonify(**store.history(), base_prompt=(ROOT / 'prompts/fn-interviewer-v2.txt').read_text(encoding='utf-8'),
-                       base_roadmaps=registered_roadmaps(), synthetic_only=True, previews=previews(store))
+                       base_roadmaps=registered_roadmaps(), registered_scales=registered_scales,
+                       synthetic_only=True, previews=previews(store))
 
     @app.get('/v1/studio/versions/<version>')
     def studio_version(version):
@@ -586,9 +627,9 @@ def register_routes(app, manager, owner):
         store = access()
         raw = request.get_json()
         legacy_depth = isinstance(raw, dict) and set(raw) == {'version', 'profile', 'depth'}
-        if (not isinstance(raw, dict) or set(raw) not in ({'version', 'profile'}, {'version', 'profile', 'depth'})
+        if (not isinstance(raw, dict) or set(raw) not in ({'version'}, {'version', 'profile'}, {'version', 'profile', 'depth'})
                 or not isinstance(raw['version'], str)
-                or raw['profile'] not in PROFILES
+                or ('profile' in raw and raw['profile'] not in PROFILES)
                 or (legacy_depth and (raw['depth'] not in {'short', 'extended'}
                                       or (raw['profile'] != 'citizen' and raw['depth'] != 'short')))):
             raise APIError('invalid_request')
@@ -601,16 +642,23 @@ def register_routes(app, manager, owner):
             chat = record.engine
             from .api.adapter import chat_session
             chat = chat_session(chat)
-            chat.inference_configuration['methodology_intended_profile'] = raw['profile']
+            if chat.inference_configuration.get('studio_unified_citizen'):
+                for message in chat.messages:
+                    if message.get('act') == 'introduction':
+                        message['text'] = re.sub(
+                            r' The short citizen conversation has an approximately 20-minute pilot estimate including assessment and review; this is not a fixed duration or a measured average\.',
+                            '', message.get('text', ''))
+            if raw.get('profile'):
+                chat.inference_configuration['methodology_intended_profile'] = raw['profile']
             chat.inference_configuration['provider_mode'] = getattr(manager.adapter.provider, 'name', 'local') if manager.adapter.provider else 'local'
             record.version += 1
             record.view = manager.adapter.present(record.engine, record.id, record.version)
             manager._persist(record)
             return jsonify(session=manager._view(record), methodology_version=raw['version'],
-                preview_context={'version': raw['version'], 'intended_profile': raw['profile'],
+                preview_context={'version': raw['version'], 'intended_profile': raw.get('profile'),
                     'actual_profile': chat.profile, 'interview_policy': 'unified_adaptive',
                     'provider_mode': chat.inference_configuration['provider_mode'],
-                    'roadmap_application': 'waiting_for_profile_selection'}), 201
+                    'roadmap_application': 'waiting_for_natural_profile_establishment'}), 201
         except ValueError as exc:
             return error_response(exc)
 
