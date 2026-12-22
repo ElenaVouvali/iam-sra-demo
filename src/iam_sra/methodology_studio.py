@@ -114,7 +114,7 @@ def registered_roadmaps():
     return result
 
 
-def validate_config(raw, screen=None):
+def validate_config(raw, screen=None, *, legacy_base=False):
     """Strict data-only contract. Source approval is explicit, never inferred."""
     if not isinstance(raw, dict) or set(raw) != set(default_config()):
         raise ValueError('Invalid methodology configuration fields.')
@@ -131,7 +131,7 @@ def validate_config(raw, screen=None):
         cfg[key] = cfg[key].strip()
     if not isinstance(cfg['passages'], list) or len(cfg['passages']) > 10:
         raise ValueError('At most ten reviewed excerpts are supported per configuration.')
-    cfg['roadmaps'] = _validate_roadmaps(cfg['roadmaps'])
+    cfg['roadmaps'] = _validate_roadmaps(cfg['roadmaps'], legacy_base=legacy_base)
     required = {'document', 'source_sha256', 'locator', 'version', 'text', 'city', 'language', 'remote_processing_allowed'}
     seen = set()
     for row in cfg['passages']:
@@ -159,7 +159,8 @@ def validate_config(raw, screen=None):
     return cfg
 
 
-def _validate_roadmaps(raw):
+def _validate_roadmaps(raw, *, legacy_base=False):
+    from .settings import ROOT
     baseline = registered_roadmaps()
     if not isinstance(raw, dict) or set(raw) != set(baseline):
         raise ValueError('All three registered profile roadmaps are required.')
@@ -219,7 +220,23 @@ def _validate_roadmaps(raw):
                                  'origin': 'proposed_refinement'}
             else:
                 registered = next((x for x in original['stages'] if x['id'] == sid), None)
-                if registered is None or row['source'] != registered['source'] or row['source_references'] != registered['source_references']:
+                source_matches = registered is not None and row['source'] == registered['source']
+                # The exact pre-unification Studio base assigned the first Citizen
+                # PDF as the primary source for every merged stage. Preserve those
+                # immutable snapshots while still requiring their exact, registered
+                # source references and a registered source identity.
+                if legacy_base and key == 'citizen' and registered is not None:
+                    source_register = json.loads((ROOT / 'references/chat-source-register.json').read_text(encoding='utf-8'))
+                    registered_sources = {(item['document'], item['sha256'])
+                                          for item in source_register['sources'].values()}
+                    source_matches = (
+                        (row['source'].get('document'), row['source'].get('sha256')) in registered_sources
+                        and row['source'].get('origin') == 'registered_fn_example'
+                        and isinstance(row['source'].get('locator'), str)
+                        and row['source'].get('locator') in {ref['locator'] for ref in registered['source_references']}
+                    )
+                if (registered is None or not source_matches
+                        or row['source_references'] != registered['source_references']):
                     raise ValueError('Registered stages keep their source identity; additions must be marked proposed.')
                 if row['readiness_anchors'] != registered['readiness_anchors']:
                     raise ValueError('Official readiness-anchor links are protected.')
@@ -298,7 +315,7 @@ class StudioStore:
         cfg = json.loads(row[1])
         if digest({'base': row[0], 'configuration': cfg}) != version:
             raise ValueError('Stored methodology version has failed integrity validation.')
-        return validate_config(cfg, self.screen)
+        return validate_config(cfg, self.screen, legacy_base=row[0] in LEGACY_BASE_IDENTITIES)
 
     def save(self, raw, parent):
         cfg = validate_config(raw, self.screen)

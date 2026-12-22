@@ -5,7 +5,7 @@ from pathlib import Path
 from iam_sra.chat_policy import rubric
 from iam_sra.fn_interview import methodological_guide, specification
 from iam_sra.methodology_studio import (
-    BASELINE, LEGACY_BASE_IDENTITIES, StudioStore, default_config,
+    BASELINE, LEGACY_BASE_IDENTITIES, StudioStore, default_config, validate_config,
 )
 from test_architecture_records import SyntheticAdapter, application, new_service
 from test_api_integration import Browser
@@ -86,6 +86,20 @@ def test_studio_store_accepts_only_the_reviewed_pre_unification_identity(tmp_pat
     current_store = StudioStore(tmp_path / 'private' / 'methodology.sqlite', identity=lambda: 'new-studio-base')
     assert current_store.get(version)['general'] == cfg['general']
     assert next(row for row in current_store.history()['versions'] if row['id'] == version)['compatible']
+
+
+def test_legacy_merged_citizen_source_identity_survives_without_relaxing_new_drafts():
+    from iam_sra.settings import ROOT
+    register = json.loads((ROOT / 'references/chat-source-register.json').read_text(encoding='utf-8'))
+    short_source = register['sources']['citizen_short']
+    cfg = default_config()
+    for stage in cfg['roadmaps']['citizen']['stages']:
+        if not stage['proposed']:
+            stage['source'] = {'document': short_source['document'], 'sha256': short_source['sha256'],
+                               'locator': stage['source']['locator'], 'origin': 'registered_fn_example'}
+    assert validate_config(cfg, legacy_base=True)['roadmaps']['citizen'] == cfg['roadmaps']['citizen']
+    with __import__('pytest').raises(ValueError, match='Registered stages keep their source identity'):
+        validate_config(cfg)
 
 
 def test_citizen_scale_basis_is_explicit_and_unmodified():
