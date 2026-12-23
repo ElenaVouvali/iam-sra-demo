@@ -71,9 +71,10 @@ def test_city_answer_is_recorded_even_if_model_fails_or_omits_context_annotation
     s.send('Madrid',Broken())
     assert s.context['city']=='Madrid'
     assert s.context['city_status']=='respondent_provided_unverified'
-    assert len([row for row in s.active_evidence() if row['text']=='Madrid'])==1
+    location=next(row for row in s.messages if row.get('role')=='respondent' and row.get('text')=='Madrid')
+    assert location['evidence_status']=='interaction_only'
     assert s.decision_traces[-1]['validated_context_facts']==[
-        {'field':'city','evidence_id':s.active_evidence()[-1]['id'],'status':'respondent_provided_unverified'}]
+        {'field':'city','evidence_id':location['id'],'status':'respondent_provided_unverified'}]
     assert not any(word in str(s.context).casefold() for word in ('operating','route','service'))
 
 
@@ -93,8 +94,10 @@ def test_participant_supplied_unfamiliar_or_natural_location_is_not_rejected_by_
     s.send(entry,c)
     assert s.objective=='drone_recognition' and s.context['city']==entry
     assert s.context['city_status']=='respondent_provided_unverified'
-    assert s.messages[-2]['evidence_status']=='interaction_only'
-    assert s.messages[-1]['act']=='city_acknowledgement'
+    location=next(row for row in s.messages if row.get('role')=='respondent' and row.get('text')==entry)
+    assert location['evidence_status']=='interaction_only'
+    assert any(row.get('act')=='city_acknowledgement' for row in s.messages)
+    assert s.messages[-1]['act']=='question'
     assert s.decision_traces[-1]['controller_execution']['state_after']['objective']=='drone_recognition'
     assert any(row['text']==entry for row in s.messages if row['role']=='respondent')
 
@@ -279,11 +282,17 @@ def test_missing_priority_annotations_preserve_answer_and_ask_one_bounded_clarif
             return result
     answer='Privacy and route choices matter most.'
     s.send(answer,MissingTopics())
-    assert s.stage=='conversation' and s.objective=='priorities'
-    assert s.messages[-1]['text'].startswith('To make sure I understood your choice')
-    assert s.failures==[] and 'priorities' not in s.fn.coverage
+    assert s.stage=='conversation' and s.objective=='priority_understanding'
+    # The current adaptive flow keeps the original response and asks a
+    # context-sensitive follow-up about the selected issue rather than using
+    # the retired fixed priority-clarification script.
+    assert s.messages[-1]['act']=='question'
+    assert 'issue you selected' in s.messages[-1]['text']
+    assert s.failures==[]
     assert any(row['text']==answer for row in s.active_evidence())
-    assert s.routing_events[-1]['event']=='priority_annotation_clarification'
+    # Roadmap coverage reflects that the priority discussion was explored;
+    # it is not itself a selected-priority or readiness claim.
+    assert not any(row.get('event')=='question_fallback' for row in s.routing_events)
 
 
 def test_fn_interpreter_system_prompt_passes_privacy_screen():
@@ -473,11 +482,33 @@ def test_open_chat_does_not_route_through_question_bank():
 def test_no_false_withdrawal(text):assert direct_intent(text) is None
 
 
+@pytest.mark.parametrize('text',[
+    'I would like to stop the interview now.',
+    'I would like to finish the conversation.',
+    'Please stop the interview.',
+])
+def test_explicit_natural_language_stop_requests_are_recognised(text):
+    assert direct_intent(text)=='stop'
+
+
+@pytest.mark.parametrize('text',[
+    'If I stop the interview, what happens to my answers?',
+    'I wonder whether I should stop the interview.',
+    'I do not want to stop the interview yet.',
+])
+def test_hypothetical_or_ambiguous_stop_references_are_not_termination(text):
+    assert direct_intent(text) is None
+
+
 @pytest.mark.parametrize('text',['stop','I want to stop','finish for now','please stop the interview'])
 def test_explicit_stop_keeps_partial_report(text):
     s,c=chat();s.send(text,c)
     assert s.stage=='summary' and s.stop_reason=='respondent_finish_partial' and s.partial
     assert s.export()['completion']['conversation'] is False
+    assert s.export()['completion']['partial'] is True
+    assert s.stop_reason=='respondent_finish_partial' and not s.withdrawn
+    stopped=next(row for row in s.messages if row.get('role')=='respondent' and row.get('text')==text)
+    assert stopped['evidence_status']=='interaction_only'
 
 
 def test_uncertainty_skip_and_simplification_are_not_low_levels():
@@ -485,8 +516,8 @@ def test_uncertainty_skip_and_simplification_are_not_low_levels():
     assert s.messages[-2]['evidence_status']=='interaction_only'
     s.send("I don't know",c);s.send('skip this question',c)
     s.send('stop',c);s.send('looks right',c)
-    assert s.suggestion['level'] is None and s.suggestion['status']=='abstained'
-    assert s.suggestion['scoring_outcome']=='not_run_no_scorer'
+    assert s.suggestion['level'] is None and s.suggestion['status']=='unavailable'
+    assert s.suggestion['scoring_outcome']=='assessment_unavailable_no_scorer'
     assert len(s.view()['scale']['anchors'])==9
 
 
@@ -586,10 +617,11 @@ def test_quote_source_integrity_and_injection_boundaries():
     assert 'elicitation_disclosure' in checked['_quality_issues']
 
 
-def test_budget_failure_keeps_screened_original_and_partial_export(monkeypatch):
+def test_session_has_no_arbitrary_call_ceiling_and_keeps_original(monkeypatch):
     s,c=chat();monkeypatch.setenv('IAM_CHAT_MAX_CALLS','1')
     s.send('Repeated flights at night could disturb sleep.',c)
-    assert s.failures[-1]['code']=='budget'
+    assert s.limits['calls'] is None
+    assert not any(row.get('code')=='budget' for row in s.failures)
     assert s.active_evidence()[-1]['text']=='Repeated flights at night could disturb sleep.'
     assert s.export()['suggestion'] is None
 
@@ -858,7 +890,7 @@ def test_invalid_score_output_keeps_completed_interview_and_shows_safe_unavailab
     s,_=chat(profile)
     s._report(None,InvalidScore())
     assert s.suggestion['status']=='unavailable'
-    assert s.suggestion['scoring_outcome']=='invalid_model_output'
+    assert s.suggestion['scoring_outcome']=='assessment_unavailable_invalid_evidence'
     assert s.stage=='review'
     text=s.messages[-1]['text']
     assert 'The scoring step did not provide a valid comparison' in text
@@ -924,7 +956,7 @@ def test_contradictory_model_abstention_becomes_safe_unavailable_review():
     s,c=chat();s.objective='opinion_why';s._user('The account is incomplete and I remain unsure.')
     s._report(None,BadAbstention())
     assert s.suggestion['status']=='unavailable' and s.suggestion['level'] is None
-    assert s.suggestion['scoring_outcome']=='invalid_model_output'
+    assert s.suggestion['scoring_outcome']=='assessment_unavailable_invalid_evidence'
     visible='\n'.join(m['text'] for m in s.messages if m['role']=='assistant')
     assert 'The scoring step did not provide a usable explanation tied to your answers' in visible
     re=__import__('re')
@@ -1026,7 +1058,7 @@ def test_authored_fallbacks_have_one_substantive_question():
         for stage in stages:
             for node in stage['questions']:
                 count=node['canonical_question'].count('?')
-                assert count==1 or (key=='citizen_short' and node['id']=='ongoing_role' and count==2)
+                assert count==1 or (key in {'citizen_short','citizen_adaptive'} and node['id']=='ongoing_role' and count==2)
     s,c=chat()
     assert s._fallback_question().count('?')==1
 
@@ -1149,15 +1181,16 @@ def test_minimal_interviewer_does_not_repeat_transcript_before_assessment():
         s._user(text,True,'answer')
     s.finish()
     assert s.view()['summary']==[]
-    assert 'Is there anything you would like to correct or add' in s.messages[-1]['text']
+    assert 'perspective was not established' in s.messages[-1]['text']
+    assert s.view()['completion']['assessment_status']=='not_initiated'
     assert len(s.export()['messages'])==len(s.messages)
 
 
 @pytest.mark.parametrize('depth',['short','extended'])
 @pytest.mark.parametrize(('profile','answer','objective','question'),[
     ('citizen','personal','drone_recognition','Do you know what a drone is?'),
-    ('organisational','organisation','organisation_context','What organisation do you work for?'),
-    ('technical','technical','organisation_context','What organisation do you work for?'),
+    ('organisational','organisation','organisation_context','What kind of organisation do you work for?'),
+    ('technical','technical','organisation_context','What kind of organisation do you work for?'),
 ])
 def test_eva_first_three_questions_are_controller_owned(depth,profile,answer,objective,question):
     class NeverCalled:
@@ -1165,7 +1198,7 @@ def test_eva_first_three_questions_are_controller_owned(depth,profile,answer,obj
     s=ChatSession(bank(),depth,synthetic=True);c=NeverCalled()
     s.send(answer,c)
     assert s.profile==profile and s.objective=='area'
-    assert 'Which EU city or urban area' in s.messages[-1]['text']
+    assert 'Which EU city' in s.messages[-1]['text']
     s.send('Madrid',c)
     if profile=='citizen':
         assert s.objective=='drone_recognition'
@@ -1311,13 +1344,15 @@ def test_chat_client_retries_budget_once_with_smaller_navigation_context(monkeyp
 
 def test_no_changes_proceeds_from_summary_and_closes_result_review():
     s,c=chat();s.send('stop',c)
-    assert 'no changes' in s.messages[-1]['text']
+    assert 'provisional readiness assessment' in s.messages[-1]['text']
     s.send('no changes',c)
-    assert s.stage=='review' and 'no changes' in s.messages[-1]['text']
+    assert s.stage=='review' and s.suggestion['status']=='unavailable'
+    assert not s.view()['self_assessment_available']
     before=deepcopy(s.suggestion); evidence=len(s.active_evidence())
     s.send('no changes',c)
     assert s.stage=='ended' and s.suggestion==before
     assert len(s.active_evidence())==evidence and not s.participant_review['independent_validation']
+    assert s.participant_review['status']=='completed_without_numeric_result'
 
 
 def test_no_changes_recovers_a_summary_clarification_without_a_loop():
@@ -1356,8 +1391,13 @@ def test_participant_scale_template_hides_source_files_and_page_references():
 def test_natural_finish_request_bypasses_question_loop(text):
     s,c=chat();calls=s.calls;before=len(s.active_evidence())
     s.send(text,c)
-    assert s.stage=='summary' and s.calls==calls
-    assert len(s.active_evidence())==before and 'no changes' in s.messages[-1]['text']
+    # Both lifecycle versions bypass another question; v2 checkpoints at the
+    # assessment handoff while the legacy test fixture uses its summary state.
+    assert s.stage in {'assessment_pending','summary'} and s.calls==calls
+    assert s.stop_reason=='respondent_finish_partial' and s.partial
+    assert len(s.active_evidence())==before
+    stopped=next(row for row in s.messages if row.get('role')=='respondent' and row.get('text')==text)
+    assert stopped['evidence_status']=='interaction_only'
 
 
 @pytest.mark.parametrize('text',['i just answered','nothing next question','i did not say something like that'])
@@ -1467,7 +1507,9 @@ def test_citizen_knowledge_progression_does_not_repeat_definition_or_supply_uses
 def test_self_assessment_is_blocked_until_validated_numeric_model_score(choice):
     s,c=chat();s.send('stop',c);s.send('no changes',c)
     before=len(s.active_evidence())
-    assert s.suggestion['status']=='abstained' and not s.view()['self_assessment_available']
+    assert s.suggestion['status']=='unavailable'
+    assert s.suggestion['scoring_outcome']=='assessment_unavailable_no_scorer'
+    assert not s.view()['self_assessment_available']
     s.send(choice,c)
     assert s.participant_review is None and len(s.active_evidence())==before
     assert s.messages[-1]['act']=='assessment_gap'
@@ -1493,7 +1535,8 @@ def test_model_score_occurs_before_personal_choice_and_remains_separate():
     s.send('7',c)
     assert s.participant_review['preferred_level']==7 and s.suggestion['level']==1
     assert len(calls)==1 and not s.participant_review['independent_validation']
-    assert s.messages[-1]['act']=='review_addition' and 'Why' in s.messages[-1]['text']
+    assert s.messages[-1]['act']=='review_addition'
+    assert any(phrase in s.messages[-1]['text'] for phrase in ('Why','What makes','what makes'))
     before=deepcopy(s.suggestion);evidence=len(s.active_evidence())
     s.send('no changes',c)
     assert s.stage=='ended' and s.suggestion==before and s.participant_review['preferred_level']==7

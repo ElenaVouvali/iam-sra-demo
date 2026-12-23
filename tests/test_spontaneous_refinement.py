@@ -17,7 +17,7 @@ def test_full_registered_profile_bank_is_context_not_a_question_scheduler(profil
     guide=methodological_guide(profile)
     assert guide['registered_topics']==specification()['topic_suggestions'][flow_key(profile,'short')]
     assert len(guide['complete_topic_bank_sha256'])==64
-    assert set(NaturalTurn.model_json_schema()['properties'])=={'reply','action','focus'}
+    assert set(NaturalTurn.model_json_schema()['properties'])=={'reply','action','focus','context_update'}
     # The model remains free to finish without inventing navigation/coverage.
     assert NaturalTurn(reply='Thank you.',action='finish',focus=None).action=='finish'
 
@@ -25,7 +25,7 @@ def test_full_registered_profile_bank_is_context_not_a_question_scheduler(profil
 def test_additional_source_context_has_separate_hosted_permission(monkeypatch):
     provider=NS(name='openai',usage_mode='synthetic_private')
     guide=methodological_guide('citizen')
-    monkeypatch.setenv('IAM_REMOTE_SCORING_SOURCE_SHA256',guide['topic_source']['sha256'])
+    monkeypatch.setenv('IAM_REMOTE_SCORING_SOURCE_SHA256',guide['topic_source'][0]['sha256'])
     monkeypatch.delenv('IAM_REMOTE_TOPIC_GUIDANCE_APPROVED',raising=False)
     assert not topic_guidance_allowed('citizen','short',provider)
     monkeypatch.setenv('IAM_REMOTE_TOPIC_GUIDANCE_APPROVED','1')
@@ -86,6 +86,32 @@ def test_scale_and_independent_self_assessment_without_a_model_result(status):
     assert chat.messages[-1]['act']=='result_review'
     assert chat.stage=='review' and chat.suggestion==original
     assert chat.view()['scale'] is not None
+    if status=='unavailable':
+        assert chat.review_step=='non_numeric_result'
+        assert chat.view()['self_assessment_available'] is False
+        assert chat.response_options()==[]
+        chat._fn_review('I would choose level 3 because I recognise some concerns.')
+        assert chat.stage=='review'
+        assert chat.participant_review is None
+        assert chat.messages[-1]['act']=='assessment_gap'
+        assert chat.messages[-2]['evidence_status']=='interaction_only'
+        chat._fn_review('No changes.')
+        assert chat.stage=='ended' and chat.participant_review_completed
+        assert chat.participant_review['status']=='completed_without_numeric_result'
+        assert 'preferred_level' not in chat.participant_review
+        assert chat.participant_review['readiness_evidence'] is False
+        assert chat.view()['completion']['assessment_status']=='technical_or_permission_failure'
+        assert chat.view()['completion']['participant_review_status']=='completed_without_numeric_result'
+        commented=ChatSession(bank(),synthetic=True);commented.architecture_v2=True
+        commented.profile='citizen';commented.stage='review';commented.review_step='non_numeric_result'
+        commented.suggestion=deepcopy(original)
+        commented._fn_review('I remain concerned about noise, but I cannot verify a number.')
+        assert commented.stage=='ended'
+        assert commented.participant_review['status']=='comment_recorded_without_numeric_result'
+        assert commented.view()['completion']['participant_review_status']=='comment_recorded_without_numeric_result'
+        assert commented.participant_review['readiness_evidence'] is False
+        return
+    assert chat.review_step=='insufficient_continuation'
     for request in ['Show me the scale.','Please give me the scale.','Ok please give me the scale.','What is level 3?','Can I choose my own level?','Why was no score produced?']:
         chat._fn_review(request,object()) # object has no GPT methods; requests must be local.
         assert chat.messages[-2]['evidence_status']=='interaction_only'

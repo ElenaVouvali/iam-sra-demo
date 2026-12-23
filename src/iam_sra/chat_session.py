@@ -124,7 +124,7 @@ def direct_intent(text):
     if re.fullmatch(r'(?:δεν\s+θέλω|χωρίς)\s+(?:την\s+)?(?:αξιολόγηση|βαθμολογία|αποτέλεσμα)',folded): return 'decline_assessment'
     # Anchored commands prevent false withdrawal from quotations and negation.
     if re.fullmatch(r"(?:please )?(?:withdraw|withdraw my data|delete my conversation|delete this conversation)", value): return 'withdraw'
-    if re.fullmatch(r"(?:i(?:'d| would) like to (?:stop|finish)(?: please)?|let(?:['’]?s) (?:stop|finish)(?: please)?|can we stop|i (?:do not|don't) want to continue)(?: now)?", value): return 'stop'
+    if re.fullmatch(r"(?:i(?:'d| would) like to (?:stop|finish)(?: (?:the )?(?:interview|conversation))?(?: please)?|let(?:['’]?s) (?:stop|finish)(?: please)?|can we stop|i (?:do not|don't) want to continue)(?: now)?", value): return 'stop'
     if re.fullmatch(r"(?:please )?(?:pause|take a break|can we take a break|i need a break|i would like a break)", value): return 'pause'
     if re.fullmatch(r"(?:please )?(?:stop|finish|end|withdraw|finish for now|stop the interview|end the conversation|i want to stop|i would like to stop|i'd like to stop)(?: now| please)?", value): return 'stop'
     if re.fullmatch(r"(?:please )?(?:finish|end|stop) (?:this|this interview|this conversation|the interview|the conversation)", value): return 'stop'
@@ -1685,7 +1685,7 @@ class ChatSession:
                 {'city', 'opinion', 'citizen_depth'} and hasattr(client, 'natural_turn')):
             from .natural_turn import run_turn
             return run_turn(self, text, client, indicator_client, score_client, retry_row)
-        row=retry_row or self._user(text,not skipped and node['response_type'] not in {'opinion','permission'},
+        row=retry_row or self._user(text,not skipped and node['response_type'] not in {'opinion','permission'} and node['id']!='area',
             'advance_request' if skipped and direct_intent(text)=='advance' else 'skip' if skipped else
             'opinion' if node['response_type']=='opinion' else 'answer')
         goal=node['id']
@@ -2015,13 +2015,17 @@ class ChatSession:
             'scope': r'\b(?:object|system|subsystem|component|responsibilit|unit|organisation|organization)\b'
         }
         matched = [objective for objective, pattern in cues.items() if re.search(pattern, text, re.I)]
-        if self.architecture_v2:
-            rows = self.respondent_messages()
-            if matched and rows:
-                return rows[-1]
-        rows = [m for m in self.active_evidence() if m.get('objective_id') in matched
-                or any(name in {'city' if objective == 'area' else objective for objective in matched}
-                       for name in m.get('context_fields', []))]
+        field_names={'area':{'city'},'perspective':{'perspective'},
+                     'technical_role':{'technical_role'},
+                     'scope':{'organisation_or_unit','responsibilities','technical_object',
+                              'object_version','intended_environment','expertise'}}
+        # Context choices such as a city are intentionally interaction-only,
+        # so they cannot be found through active_evidence(). Corrections must
+        # still target the original respondent message that established them.
+        rows=[m for m in self.messages if m.get('role')=='respondent' and m.get('active',True)
+              and (m.get('objective_id') in matched or any(
+                  field in m.get('context_fields',[]) for objective in matched
+                  for field in field_names.get(objective,set())))]
         return rows[-1] if len(matched) == 1 and rows else None
 
     def _apply_correction(self, target, text):
@@ -2679,17 +2683,17 @@ class ChatSession:
                     gaps=[str(item).strip() for item in result.get('gaps',[]) if str(item).strip()]
                     if gaps:
                         text += (' Τα στοιχεία που παραμένουν ασαφή είναι: ' if self.context.get('language')=='el' else ' The evidence that remains unclear is: ') + '; '.join(gaps[:2]) + '.'
-                    text += (' Θα θέλατε να συνεχίσουμε λίγο ακόμη συζητώντας αυτό το σημείο; Μπορείτε επίσης να μοιραστείτε χωριστά τη δική σας εκτίμηση, να δηλώσετε αβεβαιότητα ή να ολοκληρώσετε εδώ.'
-                        if self.context.get('language')=='el' else ' Would you be comfortable continuing with a little more discussion of that point? You may also share your own perceived level separately, remain unsure, or finish here.')
+                    text += (' Θα θέλατε να συνεχίσουμε λίγο ακόμη συζητώντας αυτό το σημείο; Μπορείτε επίσης να δηλώσετε αβεβαιότητα ή να ολοκληρώσετε εδώ. Δεν υπάρχει αριθμητικό αποτέλεσμα για επαλήθευση.'
+                        if self.context.get('language')=='el' else ' Would you be comfortable continuing with a little more discussion of that point? You may also remain unsure or finish here. There is no numeric result to validate.')
                     self.review_step='insufficient_continuation'
                 elif outcome.startswith('assessment_unavailable_source_permission'):
                     text=self._localized('I could not complete the assessment because this transcript or scoring source is not authorised for processing. This is not a finding about your readiness.',
                         'Δεν μπόρεσα να ολοκληρώσω την αξιολόγηση επειδή δεν επιτρέπεται η επεξεργασία αυτής της συνομιλίας ή της πηγής αξιολόγησης. Αυτό δεν αποτελεί κρίση για την ετοιμότητά σας.')
-                    self.review_step='self_assessment'
+                    self.review_step='non_numeric_result'
                 elif outcome.startswith('assessment_unavailable_'):
                     text=self._localized('The assessment step could not be completed because of a processing problem. This is not a finding about your readiness.',
                         'Η αξιολόγηση δεν ολοκληρώθηκε λόγω τεχνικού προβλήματος. Αυτό δεν αποτελεί κρίση για την ετοιμότητά σας.')
-                    self.review_step='self_assessment'
+                    self.review_step='non_numeric_result'
                 else:
                     text=result.get('explanation') or self._localized('The conversation did not establish enough relevant evidence for a defensible provisional level.',
                         'Η συζήτηση δεν τεκμηρίωσε επαρκή σχετικά στοιχεία για ένα αξιόπιστο προσωρινό επίπεδο.')
@@ -2854,7 +2858,8 @@ class ChatSession:
             self._user(text,False,'assessment_status_request')
             result=self.suggestion or {}
             status=result.get('status')
-            self._assistant(('Processing did not produce a valid assessment. This is not a finding of low readiness. Your answers remain recorded; an authorised operator can retry only the assessment.' if status=='unavailable' else result.get('explanation','No automatic assessment is available.'))+' You can still review the registered scale and choose your own level.',act='assessment_status')
+            suffix=' You may review the registered scale, but no numeric self-assessment can be recorded without a valid result.' if status=='unavailable' else ' You may review the registered scale and share an independent view if you wish.'
+            self._assistant(('Processing did not produce a valid assessment. This is not a finding of low readiness. Your answers remain recorded; an authorised operator can retry only the assessment.' if status=='unavailable' else result.get('explanation','No automatic assessment is available.'))+suffix,act='assessment_status')
             return
         if _assessment_question(text) and self.review_step in {
                 None,'self_assessment','self_assessment_reason','result_reason','explanation',
@@ -2862,6 +2867,24 @@ class ChatSession:
             self._clarify_result_question(text,score_client)
             return
         if self.architecture_v2 and self.stage=='review':
+            if self.review_step=='non_numeric_result':
+                stop=direct_intent(text)=='stop'
+                numeric=review_intent.get('kind')=='selected' or bool(re.search(r'\b(?:level\s*|CRL\s*|ORL\s*|TRL\s*)([1-9])\b|^\s*[1-9]\s*[.! ]*$',text,re.I))
+                if numeric:
+                    self._user(text,False,'self_assessment_unavailable')
+                    self._assistant(self._localized('There is no validated numeric result to review. Your number cannot be recorded as a readiness assessment. You may leave a comment or finish this review.',
+                        'Δεν υπάρχει επικυρωμένο αριθμητικό αποτέλεσμα για έλεγχο. Ο αριθμός σας δεν μπορεί να καταγραφεί ως αξιολόγηση ετοιμότητας. Μπορείτε να αφήσετε σχόλιο ή να ολοκληρώσετε τον έλεγχο.'),act='assessment_gap')
+                    return
+                row=self._user(text,False,'review_completion' if empty or stop else 'result_review')
+                status='completed_without_numeric_result' if empty or stop else 'comment_recorded_without_numeric_result'
+                self.participant_review={'text':row['text'],'response_id':row['id'],'choice':'finish_without_numeric_result' if status.startswith('completed') else 'comment',
+                    'validation':'not_validatable_without_numeric_result','status':status,
+                    'model_result_revision':(self.suggestion or {}).get('revision'),'independent_validation':False,
+                    'readiness_evidence':False,'automatic_reassessment':False}
+                self.stage='ended';self.participant_review_completed=True
+                self._assistant(self._localized('Thank you. Your review is recorded. No numeric readiness result was available, and no numerical self-assessment was recorded.',
+                    'Ευχαριστώ. Ο έλεγχός σας καταγράφηκε. Δεν υπήρχε αριθμητικό αποτέλεσμα ετοιμότητας και δεν καταγράφηκε αριθμητική αυτοαξιολόγηση.'),act='end')
+                return
             if self.review_step=='insufficient_continuation':
                 affirmative=bool(re.fullmatch(r"(?:yes(?:[, ]+please)?|yes[, ]+i can continue|i can continue|let's continue|let us continue|continue|okay|ok|sure|that is fine|i am happy to continue)[.! ]*",value))
                 if affirmative:
@@ -2872,7 +2895,7 @@ class ChatSession:
                     self.stage='conversation';self.review_step=None
                     self.partial=False;self.stop_reason=None
                     return run_turn(self,text,client,administrative=True)
-                if re.fullmatch(r"(?:no|no thanks|not now|i cannot|i can't|finish|stop)[.! ]*",value):
+                if re.fullmatch(r"(?:no|no thanks|not now|i cannot|i can't|finish|stop|no changes)[.! ]*",value):
                     self._user(text,False,'continuation_declined')
                     self.participant_review={'status':'declined','choice':'continuation_declined','validation':'not_applicable',
                         'independent_validation':False,'readiness_evidence':False}
@@ -3492,8 +3515,11 @@ class ChatSession:
         elif self.stop_reason=='assessment_declined': assessment_status='explicitly_declined'
         else: assessment_status='not_initiated'
         review_value=(self.participant_review or {}).get('status')
-        if not result or assessment_status in {'pending','not_initiated','technical_or_permission_failure'}: review_status='not_available_yet'
-        elif review_value in {'agreed','disagreed','uncertain','declined','incomplete','completed_without_numeric_result'}: review_status=review_value
+        if not result or assessment_status in {'pending','not_initiated'} or (
+                assessment_status=='technical_or_permission_failure' and not self.participant_review_completed):
+            review_status='not_available_yet'
+        elif review_value in {'agreed','disagreed','uncertain','declined','incomplete',
+                              'completed_without_numeric_result','comment_recorded_without_numeric_result'}: review_status=review_value
         elif self.stage=='ended' and not self.participant_review_completed: review_status='incomplete'
         elif self.stage=='ended' and self.participant_review_completed and not self.participant_review: review_status='declined'
         else: review_status='awaiting_review'
@@ -3518,12 +3544,13 @@ class ChatSession:
                 'messages': deepcopy(participant_messages), 'pending_comparison': deepcopy(self.pending_comparison),
                 'summary': self._summary() if self.stage in {'summary','review','review_addition'} or (self.stage=='ended' and self.participant_review and not self.partial) else [],
                 'scale': self._rubric() if self.profile and not educational_exit and (self.stage in {'review','review_addition','ended'} or any(e.get('kind')=='reference_scale' for e in self.exposures)) else None,
-                'suggestion': deepcopy(self.suggestion), 'self_assessment_available':self.stage=='review' and bool(self.profile), 'participant_review': deepcopy(self.participant_review),
+                'suggestion': deepcopy(self.suggestion), 'self_assessment_available':self.stage=='review' and bool(self.profile) and self._has_numeric_result(), 'participant_review': deepcopy(self.participant_review),
                 'reviewer_feedback':deepcopy(self.reviewer_feedback),
                 'question_feedback':question_feedback_records(self.messages,self.question_feedback),
                 'initial_suggestion': deepcopy(self.initial_results[0]['suggestion']) if self.initial_results and self.participant_review else None,
                 'assisted': self.assisted,
-                'completion': {'conversation': interview_status in {'naturally_completed','participant_concluded'}, 'partial':self.partial,
+                'completion': {'conversation': interview_status=='naturally_completed' or
+                               (interview_status=='participant_concluded' and not self.partial), 'partial':self.partial,
                                'interview_status':interview_status,
                                'assessment_status':assessment_status,
                                'participant_review_status':review_status,

@@ -15,11 +15,17 @@ def demo_response(_system, payload, _schema):
                 'explanation': 'The offline rehearsal does not make a semantic readiness judgment.',
                 'boundary': None, 'material_conflict': False, 'evidence_incomplete': True,
                 'consistency_check': 'consistent', 'consistency_evidence_ids': []}
+    if 'respondent_ids' in user:
+        rows={row.get('id'):row for row in user.get('transcript',[]) if row.get('role')=='respondent'}
+        administrative={'profile_selection','stop','pause','assessment_declined','assessment_request',
+                        'review_completion','participant_review_agreement','participant_review_disagreement'}
+        return {'messages':[
+            {'evidence_id': evidence_id,
+             'disposition': 'interaction_only' if rows.get(evidence_id,{}).get('act') in administrative else 'testimony',
+             'modes': [] if rows.get(evidence_id,{}).get('act') in administrative else ['uncertain'],
+             'origins': [] if rows.get(evidence_id,{}).get('act') in administrative else ['uncertain_origin']}
+            for evidence_id in user['respondent_ids']], 'topic_prompts': [], 'scope': []}
     if _schema and 'reply' in _schema.get('properties', {}):
-        if 'respondent_ids' in user:
-            messages=[{'evidence_id':evidence_id,'disposition':'testimony','modes':['uncertain']}
-                      for evidence_id in user['respondent_ids']]
-            return {'messages':messages,'scope':[]}
         conversation=user.get('conversation',[])
         answer=next((row['content'] for row in reversed(conversation) if row['role']=='user'),'')
         previous_question=next((row['content'] for row in reversed(conversation[:-1])

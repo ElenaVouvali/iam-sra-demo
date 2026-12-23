@@ -111,6 +111,7 @@ def test_generated_assessment_handoff_act_is_metadata_but_same_text_is_screened(
     monkeypatch.setattr('iam_sra.privacy.detector',lambda:HandoffLabelDetector())
     require_safe_data({'chat':{'messages':[{'act':marker}]}})
     require_safe_data({'user':{'transcript':[{'act':marker}]}})
+    require_safe_data({'user':{'dialogue':[{'act':marker}]}})
     with pytest.raises(PrivacyError):
         require_safe_data({'chat':{'messages':[{'text':marker}]}})
     with pytest.raises(PrivacyError):

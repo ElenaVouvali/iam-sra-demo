@@ -200,7 +200,9 @@ def screen(text):
         # compound; a standalone Bird or a name in other context remains screened.
         ecological_bird_compound=(token=='bird' and f.start==0 and
             re.match(r'\s+(?:disturbance|habitat|nesting|population|activity)\b',text[f.end:],re.I))
-        if ecological_bird_compound:return True
+        redacted_email_instruction=(token=='email' and f.start==0 and
+            re.match(r'\s+me\s+at\s+\[private detail removed\]',text[f.end:],re.I))
+        if ecological_bird_compound or redacted_email_instruction:return True
         return bool(re.search(r'\b(?:replace|avoid|reduce|substitute)\s+(?:the\s+)?van\s+(?:trips?|journeys?)\b',context,re.I))
     found = [f for f in found if 0 <= f.start < f.end <= len(text)
         and not (f.entity_type == 'PERSON' and (text[f.start:f.end].strip().casefold() in thematic_labels
@@ -409,7 +411,7 @@ def require_safe_data(value, *, screening_receipts=None):
             # into the message-act field. The pinned NLP model can tag the
             # machine label as PERSON. It is not respondent content; keep the
             # exemption out of message text and all other fields.
-            generated_handoff_act = (re.fullmatch(r'root\.(?:chat\.messages|user\.transcript)\[\d+\]\.act', path) is not None
+            generated_handoff_act = (re.fullmatch(r'root\.(?:chat\.messages|user\.(?:transcript|dialogue))\[\d+\]\.act', path) is not None
                 and item == 'assessment_handoff')
             # The research serializer generates these exact version fields.
             # Ordinary answer text and other values stay screened.
