@@ -59,7 +59,11 @@ with TemporaryDirectory(prefix='iam-sraa-browser-') as runtime:
                     break
                 except OSError:
                     time.sleep(.1)
-            browser_env = dict(env, BASE=base, ONLY='fn-architecture-v2', WIDTHS=os.getenv('WIDTHS', '360,390,768,1440'))
+            # Keep the existing default for this script, while allowing focused
+            # suites (such as the Configurable SRAA route checks) to select the
+            # browser module that matches the bundle under test.
+            browser_env = dict(env, BASE=base, ONLY=os.getenv('BROWSER_ONLY', 'fn-architecture-v2'),
+                               WIDTHS=os.getenv('WIDTHS', '360,390,768,1440'))
             result = subprocess.run([node, 'tests/browser_check.mjs'],
                                     cwd='app', env=browser_env, timeout=110)
             if result.returncode == 0:
